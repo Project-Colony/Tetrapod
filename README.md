@@ -14,21 +14,30 @@ network, without an account or a server in between. It speaks the LocalSend
 protocol (v2), so a phone that has the LocalSend app, 1.18 or newer, needs
 nothing else. Tetrapod is a separate project from LocalSend.
 
-> **Status:** in progress, no release yet. The part that finds devices, sends
-> and receives is written and tested, also with LocalSend's own command line.
-> The window only lists the devices it finds.
+> **Status:** 0.1.0 is not released yet. It is written for Linux first. It builds
+> and its tests pass on Windows and macOS.
+
+![The radar: this computer in the middle, files on their way to a phone, and a laptop that asks to send photos.zip](assets/screenshot.png)
 
 ## What it does
 
+- Shows this computer in the middle and the devices around it. A known device
+  has a full outline, an unknown one a dashed outline and the first four signs of
+  its certificate. Click a known device and the files leave. The ring around it
+  is the progress. An unknown device first shows its card.
 - Finds devices by multicast, at the addresses of known devices, at the 254
   neighbouring addresses on request, and at an address you type.
-- Sends files, whole folders or a text, with progress, speed and cancel. Asks
-  for the PIN when the other device has one.
-- Receives after you accept. Files go to the download folder and never replace
-  anything: a second `photo.jpg` becomes `photo (1).jpg`.
+- Sends files, whole folders or a text, with speed, time left and cancel. Asks
+  for the PIN when the other device has one. Add files with the file picker, with
+  Ctrl+V after a copy in the file manager, or with `tetrapod send FILE...`.
+- Receives after you accept, in the window or with the two buttons of the
+  notification. A device you trust can be accepted without a question, up to a
+  size you choose, and you are still notified each time.
+- Never replaces a file: a second `photo.jpg` becomes `photo (1).jpg`.
 - Recognises a device by its certificate. Another device that takes the name of
-  a known one is flagged, and is always asked about.
-- `tetrapod send FILE...` hands files to the program that is already open.
+  a known one is shown in red, and is always asked about.
+- On Linux, keeps receiving when the window is closed, with an icon beside the
+  clock, and can start with the session (Preferences, General).
 
 What a sender cannot do: write outside the folder, whatever the name it sends;
 fill the disk (1 GB stays free); send more than 10,000 files at once; keep the
@@ -38,8 +47,24 @@ opened or unpacked.
 ### Firewall
 
 To receive, other devices must reach port 53317 in TCP and UDP. With firewalld,
-Tetrapod prepares the commands that open it for your local network only, and
-does not run them.
+Tetrapod shows the commands that open it for your local network only, and those
+that undo them. It does not run them.
+
+### Limits
+
+- Files dropped on the window are ignored under Wayland, because iced 0.14 does
+  not report them. It does under X11, Windows and macOS.
+- The icon beside the clock, the notifications and the start with the session
+  exist on Linux only. Without the icon, closing the window quits.
+- Hyprland, Sway and niri do not read the autostart folder by themselves.
+  Preferences then shows the line to add to their configuration.
+- A transfer that was cut starts again from the beginning. The protocol cannot
+  resume it.
+- Not tried yet with a phone. The tests exchange files with LocalSend's own
+  command line, 1.19.1, in both directions.
+- The window needs Vulkan, Metal or DirectX 12. Without them it is drawn by the
+  processor, because iced leaves shapes out with OpenGL. `WGPU_BACKEND` overrides
+  this.
 
 ## Installation
 
@@ -67,6 +92,9 @@ cargo fmt --package tetrapod --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
+
+The tests draw every screen without a display. To look at the pictures, name a
+folder that exists: `TETRAPOD_SHOTS=/some/folder cargo test shots`.
 
 The rest is in the
 [contributing guide](https://github.com/Project-Colony/.github/blob/main/CONTRIBUTING.md)
@@ -122,6 +150,8 @@ refuses a device that has encryption switched off.
 | The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
 | Known devices: name, certificate fingerprint, last addresses and dates | stored on this computer | `known.json` in the data folder, readable by you only |
 | Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
+| Files or text in the clipboard | read on this computer | only when you press Ctrl+V or Paste |
+| An entry to start with the session | stored on this computer | `~/.config/autostart/tetrapod.desktop`, only while you ask for it in Preferences |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | Log | stored on this computer | `tetrapod.log` in the data folder: the version, then warnings and errors, which can hold local addresses. Never a PIN or a text. Each launch starts the file over |
 

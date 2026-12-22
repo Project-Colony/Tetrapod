@@ -426,6 +426,10 @@ fn shots_of_the_requests() {
         shot(told(demo::calm(), text), "text-arrived");
         let missed = Event::Missed(demo::peer(LAPTOP));
         shot(told(demo::calm(), missed), "message-error");
+        let mut behind = loaded();
+        behind.request = Some(demo::request());
+        let behind = with(app(behind), [Message::Open(Panel::Parcel)]);
+        shot(behind, "request-behind");
         let gone = Event::Withdrawn(demo::peer(LAPTOP));
         shot(told(demo::calm(), gone), "message");
     });
@@ -527,7 +531,18 @@ fn shots_of_preferences_and_english() {
         theme("stellar_blade", "kaya");
 
         set_locale(Locale::En);
-        shot(main_screen(), "english");
+        // The picture of the README.
+        let mut busy = demo::busy();
+        for (device, name) in busy.devices.iter_mut().zip(["Phone", "Laptop", "Tablet"]) {
+            device.name = name.to_string();
+        }
+        if let Some(request) = &mut busy.request {
+            request.from.name = "Laptop".to_string();
+            if let Offer::Files { folder, .. } = &mut request.offer {
+                *folder = "/home/ada/Downloads".into();
+            }
+        }
+        shot(app(busy), "english");
         shot(app(behind_a_firewall(demo::alone())), "english-nobody");
         shot(opened(state(), Panel::Firewall), "english-firewall");
         shot(preferences(app(state()), 3, &[]), "english-preferences");

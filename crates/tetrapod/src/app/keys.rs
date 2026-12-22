@@ -56,7 +56,9 @@ impl App {
             return self.act(message);
         }
         if modifiers.alt() {
-            let Some(request) = &self.state.request else {
+            // Not to a card that is out of sight.
+            let request = self.state.request.as_ref();
+            let Some(request) = request.filter(|_| !self.is_request_behind()) else {
                 return Task::none();
             };
             let id = request.id;

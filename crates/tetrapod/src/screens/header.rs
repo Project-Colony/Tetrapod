@@ -11,6 +11,9 @@ use crate::wording;
 use iced::widget::{Column, column, container, pin, row};
 use iced::{Element, Padding};
 
+/// The way to the devices of a window without room for them.
+pub const TO_LIST: &str = "to-list";
+
 /// The category of Preferences with the port and the firewall.
 const NETWORK: usize = 5;
 /// The one with who can send.
@@ -69,6 +72,15 @@ fn trouble(app: &App) -> Option<Line> {
         }
         _ => None,
     }
+}
+
+/// A request that another card hides.
+fn waiting(app: &App) -> Option<Line> {
+    let request = app.state.request.as_ref();
+    let request = request.filter(|_| app.is_request_behind())?;
+    let name = [("name", request.from.name.as_str())];
+    let text = t_with("request_behind", &name);
+    Some(Line::new(Tone::Warning, text).link("request_show", Message::ClosePanel))
 }
 
 fn anyone_is_here(app: &App) -> bool {
@@ -162,7 +174,9 @@ fn line<'a>(look: &Look, line: Line, width: f32) -> Column<'a, Message> {
 
 pub fn lines<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
     let width = plan.words.width;
-    let first = trouble(app).unwrap_or_else(|| hint(app));
+    let first = waiting(app)
+        .or_else(|| trouble(app))
+        .unwrap_or_else(|| hint(app));
     // The help says what to do about an empty radar, beside it or in a card.
     let is_alone = is_alone(app);
     let help = plan
@@ -171,7 +185,14 @@ pub fn lines<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
         .map(|room| container(guide(app, look, room)).padding(Padding::ZERO.top(look.px(16.0))));
     let to_help = (is_alone && help.is_none())
         .then(|| link(look, t("what_to_do"), Message::Open(Panel::Guide)));
+    // Large letters in a small window leave no place around the centre.
+    let count = app.state.devices.len();
+    let to_list = (count > 0 && plan.seats().is_empty()).then(|| {
+        let label = wording::devices(count as u64);
+        link(look, label, Message::Open(Panel::Others)).id(TO_LIST)
+    });
     column![line(look, first, width)]
+        .push(to_list)
         .push(to_help)
         .push(aside(app).map(|aside| {
             container(line(look, aside, width)).padding(Padding::ZERO.top(look.px(8.0)))

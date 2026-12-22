@@ -204,8 +204,9 @@ fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .push(bold(look, t("quit_title"), 18.0, look.heading))
         .push(desk.below(t("quit_desc")))
         .push(desk.actions([
-            controls::pill(look, t("quit_now"), Some(Message::QuitNow)).id(CARD),
-            plain(look, t("quit_continue"), Some(Message::ClosePanel)),
+            controls::pill(look, t("quit_now"), Some(Message::QuitNow)),
+            // Enter alone stops nothing.
+            plain(look, t("quit_continue"), Some(Message::ClosePanel)).id(CARD),
         ]));
     Sheet {
         content,

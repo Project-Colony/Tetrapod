@@ -14,12 +14,18 @@ use iced::{Color, Event, Pixels, Point, Rectangle, Renderer, Size, mouse, window
 use iced_test::runtime::user_interface::{Cache, UserInterface};
 use std::cell::RefCell;
 
-/// The renderer that every window of a test uses in turn: a graphics card gives
-/// about thirty of them to one process, and there are more pictures.
+thread_local! {
+    /// The renderer that every window of a test uses in turn: a graphics card
+    /// gives about thirty of them to one process, and there are more pictures.
+    static SPARE: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+}
+
+/// Ends with the renderer. Vulkan cannot be left while a thread ends.
+pub fn let_go() {
+    drop(SPARE.take());
+}
+
 fn with_renderer<T>(work: impl FnOnce(&mut Renderer) -> T) -> T {
-    thread_local! {
-        static SPARE: RefCell<Option<Renderer>> = const { RefCell::new(None) };
-    }
     let mut renderer = SPARE.take().unwrap_or_else(|| {
         // tiny-skia needs no graphics card, so every machine draws the same.
         let backend = std::env::var("TETRAPOD_RENDERER").unwrap_or("tiny-skia".into());

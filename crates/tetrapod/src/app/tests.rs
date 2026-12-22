@@ -3,7 +3,7 @@
 
 use super::demo::{self, LAPTOP, PHONE, TABLET, app, fingerprint, show, with_globals};
 use super::driver::Driver;
-use super::{App, Edit, Knock, Message, Panel, Spot, control};
+use super::{App, Card, Edit, Knock, Message, Panel, Spot, control};
 use crate::desktop::clipboard::Copied;
 use crate::desktop::files::Picked;
 use crate::desktop::{About, Choice, Desk, Order, Said};
@@ -173,6 +173,34 @@ fn a_request_is_not_answered_in_its_first_moments() {
         bench.update(Message::Yes(21));
         assert_eq!(bench.asked(), []);
         assert!(!bench.app().answer.always);
+    });
+}
+
+#[test]
+fn a_card_opened_over_a_request_never_answers_it() {
+    with_globals(|| {
+        let mut state = loaded();
+        state.request = Some(demo::request());
+        let mut bench = Bench::new(state.clone());
+        bench.driver.click_on("here");
+        bench.driver.focus(super::CARD);
+        assert!(matches!(
+            bench.app().cards()[..],
+            [Card::Panel(_), Card::Request(_)]
+        ));
+        bench.key("a", Code::KeyA, Modifiers::ALT);
+        assert_eq!(bench.asked(), []);
+
+        // Escape shows it again, and so does another request.
+        bench.named(Named::Escape, Modifiers::empty());
+        assert!(matches!(bench.app().cards()[..], [Card::Request(_)]));
+        bench.driver.click_on("here");
+        state.request = Some(Request {
+            id: 21,
+            ..demo::request()
+        });
+        bench.state(state);
+        assert!(matches!(bench.app().cards()[0], Card::Request(_)));
     });
 }
 
@@ -423,6 +451,19 @@ fn every_control_can_be_reached_and_is_pressed_with_enter() {
         bench.driver.tab();
         bench.named(Named::Space, Modifiers::empty());
         assert_eq!(bench.app().panel, Some(Panel::Device(fingerprint(LAPTOP))));
+    });
+}
+
+#[test]
+fn a_window_without_room_for_the_devices_still_leads_to_them() {
+    with_globals(|| {
+        colony_ui::set_font_size(colony_ui::FontSize::Large);
+        colony_ui::set_text_size(colony_ui::TextSize::XLarge);
+        let mut bench = Bench::new(loaded());
+        bench.driver.app.size = iced::Size::new(400.0, 700.0);
+        assert_eq!(bench.app().seated(0), []);
+        bench.driver.click_on(crate::screens::header::TO_LIST);
+        assert_eq!(bench.app().panel, Some(Panel::Others));
     });
 }
 

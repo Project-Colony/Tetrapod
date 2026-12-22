@@ -141,6 +141,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("other_folder", "Choisir un autre dossier"),
     ("free_after", "{size} libres sur le disque ensuite"),
     ("and_others", "et {count} autres"),
+    ("request_behind", "{name} attend votre réponse"),
+    ("request_show", "Voir la demande"),
     ("request_withdrawn", "{name} a annulé avant votre réponse."),
     (
         "request_missed",

@@ -33,6 +33,7 @@ pub fn with_globals<T>(test: impl FnOnce() -> T) -> T {
     };
     reset();
     let result = test();
+    super::driver::let_go();
     reset();
     result
 }

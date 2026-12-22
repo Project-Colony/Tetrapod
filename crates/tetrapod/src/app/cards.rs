@@ -94,14 +94,26 @@ impl App {
                 _ => None,
             });
         let panel = self.panel.iter().map(Card::Panel);
+        let (over, under) = if self.is_request_behind() {
+            (Some(panel), None)
+        } else {
+            (None, Some(panel))
+        };
         let letters = self.letters.iter().map(Card::Letter);
         let results = transfers.iter().filter(|one| has_result(one));
-        request
+        over.into_iter()
+            .flatten()
+            .chain(request)
             .chain(pins)
-            .chain(panel)
+            .chain(under.into_iter().flatten())
             .chain(letters)
             .chain(results.map(Card::Result))
             .collect()
+    }
+
+    /// The user opened something else before answering.
+    pub fn is_request_behind(&self) -> bool {
+        self.request_behind && self.panel.is_some() && self.state.request.is_some()
     }
 
     pub fn device(&self, fingerprint: &Fingerprint) -> Option<&Device> {

@@ -83,6 +83,8 @@ pub struct App {
 
     seats: Seats,
     pub panel: Option<Panel>,
+    /// The panel was opened over a request, which waits behind it.
+    request_behind: bool,
     pub letters: VecDeque<Letter>,
     pub answer: Answer,
     /// The text to send, kept until it is sent.
@@ -513,7 +515,12 @@ impl App {
         };
         self.page.open = false;
         self.panel = Some(panel);
-        focus::on(field)
+        self.request_behind = self.state.request.is_some();
+        // Never on a button of another card, which Enter would press.
+        match self.cards().first() {
+            Some(Card::Panel(_)) => focus::on(field),
+            _ => Task::none(),
+        }
     }
 
     /// A device on the radar was pressed: it gets what is ready to go, or shows
@@ -602,6 +609,7 @@ impl App {
         let new = self.state.request.as_ref();
         if old.map(|one| one.id) != new.map(|one| one.id) {
             self.answer = Answer::default();
+            self.request_behind = false;
             if old.is_some() {
                 self.desk.take_back(About::Request);
             }

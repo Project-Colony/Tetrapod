@@ -1,0 +1,114 @@
+//! The cards with a field: a text to send, the PIN of another device.
+
+use super::{Desk, Sheet};
+use crate::app::{DRAFT, Message, PIN};
+use crate::engine::state::Transfer;
+use crate::engine::{Fingerprint, LONGEST_MESSAGE};
+use crate::i18n::{t, t_with};
+use crate::ui::controls::{field, field_edge, field_fill, pill, plain};
+use crate::ui::look::mix;
+use crate::wording;
+use iced::border;
+use iced::keyboard::{Key, key::Named};
+use iced::widget::text_editor::{self, Binding, KeyPress};
+
+pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
+    let look = desk.look;
+    let app = desk.app;
+    let to = to.cloned().or_else(|| app.only_device());
+    let to = to.and_then(|to| app.device(&to));
+    let editor = text_editor::TextEditor::new(&app.draft)
+        .id(DRAFT)
+        .placeholder(t("write_placeholder"))
+        .on_action(Message::Write)
+        .key_binding(|press: KeyPress| {
+            let is_enter = press.key == Key::Named(Named::Enter);
+            if is_enter && press.modifiers.command() {
+                Some(Binding::Custom(Message::SendDraft(None)))
+            } else {
+                Binding::from_key_press(press)
+            }
+        })
+        .size(look.px(13.0).round())
+        .font(look.typo.regular)
+        .padding(look.px(10.0))
+        .min_height(look.px(64.0))
+        .max_height(desk.list.max(look.px(80.0)))
+        .style(move |_theme, status| {
+            let (edge, width) = field_edge(
+                &look,
+                matches!(status, text_editor::Status::Focused { .. }),
+                matches!(status, text_editor::Status::Hovered),
+            );
+            text_editor::Style {
+                background: field_fill(&look).into(),
+                border: border::rounded(8).color(edge).width(width),
+                placeholder: look.muted,
+                value: look.heading,
+                selection: mix(look.ground, look.accent, 0.35),
+            }
+        });
+
+    let is_long = app.draft.text().len() > LONGEST_MESSAGE;
+    let help = if is_long {
+        desk.below(t("write_long"))
+    } else if to.is_some() {
+        desk.below(t("write_keys"))
+    } else {
+        desk.below(t("write_choose"))
+    };
+    let send = to.map(|device| {
+        let message = Message::SendDraft(Some(device.fingerprint.clone()));
+        let label = t_with("send_to", &[("name", &short(&device.name))]);
+        pill(&look, &label, app.has_draft().then_some(message))
+    });
+    let content = desk
+        .column()
+        .push(desk.head(t("write_title"), Message::ClosePanel))
+        .push(editor)
+        .push(help)
+        .push(send.map(|send| desk.actions([send])));
+    Sheet {
+        content: content.spacing(look.px(7.0)),
+        warns: false,
+    }
+}
+
+/// A name that leaves room for the rest of a button.
+fn short(name: &str) -> String {
+    const MOST: usize = 18;
+    if name.chars().count() <= MOST {
+        return name.to_string();
+    }
+    let start: String = name.chars().take(MOST - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
+pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer, wrong: bool) -> Sheet<'a> {
+    let look = &desk.look;
+    let pin = &desk.app.pin;
+    let name = [("name", transfer.peer.name.as_str())];
+    let send = Message::SendPin(transfer.id);
+    let content = desk
+        .column()
+        .push(desk.above(t_with("pin_asked", &name)))
+        .push(
+            field(look, t("pin_placeholder"), pin, Message::Pin)
+                .id(PIN)
+                .on_submit(send.clone()),
+        )
+        .push(wrong.then(|| desk.error(t("pin_wrong"))))
+        .push(desk.below(t_with("pin_desc", &[("what", &wording::what(transfer))])))
+        .push(desk.actions([
+            pill(look, t("send"), (!pin.trim().is_empty()).then_some(send)),
+            plain(
+                look,
+                t("cancel"),
+                Some(Message::CancelTransfer(transfer.id)),
+            ),
+        ]));
+    Sheet {
+        content: content.spacing(look.px(7.0)),
+        warns: false,
+    }
+}

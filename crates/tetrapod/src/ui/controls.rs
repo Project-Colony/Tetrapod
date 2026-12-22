@@ -1,0 +1,495 @@
+//! The texts, the buttons and the fields of the design. Each takes the colours
+//! of what it lies on from `Look::over`.
+
+use super::fit::fit;
+use super::look::{Look, mix};
+use super::press::{Press, Status};
+use super::shapes;
+use colony_ui::contrast_on;
+use iced::alignment::Vertical;
+use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke};
+use iced::widget::{Text, container, row, scrollable, space, text, text_input};
+use iced::{Border, Color, Element, Length, Padding, Point, Size, Theme, border};
+
+/// A text in the interface font.
+pub fn words<'a>(look: &Look, content: impl Into<String>, size: f32, color: Color) -> Text<'a> {
+    text(content.into())
+        .size(look.px(size).round())
+        .font(look.typo.regular)
+        .color(color)
+        .wrapping(text::Wrapping::WordOrGlyph)
+}
+
+pub fn bold<'a>(look: &Look, content: impl Into<String>, size: f32, color: Color) -> Text<'a> {
+    words(look, content, size, color).font(look.typo.bold)
+}
+
+/// Bold, on at most `lines` lines, with letters taken out of the middle when it
+/// is too long.
+pub fn title<'a>(
+    look: &Look,
+    content: &str,
+    size: f32,
+    color: Color,
+    width: f32,
+    lines: u8,
+) -> Text<'a> {
+    let content = fit(content, look.typo.bold, look.px(size).round(), width, lines);
+    bold(look, content, size, color)
+}
+
+/// One line, shortened in the same way.
+pub fn one_line<'a>(look: &Look, content: &str, size: f32, color: Color, width: f32) -> Text<'a> {
+    let content = fit(content, look.typo.regular, look.px(size).round(), width, 1);
+    words(look, content, size, color).wrapping(text::Wrapping::None)
+}
+
+/// The ring that shows where the keyboard is.
+fn draw_ring(frame: &mut Frame, look: &Look, radius: f32) {
+    let size = Size::new(frame.width() - 2.0, frame.height() - 2.0);
+    let outline = Path::rounded_rectangle(Point::new(1.0, 1.0), size, border::radius(radius));
+    frame.stroke(&outline, shapes::line(look.ring(), 2.0));
+}
+
+fn fill_rounded(frame: &mut Frame, inset: f32, radius: f32, color: Color) {
+    let size = Size::new(frame.width() - 2.0 * inset, frame.height() - 2.0 * inset);
+    let shape = Path::rounded_rectangle(Point::new(inset, inset), size, border::radius(radius));
+    frame.fill(&shape, color);
+}
+
+/// The main action of a card, a full pill. Without a message, it is there and
+/// cannot be pressed.
+pub fn pill<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    let (fill, ink) = if message.is_some() {
+        (look.accent, contrast_on(look.accent))
+    } else {
+        (mix(look.ground, look.accent, 0.16), look.muted)
+    };
+    let label = bold(&look, label, 13.0, ink).wrapping(text::Wrapping::None);
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.32
+        } else {
+            0.18 * status.hover
+        };
+        // The ring needs room around the pill.
+        let inset = if status.focused { 4.0 } else { 0.0 };
+        let radius = frame.height() / 2.0;
+        fill_rounded(
+            frame,
+            inset,
+            radius - inset,
+            mix(fill, look.heading, strength),
+        );
+        if status.focused {
+            draw_ring(frame, &look, radius);
+        }
+    })
+    .on_press_maybe(message)
+    .height(look.px(32.0))
+    .padding(Padding::from([0.0, look.px(19.0)]))
+}
+
+/// Another action beside the main one: words, with a pill under the pointer.
+pub fn plain<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    let ink = if message.is_some() {
+        look.text
+    } else {
+        look.disabled
+    };
+    let label = words(&look, label, 13.0, ink).wrapping(text::Wrapping::None);
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.3
+        } else {
+            0.16 * status.hover
+        };
+        let radius = frame.height() / 2.0;
+        if strength > 0.0 {
+            fill_rounded(frame, 0.0, radius, mix(look.ground, look.accent, strength));
+        }
+        if status.focused {
+            draw_ring(frame, &look, radius);
+        }
+    })
+    .on_press_maybe(message)
+    .height(look.px(32.0))
+    .padding(Padding::from([0.0, look.px(16.0)]))
+}
+
+/// One of several equal actions: the outline of a pill.
+pub fn outline<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    let ink = if message.is_some() {
+        look.heading
+    } else {
+        look.disabled
+    };
+    let label = words(&look, label, 12.0, ink).wrapping(text::Wrapping::None);
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.3
+        } else {
+            0.16 * status.hover
+        };
+        let radius = frame.height() / 2.0;
+        fill_rounded(frame, 1.0, radius, mix(look.ground, look.accent, strength));
+        let (edge, width) = if status.focused {
+            (look.ring(), 2.0)
+        } else {
+            (
+                mix(look.ground, look.accent, 0.35 + 0.65 * status.hover),
+                1.5,
+            )
+        };
+        let size = Size::new(frame.width() - 2.0, frame.height() - 2.0);
+        let shape = Path::rounded_rectangle(Point::new(1.0, 1.0), size, border::radius(radius));
+        frame.stroke(&shape, shapes::line(edge, width));
+    })
+    .on_press_maybe(message)
+    .height(look.px(28.0))
+    .padding(Padding::from([0.0, look.px(12.0)]))
+}
+
+/// The margin of a link on each side, for the ring of the keyboard.
+const LINK_SIDE: f32 = 4.0;
+
+/// A quiet action: a few underlined words, the line getting its colour under
+/// the pointer.
+pub fn link<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: impl Into<String>,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let label = words(&look, label, 12.0, look.text);
+    let side = look.px(LINK_SIDE);
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        if status.pressed {
+            fill_rounded(frame, 0.0, 6.0, mix(look.ground, look.accent, 0.22));
+        }
+        let quiet = mix(look.ground, look.text, 0.4);
+        let line = Size::new(frame.width() - 2.0 * side, 1.0 + 0.5 * status.hover);
+        let at = Point::new(side, frame.height() - look.px(3.0));
+        frame.fill_rectangle(at, line, mix(quiet, look.accent, status.hover));
+        if status.focused {
+            draw_ring(frame, &look, 6.0);
+        }
+    })
+    .on_press(message)
+    .padding(Padding::from([look.px(4.0), side]))
+    .flush(side)
+}
+
+/// The name of the program, which opens Preferences and closes them.
+pub fn name<'a, Message: Clone + 'a>(
+    look: &Look,
+    name: &str,
+    open: bool,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let color = look.accent_text();
+    let gear = text(colony_ui::widgets::icons::GEAR)
+        .size(look.px(13.0).round())
+        .font(colony_ui::fonts::glyph_font())
+        .color(if open {
+            color
+        } else {
+            mix(look.ground, look.muted, 0.6)
+        });
+    let content = row![bold(&look, name, 22.0, color), gear]
+        .spacing(look.px(10.0))
+        .align_y(Vertical::Center);
+    Press::new(content, move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.26
+        } else {
+            0.12 * status.hover + if open { 0.12 } else { 0.0 }
+        };
+        if strength > 0.0 {
+            fill_rounded(frame, 0.0, 8.0, mix(look.ground, look.accent, strength));
+        }
+        if status.focused {
+            draw_ring(frame, &look, 8.0);
+        }
+    })
+    .on_press(message)
+    .padding(Padding::from([look.px(4.0), look.px(NAME_SIDE)]))
+    .flush(look.px(NAME_SIDE))
+}
+
+/// The margin of [`name`] on each side.
+const NAME_SIDE: f32 = 8.0;
+
+/// A box to tick, with its words. All of it is the control.
+pub fn tick<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    ticked: bool,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let side = look.px(16.0);
+    let label = row![
+        space().width(side),
+        words(&look, label, 12.0, look.text).width(Length::Fill),
+    ]
+    .spacing(look.px(9.0));
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        let at = Point::new(look.px(3.0), (frame.height() - side) / 2.0);
+        let radius = border::radius(look.px(4.0));
+        let shape = Path::rounded_rectangle(at, Size::new(side, side), radius);
+        if ticked {
+            frame.fill(&shape, mix(look.accent, look.heading, 0.25 * status.hover));
+            let point = |x: f32, y: f32| Point::new(at.x + side * x, at.y + side * y);
+            let sign = Path::new(|path| {
+                path.move_to(point(0.24, 0.52));
+                path.line_to(point(0.43, 0.71));
+                path.line_to(point(0.77, 0.31));
+            });
+            frame.stroke(
+                &sign,
+                Stroke {
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..shapes::line(contrast_on(look.accent), look.px(2.0))
+                },
+            );
+        } else {
+            frame.fill(&shape, mix(look.ground, look.accent, 0.2 * status.hover));
+            let edge = mix(look.muted, look.accent, status.hover);
+            frame.stroke(&shape, shapes::line(edge, 1.5));
+        }
+        if status.focused {
+            draw_ring(frame, &look, 6.0);
+        }
+    })
+    .on_press(message)
+    .width(Length::Fill)
+    .align(iced::alignment::Horizontal::Left, Vertical::Center)
+    .padding(Padding::from([look.px(5.0), look.px(3.0)]))
+    .flush(look.px(3.0))
+}
+
+/// A small round button with a sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    Cross,
+    /// There is more to see.
+    More,
+    Less,
+}
+
+pub fn sign<'a, Message: Clone + 'a>(
+    look: &Look,
+    sign: Sign,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let side = look.px(24.0);
+    Press::new(space(), move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.32
+        } else {
+            0.18 * status.hover
+        };
+        let radius = frame.height() / 2.0;
+        if strength > 0.0 {
+            fill_rounded(frame, 0.0, radius, mix(look.ground, look.accent, strength));
+        }
+        let ink = mix(look.muted, look.heading, status.hover);
+        let half = look.px(4.0);
+        let width = look.px(1.6);
+        match sign {
+            Sign::Cross => shapes::cross(frame, ink, half, width),
+            Sign::More | Sign::Less => {
+                let middle = frame.center();
+                let tip = if sign == Sign::More { -0.6 } else { 0.6 } * half;
+                let chevron = Path::new(|path| {
+                    path.move_to(Point::new(middle.x - half, middle.y - tip));
+                    path.line_to(Point::new(middle.x, middle.y + tip));
+                    path.line_to(Point::new(middle.x + half, middle.y - tip));
+                });
+                frame.stroke(&chevron, shapes::line(ink, width));
+            }
+        }
+        if status.focused {
+            draw_ring(frame, &look, radius);
+        }
+    })
+    .on_press(message)
+    .width(side)
+    .height(side)
+}
+
+/// A choice among a few, of which one holds.
+pub fn choice<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    chosen: bool,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let fill = if chosen { look.accent } else { look.ground };
+    let ink = if chosen {
+        contrast_on(fill)
+    } else {
+        look.muted
+    };
+    let label = words(&look, label, 12.0, ink).wrapping(text::Wrapping::None);
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.24
+        } else {
+            0.12 * status.hover
+        };
+        let radius = frame.height() / 2.0;
+        let tint = if chosen { look.heading } else { look.accent };
+        fill_rounded(frame, 0.0, radius, mix(fill, tint, strength));
+        if status.focused {
+            draw_ring(frame, &look, radius);
+        }
+    })
+    .on_press(message)
+    .padding(Padding::from([look.px(5.0), look.px(10.0)]))
+}
+
+/// A line of a list that can be pressed.
+pub fn line<'a, Message: Clone + 'a>(
+    look: &Look,
+    content: impl Into<Element<'a, Message>>,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    Press::new(content, move |frame: &mut Frame, status: Status| {
+        let strength = if status.pressed {
+            0.26
+        } else {
+            0.12 * status.hover
+        };
+        if strength > 0.0 {
+            fill_rounded(frame, 0.0, 8.0, mix(look.ground, look.accent, strength));
+        }
+        if status.focused {
+            draw_ring(frame, &look, 8.0);
+        }
+    })
+    .on_press(message)
+    .width(Length::Fill)
+    .align(iced::alignment::Horizontal::Left, Vertical::Center)
+    .padding(Padding::from([look.px(6.0), look.px(8.0)]))
+}
+
+pub fn field<'a, Message: Clone + 'a>(
+    look: &Look,
+    placeholder: &str,
+    value: &str,
+    on_input: impl Fn(String) -> Message + 'a,
+) -> text_input::TextInput<'a, Message> {
+    let look = *look;
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .size(look.px(13.0).round())
+        .font(look.typo.regular)
+        .padding(Padding::from([look.px(8.0), look.px(11.0)]))
+        .style(move |_theme, status| {
+            let (edge, width) = field_edge(
+                &look,
+                matches!(status, text_input::Status::Focused { .. }),
+                matches!(status, text_input::Status::Hovered),
+            );
+            text_input::Style {
+                background: field_fill(&look).into(),
+                border: border::rounded(8).color(edge).width(width),
+                icon: look.muted,
+                placeholder: look.muted,
+                value: look.heading,
+                selection: mix(look.ground, look.accent, 0.35),
+            }
+        })
+}
+
+pub fn field_fill(look: &Look) -> Color {
+    mix(look.ground, look.surface, 0.8)
+}
+
+pub fn field_edge(look: &Look, focused: bool, hovered: bool) -> (Color, f32) {
+    if focused {
+        (look.accent, 2.0)
+    } else if hovered {
+        (mix(look.ground, look.accent, 0.6), 1.0)
+    } else {
+        (mix(look.ground, look.accent, 0.3), 1.0)
+    }
+}
+
+/// A scrollable area with the thin bar of this window.
+pub fn scroll<'a, Message: 'a>(
+    look: &Look,
+    content: impl Into<Element<'a, Message>>,
+) -> scrollable::Scrollable<'a, Message> {
+    let look = *look;
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(5.0)
+                .scroller_width(5.0)
+                .spacing(5.0),
+        ))
+        .width(Length::Fill)
+        .style(move |theme: &Theme, status| {
+            let held = matches!(
+                status,
+                scrollable::Status::Hovered {
+                    is_vertical_scrollbar_hovered: true,
+                    ..
+                } | scrollable::Status::Dragged { .. }
+            );
+            let color = if held {
+                look.accent
+            } else {
+                mix(look.ground, look.accent, 0.4)
+            };
+            let mut style = scrollable::default(theme, status);
+            style.container.background = None;
+            style.vertical_rail.background = None;
+            style.vertical_rail.border = Border::default();
+            style.vertical_rail.scroller.background = color.into();
+            style.vertical_rail.scroller.border = border::rounded(3);
+            style
+        })
+}
+
+/// A card of the design, `error` for one that warns.
+pub fn card<'a, Message: 'a>(
+    look: &Look,
+    content: impl Into<Element<'a, Message>>,
+    error: bool,
+) -> container::Container<'a, Message> {
+    let look = *look;
+    container(content).style(move |_theme| {
+        let edge = if error { look.error } else { look.line };
+        container::Style {
+            background: Some(look.body.into()),
+            border: border::rounded(look.px(14.0).min(20.0))
+                .color(edge)
+                .width(if error || look.strong { 1.5 } else { 0.0 }),
+            ..container::Style::default()
+        }
+    })
+}

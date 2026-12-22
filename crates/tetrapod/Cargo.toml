@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# The clipboard, for the files copied in a file manager: iced reads text only.
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 bytes = "1.12.2"
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
@@ -19,11 +21,15 @@ fs4 = "1.1.1"
 futures-util = "0.3.34"
 # The name other devices see, until the user chooses one.
 gethostname = "1.1.0"
-iced = "0.14.0"
+# advanced and canvas: the radar and the controls of src/ui. tokio: the timers.
+iced = { version = "0.14.0", features = ["advanced", "canvas", "tokio"] }
 if-addrs = "0.16.0"
 # The kind of each file, which tells a phone what is a picture.
 mime_guess = "2.0.5"
 pem = "4.0.1"
+# The windows of the system that pick files and folders, through the desktop
+# portal on Linux.
+rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Reads the system language on Linux, Windows and macOS for the Automatic
@@ -35,11 +41,17 @@ tokio-util = "0.7.20"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
-# firewalld answers over D-Bus.
+# firewalld and the notifications are on D-Bus. The icon beside the clock needs
+# no GTK with ksni.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6.6.0", default-features = false, features = ["tokio"] }
+ksni = "0.3.9"
+zbus = { version = "6.6.0", default-features = false, features = ["proxy", "tokio"] }
 
 [dev-dependencies]
+# Draws the window without a display, and clicks in it.
+iced_test = "0.14.0"
+# Saves the pictures of the window. The version iced_test uses.
+png = "0.18.1"
 tempfile = "3.27.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

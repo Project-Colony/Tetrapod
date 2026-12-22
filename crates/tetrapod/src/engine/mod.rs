@@ -119,7 +119,8 @@ impl Setup {
 
 /// What the window asks of the engine.
 #[derive(Debug)]
-enum Command {
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) enum Command {
     Configure(Settings),
     RenewIdentity,
     Search,
@@ -174,6 +175,17 @@ impl Engine {
             thread: Some(thread),
         };
         Ok((engine, Updates { states, events }))
+    }
+
+    /// One that only writes down what it is asked, for the tests of the window.
+    #[cfg(test)]
+    pub(crate) fn recorded() -> (Self, mpsc::UnboundedReceiver<Command>) {
+        let (commands, orders) = mpsc::unbounded_channel();
+        let engine = Self {
+            commands: Some(commands),
+            thread: None,
+        };
+        (engine, orders)
     }
 
     /// Applies new settings. A new name or port waits for the running transfers

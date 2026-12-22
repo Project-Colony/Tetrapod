@@ -10,7 +10,7 @@ use std::process::ExitCode;
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]
 enum Command {
-    Launch(Launch),
+    Launch(Order),
     Version,
     Help,
     /// `send` without a file.
@@ -18,28 +18,14 @@ enum Command {
     Unknown(String),
 }
 
-/// How the program starts, when it is not running yet.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Launch {
-    pub order: Order,
-    /// Without a window: for the start of the session.
-    pub background: bool,
-}
-
 fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
     let mut arguments = arguments.peekable();
-    let window = |background| {
-        Command::Launch(Launch {
-            order: Order::Show,
-            background,
-        })
-    };
     let Some(first) = arguments.next() else {
-        return window(false);
+        return Command::Launch(Order::Show);
     };
     let command = match first.to_str() {
-        Some("show") => window(false),
-        Some("--background") => window(true),
+        Some("show") => Command::Launch(Order::Show),
+        Some("--background") => Command::Launch(Order::Run),
         Some("-V" | "--version") => return Command::Version,
         Some("-h" | "--help") => return Command::Help,
         Some("send") => {
@@ -52,10 +38,7 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
             return match option {
                 Some(option) => Command::Unknown(option.to_string_lossy().into_owned()),
                 None if files.is_empty() => Command::NoFile,
-                None => Command::Launch(Launch {
-                    order: Order::Add(files),
-                    background: false,
-                }),
+                None => Command::Launch(Order::Add(files)),
             };
         }
         _ => return Command::Unknown(first.to_string_lossy().into_owned()),
@@ -75,10 +58,10 @@ fn usage() -> String {
 
 /// Reads the arguments. `Err` when everything they ask is already done, or
 /// wrong.
-pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Launch, ExitCode> {
+pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Order, ExitCode> {
     let command = parse(arguments);
     #[cfg(windows)]
-    if !matches!(&command, Command::Launch(launch) if launch.order == Order::Show) {
+    if command != Command::Launch(Order::Show) {
         attach_parent_console();
     }
     let wrong = |what: String| {
@@ -86,11 +69,11 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Launch, ExitCod
         ExitCode::from(2)
     };
     match command {
-        Command::Launch(mut launch) => {
-            if let Order::Add(files) = &mut launch.order {
+        Command::Launch(mut order) => {
+            if let Order::Add(files) = &mut order {
                 whole_paths(files)?;
             }
-            Ok(launch)
+            Ok(order)
         }
         Command::Version => {
             println!("{VERSION_LINE}");
@@ -164,15 +147,11 @@ mod tests {
         parse(arguments.iter().map(OsString::from))
     }
 
-    fn launch(order: Order, background: bool) -> Command {
-        Command::Launch(Launch { order, background })
-    }
-
     #[test]
     fn only_the_known_arguments_are_accepted() {
-        assert_eq!(read_all(&[]), launch(Order::Show, false));
-        assert_eq!(read_all(&["show"]), launch(Order::Show, false));
-        assert_eq!(read_all(&["--background"]), launch(Order::Show, true));
+        assert_eq!(read_all(&[]), Command::Launch(Order::Show));
+        assert_eq!(read_all(&["show"]), Command::Launch(Order::Show));
+        assert_eq!(read_all(&["--background"]), Command::Launch(Order::Run));
         assert_eq!(read_all(&["--version"]), Command::Version);
         assert_eq!(read_all(&["-V"]), Command::Version);
         assert_eq!(read_all(&["--help"]), Command::Help);
@@ -190,7 +169,7 @@ mod tests {
     fn send_takes_files_and_leaves_room_for_options() {
         let add = |files: &[&str]| {
             let files = files.iter().map(OsString::from).collect();
-            launch(Order::Add(files), false)
+            Command::Launch(Order::Add(files))
         };
         assert_eq!(read_all(&["send", "a", "b c"]), add(&["a", "b c"]));
         assert_eq!(read_all(&["send"]), Command::NoFile);

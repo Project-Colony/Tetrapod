@@ -1,0 +1,319 @@
+//! Where everything goes in a window. Distances are written for a window of
+//! 1160 by 560, the one of the design, and scaled from there.
+
+use super::look::{DRAWN_FOR, Look};
+use colony_ui::is_dyslexia_font;
+use iced::{Point, Rectangle, Size};
+
+/// The rings around the centre.
+pub const RINGS: [f32; 3] = [92.0, 172.0, 252.0];
+/// This computer.
+pub const CENTRE: f32 = 64.0;
+/// The end of the four arms.
+pub const ARM: f32 = 86.0;
+/// The ring of a transfer around a device.
+pub const PROGRESS: f32 = 54.0;
+pub const PROGRESS_WIDTH: f32 = 7.0;
+/// Between a device and its name.
+pub const NAME_GAP: f32 = 9.0;
+/// The room for the name of a device, in the size of the text.
+const NAME_WIDTH: f32 = 150.0;
+/// Its two lines.
+const NAME_HEIGHT: f32 = 40.0;
+
+/// A window narrower than this has its texts above the radar, not beside it.
+const BESIDE: f32 = 860.0;
+
+/// The places of the devices, from the centre. The first three are the ones of
+/// the design.
+const SEATS: [(f32, f32); 8] = [
+    (266.0, -132.0),
+    (-224.0, -108.0),
+    (-184.0, 154.0),
+    (184.0, 154.0),
+    (-420.0, 20.0),
+    (420.0, -24.0),
+    (0.0, -206.0),
+    (420.0, -188.0),
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Plan {
+    pub window: Size,
+    /// The size of the radar, 1 in the design.
+    pub scale: f32,
+    pub centre: Point,
+    /// Left of the texts.
+    pub margin: f32,
+    /// The room of the texts at the top left.
+    pub words: Size,
+    /// The texts are above the radar, and a card takes the whole width.
+    pub narrow: bool,
+    text: f32,
+    /// How much wider than usual the letters are.
+    letters: f32,
+}
+
+impl Plan {
+    pub fn new(window: Size, look: &Look) -> Self {
+        let text = look.typo.scale;
+        let letters = if is_dyslexia_font() { 1.2 } else { 1.0 };
+        let narrow = window.width < BESIDE;
+        let reach = RINGS[2];
+        if narrow {
+            let margin = 20.0;
+            let words = Size::new(window.width - 2.0 * margin, 104.0 * text);
+            let room = window.height - words.height;
+            let scale = (window.width / 620.0)
+                .min((room - 16.0) / (2.0 * reach))
+                .max(0.3);
+            let left = (room - 2.0 * reach * scale).max(0.0);
+            Self {
+                window,
+                scale,
+                centre: Point::new(
+                    window.width / 2.0,
+                    words.height + reach * scale + (0.4 * left).min(60.0),
+                ),
+                margin,
+                words,
+                narrow,
+                text,
+                letters,
+            }
+        } else {
+            let scale = (window.height / DRAWN_FOR.height).min(window.width / BESIDE);
+            let centre = Point::new(window.width / 2.0, window.height * 286.0 / DRAWN_FOR.height);
+            let margin = 34.0 * (window.width / DRAWN_FOR.width).clamp(0.7, 1.5);
+            // The ring is that far on the left at the height of these lines.
+            let room = centre.x - 0.86 * reach * scale - margin;
+            Self {
+                window,
+                scale,
+                centre,
+                margin,
+                words: Size::new(room.min(284.0 * text * letters), 100.0 * text),
+                narrow,
+                text,
+                letters,
+            }
+        }
+    }
+
+    /// A length of the radar.
+    pub fn px(&self, length: f32) -> f32 {
+        length * self.scale
+    }
+
+    pub fn at(&self, x: f32, y: f32) -> Point {
+        Point::new(self.centre.x + self.px(x), self.centre.y + self.px(y))
+    }
+
+    /// The size of what the user has to hit, which does not shrink as much as
+    /// the radar.
+    pub fn target(&self, length: f32) -> f32 {
+        self.px(length).max(0.72 * length)
+    }
+
+    /// The margins of the cards, right and bottom.
+    pub fn card_margins(&self) -> (f32, f32) {
+        if self.narrow {
+            (14.0, 14.0)
+        } else {
+            let zoom = (self.window.height / DRAWN_FOR.height).clamp(0.5, 1.5);
+            (26.0 * zoom, 48.0 * zoom)
+        }
+    }
+
+    /// The width of a card, `wide` for one with a list or a long text.
+    pub fn card_width(&self, wide: bool) -> f32 {
+        let (right, _) = self.card_margins();
+        let most = self.window.width - 2.0 * right;
+        if self.narrow {
+            return most.min(420.0 * self.text * self.letters);
+        }
+        most.min(if wide { 330.0 } else { 250.0 } * self.text * self.letters)
+    }
+
+    /// The width a name can take under its device.
+    pub fn name_width(&self) -> f32 {
+        // Large letters get more room, not all that they would take: there
+        // are other devices.
+        let wanted = NAME_WIDTH * f32::midpoint(1.0, self.text) * self.letters;
+        if self.narrow {
+            // Beside the centre, when the letters allow it.
+            let beside = self.centre.x - self.px(RINGS[0] + 6.0) - 10.0;
+            wanted.min(beside.max(100.0 * self.text))
+        } else {
+            wanted
+        }
+    }
+
+    /// The room left of the radar under the first texts. `None` when there is
+    /// none, and those texts go in a card.
+    pub fn beside(&self) -> Option<f32> {
+        let room = self.centre.x - self.px(RINGS[2]) - self.margin - 14.0;
+        let is_high = self.window.height >= 480.0 * self.text;
+        (!self.narrow && is_high && room >= 180.0).then_some(room.min(250.0 * self.text))
+    }
+
+    /// Everything a device can cover around `centre`: its ring and its name.
+    fn taken(&self, centre: Point) -> Rectangle {
+        let radius = self.target(PROGRESS + PROGRESS_WIDTH / 2.0);
+        let width = self.name_width().max(2.0 * radius);
+        Rectangle::new(
+            Point::new(centre.x - width / 2.0, centre.y - radius),
+            Size::new(
+                width,
+                2.0 * radius + NAME_GAP * self.text + NAME_HEIGHT * self.text,
+            ),
+        )
+    }
+
+    /// In a narrow window, a column on each side of the centre, from the row
+    /// beside it.
+    fn columns(&self) -> Vec<Point> {
+        if !self.narrow {
+            return Vec::new();
+        }
+        let one = self.taken(Point::ORIGIN);
+        let aside = (self.window.width / 2.0 - one.width / 2.0 - 6.0).min(self.px(RINGS[2]));
+        let first = self.words.height - one.y + 2.0;
+        let step = one.height + 6.0;
+        let count = ((self.window.height - self.words.height) / step) as u16;
+        let rows = (0..count).map(|row| first + f32::from(row) * step);
+        let mut rows: Vec<f32> = rows.collect();
+        let away = |y: f32| (y - self.centre.y).abs();
+        rows.sort_by(|one, other| away(*one).total_cmp(&away(*other)));
+        rows.into_iter()
+            .flat_map(|y| [aside, -aside].map(|x| Point::new(self.centre.x + x, y)))
+            .collect()
+    }
+
+    /// The places for devices that the window has, the best first. None of
+    /// them touches another, the centre or the texts.
+    pub fn seats(&self) -> Vec<Point> {
+        let window = Rectangle::with_size(self.window);
+        let centre = self.px(RINGS[0] + 6.0);
+        let mut taken = vec![
+            Rectangle::new(
+                Point::ORIGIN,
+                Size::new(self.margin + self.words.width, self.words.height),
+            ),
+            Rectangle::new(
+                Point::new(self.centre.x - centre, self.centre.y - centre),
+                Size::new(2.0 * centre, 2.0 * centre),
+            ),
+        ];
+        // The links at the bottom left.
+        let (right, bottom) = self.card_margins();
+        let links = Size::new(self.margin + 200.0 * self.text, bottom + 24.0 * self.text);
+        taken.push(Rectangle::new(
+            Point::new(0.0, self.window.height - links.height),
+            links,
+        ));
+        if !self.narrow {
+            // The card of a request.
+            let size = Size::new(self.card_width(false), 140.0 * self.text);
+            taken.push(Rectangle::new(
+                Point::new(
+                    self.window.width - right - size.width,
+                    self.window.height - bottom - size.height,
+                ),
+                size,
+            ));
+        }
+        let around = [1.0, 1.2, 1.4, 1.7, 2.2, 2.8].into_iter().flat_map(|part| {
+            (0..24u8).map(move |step| {
+                // Right first, then one side and the other.
+                let turn = f32::from(step / 2 * 7 % 12) * 15.0;
+                let angle = if step % 2 == 0 { -turn } else { turn - 180.0 };
+                let (sin, cos) = angle.to_radians().sin_cos();
+                (cos * RINGS[2] * part, sin * RINGS[2] * part)
+            })
+        });
+        let drawn = SEATS.into_iter().chain(around);
+        let drawn = drawn.map(|(x, y)| self.at(x, y));
+        let columns = self.columns();
+        let mut seats = Vec::new();
+        for seat in columns.into_iter().chain(drawn) {
+            let box_ = self.taken(seat);
+            let is_inside = box_.x >= window.x + 4.0
+                && box_.x + box_.width <= window.width - 4.0
+                && box_.y >= 4.0
+                && box_.y + box_.height <= window.height - 4.0;
+            if is_inside && !taken.iter().any(|other| other.intersects(&box_)) {
+                taken.push(box_);
+                seats.push(seat);
+            }
+            if seats.len() == SEATS.len() {
+                break;
+            }
+        }
+        seats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::demo::with_globals;
+    use colony_ui::{FontSize, TextSize, set_font_size, set_text_size};
+
+    fn plan(width: f32, height: f32) -> Plan {
+        let window = Size::new(width, height);
+        Plan::new(window, &Look::current(window))
+    }
+
+    #[test]
+    fn the_design_is_kept_as_it_was_drawn() {
+        with_globals(|| {
+            let plan = plan(1160.0, 560.0);
+            assert_eq!((plan.scale, plan.centre), (1.0, Point::new(580.0, 286.0)));
+            let seats = plan.seats();
+            assert_eq!(
+                seats[..3],
+                [
+                    Point::new(846.0, 154.0),
+                    Point::new(356.0, 178.0),
+                    Point::new(396.0, 440.0)
+                ]
+            );
+            assert_eq!(seats.len(), 8);
+            assert_eq!(plan.card_width(false), 250.0);
+        });
+    }
+
+    #[test]
+    fn devices_never_cover_each_other_in_any_window() {
+        with_globals(|| {
+            for size in [
+                (FontSize::Default, TextSize::Default),
+                (FontSize::Large, TextSize::XLarge),
+            ] {
+                set_font_size(size.0);
+                set_text_size(size.1);
+                for (width, height) in [
+                    (1160.0, 560.0),
+                    (1920.0, 1080.0),
+                    (3440.0, 1440.0),
+                    (900.0, 560.0),
+                    (640.0, 700.0),
+                    (400.0, 700.0),
+                    (360.0, 320.0),
+                    (1160.0, 340.0),
+                ] {
+                    let plan = plan(width, height);
+                    let boxes: Vec<_> = plan.seats().iter().map(|at| plan.taken(*at)).collect();
+                    for (index, one) in boxes.iter().enumerate() {
+                        assert!(one.y >= 0.0 && one.y + one.height <= height, "{one:?}");
+                        assert!(
+                            !boxes[index + 1..].iter().any(|other| other.intersects(one)),
+                            "{width} by {height}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+}

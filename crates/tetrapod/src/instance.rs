@@ -18,6 +18,8 @@ use tokio::time::timeout;
 /// What a launch asks of the program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
+    /// Nothing more than to run, for the start of the session.
+    Run,
     /// The window, in front.
     Show,
     /// The window, with these files and folders in the parcel. Whole paths: the

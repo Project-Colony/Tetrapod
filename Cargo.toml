@@ -9,6 +9,13 @@ rust-version = "1.100"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Project-Colony/Tetrapod"
 
+# The pictures of the tests take minutes without it.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

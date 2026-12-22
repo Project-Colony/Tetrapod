@@ -1,0 +1,244 @@
+//! The lines under the name: what to do, or the one thing that is wrong. And
+//! the help for a radar that stays empty.
+
+use crate::app::{App, Edit, Message, Panel};
+use crate::engine::Door;
+use crate::engine::state::{Phase, Reception, Search, Standing};
+use crate::i18n::{t, t_with};
+use crate::ui::controls::{link, words};
+use crate::ui::{Look, Plan};
+use crate::wording;
+use iced::widget::{Column, column, container, pin, row};
+use iced::{Element, Padding};
+
+/// The category of Preferences with the port and the firewall.
+const NETWORK: usize = 5;
+/// The one with who can send.
+const RECEPTION: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    Warning,
+    Error,
+}
+
+struct Line {
+    text: String,
+    tone: Tone,
+    link: Option<(&'static str, Message)>,
+}
+
+impl Line {
+    fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+            link: None,
+        }
+    }
+
+    fn link(mut self, key: &'static str, message: Message) -> Self {
+        self.link = Some((key, message));
+        self
+    }
+}
+
+/// Why nothing can come in, or nothing at all can be done. One cause at a time,
+/// the first one hiding the others.
+fn trouble(app: &App) -> Option<Line> {
+    let state = &app.state;
+    match &state.reception {
+        Reception::NoIdentity(_) => Some(
+            Line::new(Tone::Error, t("no_identity"))
+                .link("see_solution", Message::Open(Panel::Identity)),
+        ),
+        Reception::Broken { detail } => Some(
+            Line::new(Tone::Error, t_with("cannot_receive", &[("detail", detail)]))
+                .link("try_again", Message::TryPortAgain),
+        ),
+        Reception::PortTaken { port } => {
+            let port = port.to_string();
+            Some(
+                Line::new(Tone::Warning, t_with("port_taken", &[("port", &port)]))
+                    .link("try_again", Message::TryPortAgain),
+            )
+        }
+        Reception::Open { .. } if state.me.addresses.is_empty() => {
+            Some(Line::new(Tone::Warning, t("no_network")))
+        }
+        _ => None,
+    }
+}
+
+fn anyone_is_here(app: &App) -> bool {
+    app.state.devices.iter().any(|device| device.here)
+}
+
+/// What the user can do now.
+fn hint(app: &App) -> Line {
+    let state = &app.state;
+    let plain = |key| Line::new(Tone::Plain, t(key));
+    if state.reception == Reception::Starting {
+        return plain("starting");
+    }
+    if state.search == Search::Neighbours {
+        return plain("searching_neighbours");
+    }
+    if !anyone_is_here(app) {
+        return plain(if state.search == Search::Calling {
+            "searching"
+        } else {
+            "nobody_found"
+        });
+    }
+    if matches!(app.panel, Some(Panel::Write(_))) && app.has_draft() {
+        return plain("hint_text");
+    }
+    if app.has_files() && !app.parcel_sent {
+        return plain("hint_send");
+    }
+    plain(if app.can_drop {
+        "hint_drop"
+    } else {
+        "hint_add"
+    })
+}
+
+/// Something worth a second line.
+fn aside(app: &App) -> Option<Line> {
+    let state = &app.state;
+    match app.prefs.transfers.door {
+        Door::Nobody => {
+            let open = Message::Edit(Edit::Category(RECEPTION));
+            return Some(Line::new(Tone::Plain, t("door_nobody_line")).link("change", open));
+        }
+        Door::Everyone | Door::Known => {}
+    }
+    (state.firewall.is_some() && !state.reached && anyone_is_here(app)).then(|| {
+        Line::new(Tone::Plain, t("firewall_probably"))
+            .link("see_solution", Message::Open(Panel::Firewall))
+    })
+}
+
+/// One sentence for the icon beside the clock.
+pub fn summary(app: &App) -> String {
+    let mut moving = app
+        .state
+        .transfers
+        .iter()
+        .filter(|one| one.phase == Phase::Moving);
+    if let Some(first) = moving.next() {
+        let vars = [
+            ("name", first.peer.name.as_str()),
+            ("percent", &wording::percent(first.part_done())),
+        ];
+        return t_with("tray_moving", &vars);
+    }
+    if app.state.request.is_some() {
+        return t("tray_asked").to_string();
+    }
+    if let Some(trouble) = trouble(app) {
+        return trouble.text;
+    }
+    t(match app.prefs.transfers.door {
+        Door::Everyone => "tray_ready",
+        Door::Known => "tray_ready_known",
+        Door::Nobody => "door_nobody_line",
+    })
+    .to_string()
+}
+
+fn line<'a>(look: &Look, line: Line, width: f32) -> Column<'a, Message> {
+    let color = match line.tone {
+        Tone::Plain => look.muted,
+        Tone::Warning => look.warning,
+        Tone::Error => look.error,
+    };
+    column![words(look, line.text, 13.0, color)]
+        .push(line.link.map(|(key, message)| link(look, t(key), message)))
+        .width(width)
+}
+
+pub fn lines<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
+    let width = plan.words.width;
+    let first = trouble(app).unwrap_or_else(|| hint(app));
+    // The help says what to do about an empty radar, beside it or in a card.
+    let is_alone = is_alone(app);
+    let help = plan
+        .beside()
+        .filter(|_| is_alone)
+        .map(|room| container(guide(app, look, room)).padding(Padding::ZERO.top(look.px(16.0))));
+    let to_help = (is_alone && help.is_none())
+        .then(|| link(look, t("what_to_do"), Message::Open(Panel::Guide)));
+    column![line(look, first, width)]
+        .push(to_help)
+        .push(aside(app).map(|aside| {
+            container(line(look, aside, width)).padding(Padding::ZERO.top(look.px(8.0)))
+        }))
+        .push(help)
+        .into()
+}
+
+/// Nobody was found, and nothing looks for anybody any more.
+pub fn is_alone(app: &App) -> bool {
+    let state = &app.state;
+    matches!(
+        state.reception,
+        Reception::Open { .. } | Reception::PortTaken { .. }
+    ) && !state.me.addresses.is_empty()
+        && state.search == Search::Idle
+        && !anyone_is_here(app)
+}
+
+/// What to do when nothing is found, the easiest first.
+pub fn guide<'a>(app: &App, look: &Look, width: f32) -> Element<'a, Message> {
+    let say = |text: String| words(look, text, 12.0, look.muted);
+    let state = &app.state;
+    let knows_anyone = state
+        .devices
+        .iter()
+        .any(|device| matches!(device.standing, Standing::Known(_)));
+    let name = (!knows_anyone && !state.me.name.is_empty())
+        .then(|| say(t_with("guide_name", &[("name", &state.me.name)])));
+    let firewall = (state.firewall.is_some() && !state.reached).then(|| {
+        column![
+            say(t("guide_firewall").to_string()),
+            link(look, t("see_solution"), Message::Open(Panel::Firewall)),
+        ]
+    });
+    column![
+        say(t("guide_phone").to_string()),
+        column![
+            link(look, t("search_again"), Message::Search),
+            link(look, t("search_neighbours"), Message::SearchNeighbours),
+            link(look, t("type_address"), Message::Open(Panel::Address)),
+        ],
+    ]
+    .push(firewall)
+    .push(name)
+    .spacing(look.px(10.0))
+    .width(width)
+    .into()
+}
+
+/// The quiet links at the bottom left, once there are devices.
+pub fn footer<'a>(app: &App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
+    let state = &app.state;
+    if !anyone_is_here(app) || state.search != Search::Idle || app.size.height < 400.0 {
+        return None;
+    }
+    let links = row![
+        link(look, t("search_again"), Message::Search),
+        link(look, t("address"), Message::Open(Panel::Address)),
+    ]
+    .spacing(look.px(14.0));
+    let (_, bottom) = plan.card_margins();
+    let y = plan.window.height - bottom - look.px(24.0);
+    Some(pin(links).x(plan.margin).y(y).into())
+}
+
+/// The place of the network in Preferences, for the cards.
+pub fn network() -> Message {
+    Message::Edit(Edit::Category(NETWORK))
+}

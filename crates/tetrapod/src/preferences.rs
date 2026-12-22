@@ -1,23 +1,16 @@
-//! What the user chose in Preferences, where it is kept, and the page itself.
+//! What the user chose in Preferences, and where it is kept. The page is in
+//! `screens::preferences`.
 
-use crate::app::Message;
+use crate::NAME;
 use crate::engine::Settings;
-use crate::i18n::{self, Locale, t, t_with};
-use crate::{NAME, logging};
+use crate::i18n::{self, Locale};
+use colony_ui::paths;
 use colony_ui::preferences::StandardPreferences;
-use colony_ui::theme::Palette;
-use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
-use colony_ui::{Typography, paths};
-use iced::Element;
-use iced::widget::{Column, column, text};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-
-/// The key of the Language section, the program's own section in General.
-const LANGUAGE_SECTION: &str = "language";
 
 /// The theme of a new installation: Kaya, violet light in the dark.
 const THEME: (&str, &str) = ("stellar_blade", "kaya");
@@ -28,8 +21,11 @@ const THEME: (&str, &str) = ("stellar_blade", "kaya");
 pub struct Prefs {
     #[serde(flatten)]
     pub standard: StandardPreferences,
-    #[serde(default, deserialize_with = "lenient_language")]
+    #[serde(default, deserialize_with = "lenient")]
     pub language: Language,
+    /// Whether closing the window leaves the program running, to receive.
+    #[serde(default, deserialize_with = "lenient")]
+    pub on_close: OnClose,
     /// What the engine does with the network and the files.
     #[serde(default)]
     pub transfers: Settings,
@@ -44,6 +40,7 @@ impl Default for Prefs {
                 ..StandardPreferences::default()
             },
             language: Language::default(),
+            on_close: OnClose::default(),
             transfers: Settings::default(),
         }
     }
@@ -68,8 +65,16 @@ pub enum Language {
     Fr,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnClose {
+    #[default]
+    Stay,
+    Quit,
+}
+
 impl Language {
-    const ALL: [Self; 3] = [Self::Auto, Self::En, Self::Fr];
+    pub const ALL: [Self; 3] = [Self::Auto, Self::En, Self::Fr];
 
     pub fn locale(self) -> Locale {
         match self {
@@ -79,7 +84,7 @@ impl Language {
         }
     }
 
-    fn label_key(self) -> &'static str {
+    pub fn label_key(self) -> &'static str {
         match self {
             Self::Auto => "preferences_language_auto",
             Self::En => "preferences_language_en",
@@ -88,10 +93,13 @@ impl Language {
     }
 }
 
-/// A language this build does not know, or a value of the wrong type, falls
-/// back to Automatic instead of discarding the whole file, as the Colony keys
-/// next to it do.
-fn lenient_language<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Language, D::Error> {
+/// A value this build does not know, or of the wrong type, falls back alone
+/// instead of discarding the whole file, as the Colony keys next to it do.
+fn lenient<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: DeserializeOwned + Default,
+    D: Deserializer<'de>,
+{
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
@@ -138,117 +146,17 @@ pub fn save(path: &Path, prefs: &Prefs) -> io::Result<()> {
     written
 }
 
-/// The Preferences page: General (with Language), Appearance and
-/// Accessibility from the Colony kit, then About.
-pub fn page<'a>(
-    typo: &Typography,
-    prefs: &Prefs,
-    expanded: &HashSet<String>,
-    category: usize,
-    file: Option<&Path>,
-) -> Element<'a, Message> {
-    let kit = PreferencesView::new(
-        *typo,
-        &prefs.standard,
-        expanded,
-        Message::Preference,
-        Message::ToggleSection,
-    );
-
-    let content: Element<'a, Message> = match category {
-        0 => kit
-            .general()
-            .push(language_section(
-                typo,
-                prefs.language,
-                expanded.contains(LANGUAGE_SECTION),
-            ))
-            .into(),
-        1 => kit.appearance().into(),
-        2 => kit.accessibility().into(),
-        _ => about(typo, file).into(),
-    };
-
-    let labels = STANDARD_CATEGORIES
-        .iter()
-        .map(|key| t(key))
-        .chain([t(ABOUT_CATEGORY)]);
-
-    widgets::preferences_page(
-        typo,
-        widgets::category_list(typo, labels, category, Message::Category),
-        content,
-        Message::TogglePreferences,
-    )
-}
-
-fn language_section<'a>(
-    typo: &Typography,
-    language: Language,
-    expanded: bool,
-) -> Element<'a, Message> {
-    let options = Language::ALL.map(|choice| (choice, t(choice.label_key()).to_string()));
-
-    widgets::collapsible_section(
-        typo,
-        t("preferences_section_language"),
-        expanded,
-        Message::ToggleSection(LANGUAGE_SECTION),
-        column![
-            widgets::section_description(typo, t("preferences_language_desc")),
-            widgets::setting_row(
-                typo,
-                t("preferences_language"),
-                t("preferences_language_auto_desc"),
-                widgets::dropdown(typo, options, &language, Message::Language),
-            ),
-        ]
-        .into(),
-    )
-}
-
-fn about<'a>(typo: &Typography, file: Option<&Path>) -> Column<'a, Message> {
-    let line = |value: String| {
-        text(value)
-            .size(typo.sz(13))
-            .font(typo.regular)
-            .color(Palette::TEXT_SECONDARY())
-    };
-    let path_line = |key, path: Option<String>| {
-        let path = path.unwrap_or_else(|| t("preferences_about_no_folder").to_string());
-        line(t_with(key, &[("path", &path)]))
-    };
-
-    widgets::category_heading(typo, t(ABOUT_CATEGORY), t("preferences_about_desc"))
-        .push(line(t_with(
-            "preferences_about_version",
-            &[("version", env!("CARGO_PKG_VERSION"))],
-        )))
-        .push(line(t("preferences_about_license").to_string()))
-        .push(line(t_with(
-            "preferences_about_source",
-            &[("url", env!("CARGO_PKG_REPOSITORY"))],
-        )))
-        .push(path_line(
-            "preferences_about_file",
-            file.map(|path| path.display().to_string()),
-        ))
-        .push(path_line(
-            "preferences_about_log",
-            logging::file_path().map(|path| path.display().to_string()),
-        ))
-}
-
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
+    use crate::logging;
     use colony_ui::{FontSize, TextSize};
 
     /// A temporary folder, removed when the test ends.
-    pub struct Folder(pub PathBuf);
+    struct Folder(PathBuf);
 
     impl Folder {
-        pub fn new(test: &str) -> Self {
+        fn new(test: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "{}-{test}-{}",
                 env!("CARGO_PKG_NAME"),
@@ -314,13 +222,16 @@ pub mod tests {
         let path = folder.0.join("preferences.json");
         fs::write(
             &path,
-            r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true}"#,
+            r#"{"language": 42, "on_close": "maybe", "selected_theme": "nord", "font_size": "huge", "unknown": true}"#,
         )
         .unwrap();
 
         let prefs = load(&path).unwrap();
 
-        assert_eq!(prefs.language, Language::Auto);
+        assert_eq!(
+            (prefs.language, prefs.on_close),
+            (Language::Auto, OnClose::Stay)
+        );
         assert_eq!(prefs.standard.selected_theme, "nord");
         assert_eq!(prefs.standard.font_size, FontSize::Default);
     }

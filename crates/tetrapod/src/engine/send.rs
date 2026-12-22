@@ -398,7 +398,12 @@ impl Errand {
                     return self.stop.now(Failure::CancelledByPeer);
                 }
                 ClientError::StatusCode(_) => Failure::NotSaved,
-                _ => return self.stop.now(Failure::Cut),
+                _ => {
+                    // A device that cancels may close the connection first and
+                    // say so right after.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    return self.stop.now(Failure::Cut);
+                }
             },
         };
         self.progress.take_back(counted.load(Ordering::Relaxed));

@@ -49,6 +49,7 @@ impl Hub {
             direction: Direction::Sending,
             peer: peer.clone(),
             title: String::new(),
+            is_text: matches!(cargo, Cargo::Text(_)),
             files: Count::default(),
             bytes: Count::default(),
             speed: None,

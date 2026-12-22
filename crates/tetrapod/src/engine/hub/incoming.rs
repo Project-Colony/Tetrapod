@@ -26,6 +26,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::oneshot;
 
+/// How long a sender has to hear that its transfer is stopped.
+const GOODBYE: Duration = Duration::from_secs(1);
+
 /// A request nobody has answered yet.
 pub(super) struct Pending {
     shown: Request,
@@ -316,6 +319,7 @@ impl Hub {
                 done: 0,
                 total: bytes,
             },
+            is_text: false,
             speed: None,
             silent: None,
             phase: Phase::Moving,
@@ -443,25 +447,27 @@ impl Hub {
             return;
         }
         receiving.over = Some(Err(why.clone()));
-        receiving.stop.now(why);
+        receiving.progress.touch();
 
         let listener = self.listener.as_ref().map(|one| one.handle.clone());
         let identity = self.identity.clone();
         let session = receiving.session.clone();
         let address = receiving.address.clone();
         let sender = receiving.peer.fingerprint.clone();
+        let stop = receiving.stop.clone();
         self.goodbyes.spawn(async move {
             // First here, so that another device can send.
             if let Some(listener) = listener {
                 listener.cancel_v2_session(&session).await;
             }
-            // Otherwise the sender only learns it from its next file. It does
-            // not have to be reachable.
-            if let Ok(client) = identity.client(Some(&sender), Some(Duration::from_secs(3))) {
+            // Before its files are cut, which would look like an accident over
+            // there. It does not have to be reachable.
+            if let Ok(client) = identity.client(Some(&sender), Some(GOODBYE)) {
                 let _ = client
                     .cancel(ProtocolType::Https, &address.host, address.port, &session)
                     .await;
             }
+            stop.now(why);
         });
         self.finish_receiving(at);
     }

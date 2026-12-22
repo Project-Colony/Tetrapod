@@ -221,7 +221,8 @@ fn change(ledger: &Path, change: impl FnOnce(&mut Vec<PathBuf>)) -> io::Result<(
     // Two transfers can end at the same moment.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock().expect("no panic while it is held");
-    let mut list = files::load(ledger)?.unwrap_or_default();
+    // A list that cannot be read is worth less than the files to come.
+    let mut list = files::load(ledger).ok().flatten().unwrap_or_default();
     change(&mut list);
     files::save(ledger, &list)
 }
@@ -419,6 +420,17 @@ mod tests {
             Some(Failure::FolderMissing { path: gone.clone() })
         );
         assert!(!gone.exists());
+    }
+
+    #[test]
+    fn a_damaged_list_does_not_stop_a_transfer() {
+        let desk = desk();
+        fs::create_dir(desk.ledger.parent().unwrap()).unwrap();
+        fs::write(&desk.ledger, "[\"").unwrap();
+        sweep(&desk.ledger);
+        let landing = desk.land("1");
+        receive(&landing, "a.txt", "x");
+        assert_eq!(landing.close(), [desk.folder.join("a.txt")]);
     }
 
     #[test]

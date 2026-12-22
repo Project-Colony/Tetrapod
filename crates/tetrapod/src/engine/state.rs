@@ -235,6 +235,9 @@ pub struct Transfer {
     pub peer: Peer,
     /// The first name, or the start of the text.
     pub title: String,
+    pub is_text: bool,
+    /// Done stays at 0 when the other device needed nothing: it has read the
+    /// text, or has the files already.
     pub files: Count,
     pub bytes: Count,
     /// Bytes per second.
@@ -359,6 +362,7 @@ mod tests {
                 kind: Kind::Phone,
             },
             title: String::new(),
+            is_text: false,
             files: Count::default(),
             bytes: Count { done: 0, total: 0 },
             speed: Some(0),

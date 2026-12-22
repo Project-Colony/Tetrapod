@@ -289,6 +289,8 @@ async fn the_name_of_a_known_device_opens_nothing() {
     assert_eq!(liar.offer(hello()).await, Err(403));
 
     desk.engine.forget(phone.fingerprint());
+    // The next offer goes another way, and could overtake this order.
+    desk.regards(&phone.fingerprint(), Standing::Unknown).await;
     let asked = async {
         let request = desk.request().await;
         assert_eq!(request.standing, Standing::Unknown);

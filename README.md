@@ -9,26 +9,37 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Tetrapod will send and receive files between the computers and phones on
-your network, without an account or a server in between. It will speak the
-LocalSend protocol, so a phone that has the LocalSend app will need nothing
-else. Tetrapod is a separate project from LocalSend.
+Tetrapod sends and receives files between the computers and phones on your
+network, without an account or a server in between. It speaks the LocalSend
+protocol (v2), so a phone that has the LocalSend app, 1.18 or newer, needs
+nothing else. Tetrapod is a separate project from LocalSend.
 
-> **Status:** an empty base. Nothing described above works yet, and there is no
-> release. The program opens a window that says so; the only working part is
-> Preferences.
+> **Status:** in progress, no release yet. The part that finds devices, sends
+> and receives is written and tested, also with LocalSend's own command line.
+> The window only lists the devices it finds.
 
 ## What it does
 
-For now, only this:
+- Finds devices by multicast, at the addresses of known devices, at the 254
+  neighbouring addresses on request, and at an address you type.
+- Sends files, whole folders or a text, with progress, speed and cancel. Asks
+  for the PIN when the other device has one.
+- Receives after you accept. Files go to the download folder and never replace
+  anything: a second `photo.jpg` becomes `photo (1).jpg`.
+- Recognises a device by its certificate. Another device that takes the name of
+  a known one is flagged, and is always asked about.
+- `tetrapod send FILE...` hands files to the program that is already open.
 
-- A window with the program's name in the top-left corner. Click the name to
-  open or close Preferences; `Esc` closes it too.
-- Preferences: the Colony themes and accent colours, text size, high contrast,
-  a dyslexia-friendly font, reduced motion, and the interface language
-  (English, French or the system's). A change applies and is saved at once.
-- `tetrapod --version` and `tetrapod --help`, which print and exit without
-  opening a window. Any other argument is an error and exits with code 2.
+What a sender cannot do: write outside the folder, whatever the name it sends;
+fill the disk (1 GB stays free); send more than 10,000 files at once; keep the
+place by staying silent for more than 60 seconds. Received files are never
+opened or unpacked.
+
+### Firewall
+
+To receive, other devices must reach port 53317 in TCP and UDP. With firewalld,
+Tetrapod prepares the commands that open it for your local network only, and
+does not run them.
 
 ## Installation
 
@@ -98,13 +109,21 @@ How releases are built, signed and published:
 
 ## Privacy
 
-Tetrapod sends no telemetry, no analytics and no crash reports. It has no
-network code and connects to no server.
+Tetrapod sends no telemetry, no analytics and no crash reports, and connects to
+no server. It talks to the devices of your local network, encrypted (TLS), and
+refuses a device that has encryption switched off.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
+| The name of this computer, "Linux", "Windows" or "macOS", and the fingerprint of its certificate | sent on the local network | in each announcement and to each device it finds, as the protocol asks: other devices show them |
+| Files and texts you send | sent to the device you chose | after its certificate was checked and its user accepted |
+| Files you receive | stored on this computer | the download folder, or the one you choose |
+| Texts you receive | in memory only | gone when Tetrapod closes |
+| The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
+| Known devices: name, certificate fingerprint, last addresses and dates | stored on this computer | `known.json` in the data folder, readable by you only |
+| Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| Log | stored on this computer | `tetrapod.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
+| Log | stored on this computer | `tetrapod.log` in the data folder: the version, then warnings and errors, which can hold local addresses. Never a PIN or a text. Each launch starts the file over |
 
 | Platform | Config folder | Data folder |
 |---|---|---|
@@ -113,7 +132,8 @@ network code and connects to no server.
 | macOS | `~/Library/Application Support/Colony/Tetrapod/` | the same |
 
 The About category of Preferences shows both paths. Delete the preferences file
-to go back to the defaults.
+to go back to the defaults. Delete `identity.json` only if you want to be a new
+computer for every device.
 
 This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or operating
@@ -122,3 +142,8 @@ it.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+[crates/tetrapod-localsend](crates/tetrapod-localsend) is a copy of the Rust
+core of [LocalSend](https://github.com/localsend/localsend), under the Apache
+License 2.0. [UPSTREAM.md](crates/tetrapod-localsend/UPSTREAM.md) says which
+version it is and what was changed.

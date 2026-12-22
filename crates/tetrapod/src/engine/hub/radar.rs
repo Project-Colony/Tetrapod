@@ -191,9 +191,17 @@ impl Radar {
     }
 
     fn seen_one(&self, fingerprint: &Fingerprint) -> Option<Seen> {
-        self.seen()
-            .into_iter()
-            .find(|seen| seen.peer.fingerprint == *fingerprint)
+        let running = self.running.as_ref()?;
+        running
+            .handle
+            .device_by_fingerprint(fingerprint.as_str())
+            .and_then(|device| Seen::of(&device).ok())
+            .or_else(|| {
+                let mut before = self.before.iter();
+                before
+                    .find(|seen| seen.peer.fingerprint == *fingerprint)
+                    .cloned()
+            })
     }
 
     pub(super) fn unencrypted(&self) -> Vec<Unencrypted> {
@@ -453,7 +461,7 @@ impl Hub {
         Device {
             standing: self.standing(&seen.peer.fingerprint, &seen.peer.name),
             addresses: self
-                .addresses_of(&seen.peer.fingerprint)
+                .with_known_addresses(&seen.peer.fingerprint, seen.addresses)
                 .iter()
                 .map(Address::to_string)
                 .collect(),
@@ -468,7 +476,14 @@ impl Hub {
 
     /// Where a device may be: where it was just seen, then where it used to be.
     pub(super) fn addresses_of(&self, fingerprint: &Fingerprint) -> Vec<Address> {
-        let mut addresses = self.radar.addresses(fingerprint);
+        self.with_known_addresses(fingerprint, self.radar.addresses(fingerprint))
+    }
+
+    fn with_known_addresses(
+        &self,
+        fingerprint: &Fingerprint,
+        mut addresses: Vec<Address>,
+    ) -> Vec<Address> {
         if let Some(known) = self.known.get(fingerprint) {
             for address in &known.addresses {
                 if !addresses.contains(address) {
@@ -477,6 +492,15 @@ impl Hub {
             }
         }
         addresses
+    }
+
+    /// Searches again when the computer has changed network: after a sleep, or
+    /// when the program started before the Wi-Fi.
+    pub(super) async fn look_at_network(&mut self) {
+        if crate::engine::network::lans() != self.lans {
+            tracing::info!("the network has changed, searching again");
+            self.search().await;
+        }
     }
 }
 

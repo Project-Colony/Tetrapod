@@ -38,6 +38,9 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 /// How often a running transfer is looked at.
 const BEAT: Duration = Duration::from_millis(200);
 
+/// How often the network cards are looked at.
+const GLANCE: Duration = Duration::from_secs(5);
+
 /// How long the closing program waits for its transfers to say goodbye.
 const GOODBYE: Duration = Duration::from_secs(4);
 
@@ -110,6 +113,8 @@ struct Hub {
     goodbyes: JoinSet<()>,
     next_id: u64,
     reached: bool,
+    /// The last thing that could not be written, until it can.
+    trouble: Option<Failure>,
     notes: Notes,
     inbox: mpsc::UnboundedReceiver<Note>,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -175,6 +180,7 @@ pub async fn run(
         goodbyes: JoinSet::new(),
         next_id: 1,
         reached: false,
+        trouble: None,
         notes,
         inbox,
         commands,
@@ -191,6 +197,8 @@ impl Hub {
     async fn live(&mut self) {
         let mut beat = interval(BEAT);
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut glance = interval(GLANCE);
+        glance.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             self.show();
             let is_busy = self.is_busy();
@@ -204,6 +212,7 @@ impl Hub {
                 Some(event) = self.radar.event() => self.radar_said(event),
                 Some(_) = self.goodbyes.join_next() => {}
                 _ = beat.tick(), if is_busy => self.beat(),
+                _ = glance.tick() => self.look_at_network().await,
             }
             if self.reopen && !self.is_receiving() {
                 self.reopen = false;
@@ -432,12 +441,17 @@ impl Hub {
         let _ = self.events.send(event);
     }
 
-    /// Says what could not be written, once per attempt.
-    fn report(&self, result: Result<(), Failure>) {
-        if let Err(why) = result {
+    /// Says what could not be written, once: it is tried again each time a
+    /// device is seen.
+    fn report(&mut self, result: Result<(), Failure>) {
+        let trouble = result.err();
+        if let Some(why) = &trouble
+            && self.trouble != trouble
+        {
             tracing::warn!("cannot keep a change: {why:?}");
-            self.tell(Event::Trouble(why));
+            self.tell(Event::Trouble(why.clone()));
         }
+        self.trouble = trouble;
     }
 
     fn new_id(&mut self) -> u64 {
@@ -534,7 +548,7 @@ impl Hub {
             return chosen.clone();
         }
         let usual = dirs::download_dir()
-            .or_else(dirs::home_dir)
+            .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
             .unwrap_or_default();
         // The usual folder can be missing on a new account. One that was chosen
         // is not made: it may be on a disk that is not there.

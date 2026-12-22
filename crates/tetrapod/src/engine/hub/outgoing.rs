@@ -8,6 +8,7 @@ use crate::engine::progress::{Progress, Speed};
 use crate::engine::send::{Cargo, Errand, News};
 use crate::engine::state::{Count, Direction, Peer, Phase, Standing, Transfer};
 use crate::engine::stop::Stop;
+use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -98,8 +99,14 @@ impl Hub {
     /// The device stops a transfer, by the name it gave to it. Only from the
     /// address the files go to: anyone can send this.
     pub(super) fn stopped_by_peer(&mut self, host: &str, session: &str) {
-        let named = Some((host.to_string(), session.to_string()));
-        if let Some(sending) = self.sending.iter().find(|one| one.session == named) {
+        // A host name says nothing about the address; the name of the transfer
+        // alone, random and told to nobody else, has to do.
+        let comes_from = |known: &str| known == host || known.parse::<IpAddr>().is_err();
+        let asked = self.sending.iter().find(|sending| {
+            let known = sending.session.as_ref();
+            known.is_some_and(|(host, name)| name == session && comes_from(host))
+        });
+        if let Some(sending) = asked {
             sending.stop.now(Failure::CancelledByPeer);
         }
     }

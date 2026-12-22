@@ -1,6 +1,7 @@
 //! What the user chose in Preferences, where it is kept, and the page itself.
 
 use crate::app::Message;
+use crate::engine::Settings;
 use crate::i18n::{self, Locale, t, t_with};
 use crate::{NAME, logging};
 use colony_ui::preferences::StandardPreferences;
@@ -18,14 +19,34 @@ use std::path::{Path, PathBuf};
 /// The key of the Language section, the program's own section in General.
 const LANGUAGE_SECTION: &str = "language";
 
+/// The theme of a new installation: Kaya, violet light in the dark.
+const THEME: (&str, &str) = ("stellar_blade", "kaya");
+
 /// Everything Preferences can change. The Colony keys sit at the top level of
 /// the file, under the names every Colony program writes.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
     #[serde(flatten)]
     pub standard: StandardPreferences,
     #[serde(default, deserialize_with = "lenient_language")]
     pub language: Language,
+    /// What the engine does with the network and the files.
+    #[serde(default)]
+    pub transfers: Settings,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            standard: StandardPreferences {
+                selected_theme: THEME.0.to_string(),
+                selected_variant: THEME.1.to_string(),
+                ..StandardPreferences::default()
+            },
+            language: Language::default(),
+            transfers: Settings::default(),
+        }
+    }
 }
 
 impl Prefs {
@@ -255,6 +276,8 @@ pub mod tests {
         prefs.standard.font_size = FontSize::Large;
         prefs.standard.text_size_a11y = TextSize::XLarge;
         prefs.standard.dyslexia_font = true;
+        prefs.transfers.limit = 1_000;
+        prefs.transfers.name = Some("Desk".to_string());
         prefs
     }
 

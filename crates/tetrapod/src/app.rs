@@ -1,17 +1,21 @@
 //! The window: its state, what each message does, and how it is drawn.
 
-use crate::NAME;
+use crate::cli::Launch;
+use crate::engine::{Engine, Event, Setup, State, Update};
 use crate::i18n::{self, t, t_with};
+use crate::instance::{Order, Orders};
 use crate::preferences::{self, Language, Prefs};
+use crate::{NAME, places, wording};
 use colony_ui::Typography;
 use colony_ui::preferences::Change;
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use colony_ui::widgets;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{column, container, row, space, stack, text};
-use iced::{Element, Length, Subscription, Theme};
+use iced::{Element, Length, Subscription, Task, Theme};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct App {
@@ -26,6 +30,10 @@ pub struct App {
     expanded: HashSet<String>,
     /// The toast over the bottom of the page.
     notice: Option<String>,
+    /// `None` in the tests, and when it could not start.
+    engine: Option<Engine>,
+    /// What the engine last said.
+    state: State,
 }
 
 #[derive(Debug, Clone)]
@@ -38,12 +46,38 @@ pub enum Message {
     Preference(Change),
     Language(Language),
     DismissNotice,
+    Engine(Update),
+    /// Another launch of the program asks for something.
+    Order(Order),
+}
+
+/// Opens the window and stays until it closes.
+pub fn run(launch: Launch, orders: Orders) -> iced::Result {
+    // iced wants to be able to boot again, and never does.
+    let start = Mutex::new(Some((launch, orders)));
+    // The Colony fonts: JetBrainsMono Nerd Font for the interface and its
+    // glyphs, OpenDyslexic for the accessibility swap, Font Awesome.
+    colony_ui::fonts::BYTES
+        .into_iter()
+        .fold(
+            iced::application(
+                move || App::boot(start.lock().ok().and_then(|mut start| start.take())),
+                App::update,
+                App::view,
+            ),
+            |application, font| application.font(font),
+        )
+        .title(NAME)
+        .theme(App::theme)
+        .subscription(App::subscription)
+        .default_font(colony_ui::ui_font())
+        .run()
 }
 
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot() -> Self {
+    fn boot(start: Option<(Launch, Orders)>) -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -55,7 +89,7 @@ impl App {
         // Before the notice below, so it is written in the chosen language.
         prefs.apply();
 
-        Self {
+        let mut app = Self {
             notice: error.map(|error| {
                 tracing::warn!("cannot read the preferences: {error}");
                 t_with("preferences_load_failed", &[("error", &error)])
@@ -63,6 +97,35 @@ impl App {
             prefs,
             prefs_path,
             ..Self::default()
+        };
+        let updates = app.start_engine();
+        let orders = start.map_or(Task::none(), |(launch, orders)| {
+            app.obey(launch.order);
+            Task::run(orders.stream(), Message::Order)
+        });
+        (app, Task::batch([updates, orders]))
+    }
+
+    fn start_engine(&mut self) -> Task<Message> {
+        let settings = self.prefs.transfers.clone();
+        let started =
+            places::engine().and_then(|places| Engine::start(Setup::new(places, settings)));
+        match started {
+            Ok((engine, updates)) => {
+                self.engine = Some(engine);
+                Task::run(updates.stream(), Message::Engine)
+            }
+            Err(error) => {
+                tracing::error!("cannot start: {error}");
+                self.notice = Some(t_with("engine_failed", &[("error", &error.to_string())]));
+                Task::none()
+            }
+        }
+    }
+
+    fn obey(&mut self, order: Order) {
+        if let (Order::Add(files), Some(engine)) = (order, &self.engine) {
+            engine.add(files.into_iter().map(PathBuf::from).collect());
         }
     }
 
@@ -94,6 +157,13 @@ impl App {
                 self.save_preferences();
             }
             Message::DismissNotice => self.notice = None,
+            Message::Engine(Update::State(state)) => self.state = *state,
+            Message::Engine(Update::Event(event)) => {
+                if let Event::Trouble(why) = *event {
+                    self.notice = Some(wording::explain(&why));
+                }
+            }
+            Message::Order(order) => self.obey(order),
         }
     }
 
@@ -156,7 +226,7 @@ impl App {
                 self.prefs_path.as_deref(),
             )
         } else {
-            home(&typo)
+            home(&typo, &self.state)
         };
         let toast = self.notice.as_ref().map(|notice| {
             container(widgets::toast(&typo, notice, Message::DismissNotice))
@@ -193,13 +263,26 @@ fn sidebar<'a>(typo: &Typography, preferences_open: bool) -> Element<'a, Message
         .into()
 }
 
-fn home<'a>(typo: &Typography) -> Element<'a, Message> {
+/// A plain account of the state, until the radar is drawn.
+fn home<'a>(typo: &Typography, state: &State) -> Element<'a, Message> {
     let line = |value: String| {
         text(value)
             .size(typo.sz(14))
             .font(typo.regular)
             .color(Palette::TEXT_MUTED())
     };
+    let devices = state.devices.iter().map(|device| {
+        let here = if device.here {
+            "device_here"
+        } else {
+            "device_away"
+        };
+        line(t_with(
+            here,
+            &[("name", &device.name), ("code", device.fingerprint.code())],
+        ))
+        .into()
+    });
 
     container(
         column![
@@ -208,8 +291,9 @@ fn home<'a>(typo: &Typography) -> Element<'a, Message> {
                 .font(typo.bold)
                 .color(Palette::TEXT_PRIMARY()),
             line(t("home_empty").to_string()),
-            line(t_with("home_empty_desc", &[("name", NAME)])),
+            line(t("home_empty_desc").to_string()),
         ]
+        .extend(devices)
         .spacing(10),
     )
     .padding(24)

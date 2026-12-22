@@ -1,13 +1,17 @@
 //! Tetrapod: files between the devices of a local network.
 //!
 //! [`engine`] does the work and knows nothing of the window; [`app`] is the
-//! window.
+//! window; [`instance`] is how a later launch reaches the running program.
 
 pub mod app;
+pub mod cli;
 pub mod engine;
 pub mod i18n;
+pub mod instance;
 pub mod logging;
+pub mod places;
 pub mod preferences;
+pub mod wording;
 
 /// The program's name: a proper noun, the same in every language, and the
 /// folder its files live in.

@@ -93,6 +93,12 @@ impl Landing {
     pub fn place(&self, staged: &Path, parts: &[String]) -> Result<PathBuf, Failure> {
         let mut placed = self.placed.lock().expect("no panic while it is held");
         self.place_in(&mut placed, staged, parts)
+            .or_else(|error| match error.kind() {
+                io::ErrorKind::InvalidInput | io::ErrorKind::InvalidFilename => {
+                    self.place_in(&mut placed, staged, &names::for_any_disk(parts))
+                }
+                _ => Err(error),
+            })
             .map_err(|error| cannot_write(&self.folder, &error))
     }
 

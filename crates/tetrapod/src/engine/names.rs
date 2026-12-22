@@ -47,6 +47,15 @@ fn part(sent: &str) -> String {
     filename::sanitize(&fitted(&name, ""), Rules::current())
 }
 
+/// The same path without what some disk would refuse: a USB stick takes no
+/// `12:30.png`, which Linux allows.
+pub fn for_any_disk(parts: &[String]) -> Vec<String> {
+    parts
+        .iter()
+        .map(|part| filename::sanitize(part, Rules::Universal))
+        .collect()
+}
+
 /// `name` with a number, as a file manager writes it: `photo (1).jpg`. The
 /// name itself for 0.
 pub fn numbered(name: &str, number: u32) -> String {
@@ -114,6 +123,12 @@ mod tests {
         assert_eq!(parts("-rf"), ["_rf"]);
         #[cfg(windows)]
         assert_eq!(parts("con.txt"), ["_.txt"]);
+    }
+
+    #[test]
+    fn a_usb_stick_gets_names_it_takes() {
+        let parts = ["12:30?".to_string(), "é \"a\".jpg".to_string()];
+        assert_eq!(for_any_disk(&parts), ["12_30_", "é _a_.jpg"]);
     }
 
     #[test]

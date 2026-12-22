@@ -95,7 +95,7 @@ struct Hub {
     places: Places,
     patience: Patience,
     settings: Settings,
-    /// The settings that wait for the transfers to end.
+    /// The port has to be opened again, once nothing is being received.
     reopen: bool,
     identity: Arc<Identity>,
     lans: Vec<Lan>,
@@ -306,20 +306,14 @@ impl Hub {
         self.expire_request();
         self.watch_receiving();
         let now = std::time::Instant::now();
-        for id in 0..self.transfers.len() {
-            let transfer = &mut self.transfers[id];
-            let Some((progress, speed)) = self
-                .sending
-                .iter_mut()
-                .map(|sending| (sending.id, &sending.progress, &mut sending.speed))
-                .chain(
-                    self.receiving
-                        .iter_mut()
-                        .map(|receiving| (receiving.id, &receiving.progress, &mut receiving.speed)),
-                )
-                .find(|(id, ..)| *id == transfer.id)
-                .map(|(_, progress, speed)| (progress, speed))
-            else {
+        let sending = self.sending.iter_mut();
+        let receiving = self.receiving.iter_mut();
+        let running = sending
+            .map(|one| (one.id, &one.progress, &mut one.speed))
+            .chain(receiving.map(|one| (one.id, &one.progress, &mut one.speed)));
+        for (id, progress, speed) in running {
+            let mut transfers = self.transfers.iter_mut();
+            let Some(transfer) = transfers.find(|transfer| transfer.id == id) else {
                 continue;
             };
             transfer.bytes.done = progress.bytes();

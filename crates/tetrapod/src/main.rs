@@ -1,17 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-mod app;
-mod i18n;
-mod logging;
-mod preferences;
-
-use i18n::t_with;
 use std::ffi::OsString;
 use std::process::ExitCode;
-
-/// The program's name: a proper noun, the same in every language, and the
-/// folder its files live in.
-pub const NAME: &str = "Tetrapod";
+use tetrapod::i18n::{self, t_with};
+use tetrapod::{NAME, app, logging};
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]

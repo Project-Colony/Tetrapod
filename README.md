@@ -52,7 +52,7 @@ Wayland, X11 and the graphics drivers are loaded when the program starts.
 Before you open a pull request, run what CI runs:
 
 ```bash
-cargo fmt --check
+cargo fmt --package tetrapod --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```

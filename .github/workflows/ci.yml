@@ -62,7 +62,7 @@ jobs:
           home=$(mktemp -d)
           run() { env -i HOME="$home" "target/debug/tetrapod" "$@"; }
 
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
           [ "$(run --version)" = "tetrapod $version" ]
           run --help
 

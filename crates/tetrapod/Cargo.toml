@@ -1,0 +1,21 @@
+[package]
+name = "tetrapod"
+description = "File transfer between devices on the same local network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+iced = "0.14.0"
+# The Colony theme, fonts, shared labels, paths and Preferences kit. It is
+# built on iced 0.14, so the two move together.
+colony-ui = "0.1.6"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Reads the system language on Linux, Windows and macOS for the Automatic
+# language setting.
+sys-locale = "0.3.2"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

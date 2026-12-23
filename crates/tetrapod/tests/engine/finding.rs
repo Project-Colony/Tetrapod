@@ -188,6 +188,34 @@ async fn a_call_from_outside_the_local_network_proves_nothing() {
     assert_eq!(desk.state.reached_before, None);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_of_the_firewall_is_about_the_network_before() {
+    let mut desk = Desk::with("Desk", |setup| {
+        setup.patience.glance = Duration::from_millis(50);
+    })
+    .await;
+    let late = Duration::from_millis(600);
+    *desk.place.zone_late.lock().unwrap() = late;
+    desk.place.run_firewalld();
+    desk.place.connect();
+    while !desk.place.zone_late.lock().unwrap().is_zero() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    desk.place.connect_to([192, 168, 1, 10].into(), 24);
+    let is_right = |state: &State| {
+        let help = state.firewall.as_ref();
+        help.is_some_and(|help| help.open[0].contains("192.168.1.0/24"))
+    };
+    desk.until("the new network", is_right).await;
+    tokio::time::sleep(late).await;
+    // Anything that makes the engine say where it is.
+    desk.engine.report();
+    let _ = desk
+        .event(|event| matches!(event, Event::Report(_)).then_some(()))
+        .await;
+    desk.until("still the new network", is_right).await;
+}
+
 /// A port that nobody has now.
 fn free_port() -> u16 {
     let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();

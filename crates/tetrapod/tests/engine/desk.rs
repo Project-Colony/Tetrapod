@@ -41,6 +41,8 @@ const LONG: Duration = Duration::from_secs(40);
 pub struct Place {
     pub cards: Mutex<Vec<Card>>,
     pub zone: Mutex<Option<String>>,
+    /// How long firewalld takes for its next answer. Those after it come at once.
+    pub zone_late: Mutex<Duration>,
     pub wakes: Arc<Notify>,
     /// Those who keep it awake now, and how many times it was asked.
     pub awake: Arc<AtomicUsize>,
@@ -86,7 +88,12 @@ impl Computer for Place {
     }
 
     fn zone_of(&self, _card: String) -> BoxFuture<'static, Option<String>> {
-        Box::pin(std::future::ready(self.zone.lock().unwrap().clone()))
+        let zone = self.zone.lock().unwrap().clone();
+        let late = std::mem::take(&mut *self.zone_late.lock().unwrap());
+        Box::pin(async move {
+            tokio::time::sleep(late).await;
+            zone
+        })
     }
 
     fn wakes(&self) -> BoxStream<'static, ()> {

@@ -121,7 +121,11 @@ pub enum Note {
         tried: Vec<(Ipv4Addr, u16)>,
         plain: Vec<Unencrypted>,
     },
-    Zones(Vec<Opening>),
+    /// The answer to one question about the firewall.
+    Zones {
+        number: u64,
+        openings: Vec<Opening>,
+    },
     Typed {
         round: u64,
         typed: String,
@@ -156,6 +160,8 @@ struct Hub {
     cards: Vec<Card>,
     /// The networks of this computer, with their zone. Empty without firewalld.
     openings: Vec<Opening>,
+    /// How many times that was asked.
+    zones_asked: u64,
     /// What the user may have let through the firewall, on every network.
     copied: Vec<Rule>,
     journal: Journal,
@@ -287,6 +293,7 @@ pub async fn run(
         cards: computer.cards(),
         computer,
         openings: Vec::new(),
+        zones_asked: 0,
         copied: copied.unwrap_or_default(),
         journal: Journal::default(),
         clocks: (SystemTime::now(), std::time::Instant::now()),
@@ -470,7 +477,12 @@ impl Hub {
                 tried,
                 plain,
             } => self.knocking_over(round, tried, plain),
-            Note::Zones(openings) => self.openings = openings,
+            // An older answer can come later, about the network before.
+            Note::Zones { number, openings } => {
+                if number == self.zones_asked {
+                    self.openings = openings;
+                }
+            }
             Note::Typed {
                 round,
                 typed,

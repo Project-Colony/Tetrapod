@@ -538,7 +538,9 @@ impl Hub {
         (here, self.radar.unencrypted().len())
     }
 
-    fn ask_firewall(&self) {
+    fn ask_firewall(&mut self) {
+        self.zones_asked += 1;
+        let number = self.zones_asked;
         let lans: Vec<(String, String)> = self
             .lans()
             .map(|lan| (lan.name.clone(), lan.network()))
@@ -551,7 +553,7 @@ impl Hub {
                     openings.push(Opening { zone, network });
                 }
             }
-            let _ = notes.send(Note::Zones(openings));
+            let _ = notes.send(Note::Zones { number, openings });
         });
     }
 

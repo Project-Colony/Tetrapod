@@ -535,11 +535,16 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "instance_busy",
-        "Tetrapod is sending for a terminal. The window opens when it is done.",
+        "Tetrapod is sending files for a terminal. Its window opens as soon as they are no longer moving.",
     ),
     (
         "terminal_later",
         "Waiting for {name}. It leaves when the device is there and Tetrapod runs.",
+    ),
+    ("terminal_not_kept", "Nothing is waiting for {name}. {why}"),
+    (
+        "terminal_gone",
+        "The window of Tetrapod no longer has these files, so what became of them is not known here.",
     ),
     (
         "terminal_away",

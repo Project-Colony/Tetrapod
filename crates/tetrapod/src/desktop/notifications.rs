@@ -30,6 +30,33 @@ pub async fn run(mut orders: UnboundedReceiver<Order>, said: UnboundedSender<Sai
     }
 }
 
+/// Shows `text` and forgets it.
+pub fn once(text: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let shown = async {
+        let bus = Connection::session().await?;
+        let service = Proxy::new(&bus, SERVICE, PATH, SERVICE).await?;
+        let notice = Notice {
+            about: About::Trouble,
+            title: NAME.to_string(),
+            body: text.to_string(),
+            choices: Vec::new(),
+            waits: false,
+        };
+        // Nobody would hear a click.
+        show(&service, &Shown::default(), &notice, false, false).await
+    };
+    let told = runtime.map(|runtime| runtime.block_on(async { timeout(PATIENCE, shown).await }));
+    match told {
+        Ok(Ok(Ok(_))) => {}
+        Ok(Ok(Err(error))) => tracing::warn!("a notification was not shown: {error}"),
+        Ok(Err(_)) => tracing::warn!("the notification service does not answer"),
+        Err(error) => tracing::warn!("a notification was not shown: {error}"),
+    }
+}
+
 /// What is on the screen.
 #[derive(Default)]
 struct Shown {

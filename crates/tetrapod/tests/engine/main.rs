@@ -6,5 +6,7 @@ mod finding;
 #[cfg(target_os = "linux")]
 mod official;
 mod outbox;
+#[cfg(target_os = "linux")]
+mod program;
 mod protections;
 mod transfers;

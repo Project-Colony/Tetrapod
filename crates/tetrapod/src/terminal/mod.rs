@@ -2,17 +2,18 @@
 //! the same way by the program with its window and by one that a terminal
 //! started without any, [`run`].
 
+mod alone;
+pub mod status;
+
+pub use alone::{Printer, run};
+
 use crate::engine::clean::is_deceptive;
 use crate::engine::state::{Phase, Reception, Standing, State, Transfer, Wait};
-use crate::engine::{Door, Engine, Event, Failure, Fingerprint, Setup, Update};
+use crate::engine::{Engine, Failure, Fingerprint};
 use crate::i18n::{t, t_with};
-use crate::instance::{Asked, Line, Order, Orders, Reply};
-use crate::preferences::{self, Prefs};
-use crate::{NAME, places, screens, wording};
-use serde_json::{Value, json};
+use crate::instance::{Asked, Line, Order};
+use crate::{screens, wording};
 use std::path::PathBuf;
-use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How a command ends, for a script. A command line that makes no sense ends
@@ -49,54 +50,88 @@ const MOST_FAILURES: usize = 20;
 pub struct Errands {
     last: u64,
     all: Vec<Errand>,
+    /// What was asked before the engine knew any device.
+    early: Vec<Asked>,
 }
 
 struct Errand {
-    /// The number of its transfer, given to the engine.
-    ticket: u64,
+    goal: Goal,
     /// Ends once the parcel is in the outbox.
     later: bool,
+    /// Since when nothing on this side is in the way.
     begun: Instant,
-    /// It left once: from then on it is waited for as long as it takes.
-    has_left: bool,
+    /// The device answered: from then on it is waited for as long as it takes.
+    was_heard: bool,
     /// What was last said.
     told: String,
     line: Line,
 }
 
+/// The transfer of an errand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    /// The number that was given to the engine, until it says which transfer
+    /// that is.
+    Ticket(u64),
+    /// Its own number, which it keeps on the disk.
+    Transfer(u64),
+}
+
+impl Goal {
+    fn is(self, transfer: &Transfer) -> bool {
+        match self {
+            Self::Ticket(ticket) => transfer.ticket == Some(ticket),
+            Self::Transfer(id) => transfer.id == id,
+        }
+    }
+}
+
 impl Errands {
     pub fn is_empty(&self) -> bool {
-        self.all.is_empty()
+        self.all.is_empty() && self.early.is_empty()
+    }
+
+    fn is_later(&self) -> bool {
+        let early = self.early.iter().map(|asked| &asked.order);
+        let mut early = early.map(|order| matches!(order, Order::Send { later: true, .. }));
+        self.all.iter().any(|errand| errand.later) || early.any(|later| later)
     }
 
     /// Does what a terminal asks. Orders for a window are not for here.
     pub fn take(&mut self, asked: Asked, state: &State, engine: &Engine) {
-        match asked.order {
-            Order::Send { to, files, later } => {
-                let device = match find(&to, state) {
-                    Ok(device) => device,
-                    Err((end, text)) => return asked.line.end(end, text),
-                };
-                self.last += 1;
-                let files = files.into_iter().map(PathBuf::from).collect();
-                engine.post(self.last, device, files, later);
-                self.all.push(Errand {
-                    ticket: self.last,
-                    later,
-                    begun: Instant::now(),
-                    has_left: false,
-                    told: String::new(),
-                    line: asked.line,
-                });
+        if state.reception == Reception::Starting {
+            return self.early.push(asked);
+        }
+        let Asked { order, line } = asked;
+        let errand = |goal, later, was_heard, line| Errand {
+            goal,
+            later,
+            begun: Instant::now(),
+            was_heard,
+            told: String::new(),
+            line,
+        };
+        match order {
+            Order::Send { .. } | Order::Follow { .. }
+                if let Reception::NoIdentity(why) = &state.reception =>
+            {
+                line.end(End::Failed, wording::explain(why));
             }
-            Order::Status { json } => {
-                let text = if json {
-                    status(state).to_string()
-                } else {
-                    status_text(state)
-                };
-                asked.line.end(End::Done, text);
+            Order::Send { to, files, later } => match find(&to, state) {
+                Ok(device) => {
+                    self.last += 1;
+                    let files = files.into_iter().map(PathBuf::from).collect();
+                    engine.post(self.last, device, files, later);
+                    let goal = Goal::Ticket(self.last);
+                    self.all.push(errand(goal, later, false, line));
+                }
+                Err((end, text)) => line.end(end, text),
+            },
+            Order::Follow { parcel, was_heard } => {
+                let goal = Goal::Transfer(parcel);
+                self.all.push(errand(goal, false, was_heard, line));
             }
+            Order::Status { json } => line.end(End::Done, status::write(state, true, json)),
             Order::Run | Order::Show | Order::Add(_) => {}
         }
     }
@@ -104,21 +139,30 @@ impl Errands {
     /// Tells each terminal how far its transfer is, and forgets those that are
     /// told all. Without a window, nobody can type a PIN.
     pub fn follow(&mut self, state: &State, engine: &Engine, has_window: bool) {
+        if state.reception == Reception::Starting {
+            return;
+        }
+        for asked in std::mem::take(&mut self.early) {
+            self.take(asked, state, engine);
+        }
         self.all.retain_mut(|errand| {
-            let mut transfers = state.transfers.iter();
-            let transfer = transfers.find(|one| one.ticket == Some(errand.ticket));
-            // The engine has not said anything yet.
-            let Some(transfer) = transfer else {
-                return true;
-            };
-            errand.follow(transfer, engine, has_window)
+            let transfer = state.transfers.iter().find(|one| errand.goal.is(one));
+            match (transfer, errand.goal) {
+                (Some(transfer), _) => errand.follow(transfer, engine, has_window),
+                // The engine has not said anything yet.
+                (None, Goal::Ticket(_)) => true,
+                (None, Goal::Transfer(_)) => {
+                    errand.line.end(End::Failed, t("terminal_gone").to_string());
+                    false
+                }
+            }
         });
     }
 
     /// The end of a transfer comes with its event: the state can miss it.
     pub fn finished(&mut self, transfer: &Transfer) {
         self.all.retain(|errand| {
-            let is_its = transfer.ticket == Some(errand.ticket);
+            let is_its = errand.goal.is(transfer);
             if is_its {
                 let (end, text) = outcome(transfer);
                 errand.line.end(end, text);
@@ -128,30 +172,65 @@ impl Errands {
     }
 
     /// The user stops all of them.
-    pub fn cancel(&self, state: &State, engine: &Engine) {
+    fn cancel(&self, state: &State, engine: &Engine) {
         for transfer in &state.transfers {
-            if self
-                .all
-                .iter()
-                .any(|one| transfer.ticket == Some(one.ticket))
-            {
+            if self.all.iter().any(|errand| errand.goal.is(transfer)) {
                 engine.cancel(transfer.id);
             }
         }
+    }
+
+    /// Whether another program can go on with all of them from the disk. What
+    /// travels now would be cut, and its user asked again.
+    fn can_move(&self, state: &State) -> bool {
+        // There, the place is taken as long as a terminal is connected to it.
+        let is_held = cfg!(windows) && self.all.len() > 1;
+        !is_held
+            && self.early.is_empty()
+            && self.all.iter().all(|errand| {
+                let mut transfers = state.transfers.iter();
+                let transfer = transfers.find(|one| errand.goal.is(one));
+                transfer.is_some_and(|one| one.wait().is_some() && one.unkept.is_none())
+            })
+    }
+
+    /// The transfers that are known, by their numbers on the disk.
+    fn parcels(&self) -> Vec<u64> {
+        let parcels = self.all.iter().filter_map(|errand| match errand.goal {
+            Goal::Transfer(id) => Some(id),
+            Goal::Ticket(_) => None,
+        });
+        parcels.collect()
     }
 }
 
 impl Errand {
     /// Gives whether there is more to tell.
     fn follow(&mut self, transfer: &Transfer, engine: &Engine, has_window: bool) -> bool {
+        self.goal = Goal::Transfer(transfer.id);
+        self.was_heard |= transfer.was_heard;
         let name = [("name", transfer.peer.name.as_str())];
-        let end = |end, key| {
+        let give_up = |end, text| {
             engine.cancel(transfer.id);
-            self.line.end(end, t_with(key, &name));
+            self.line.end(end, text);
             false
         };
         if self.later {
+            if let Some(why) = &transfer.unkept {
+                let vars = [name[0], ("why", &wording::explain(why))];
+                return give_up(End::Failed, t_with("terminal_not_kept", &vars));
+            }
+            // Once it is listed, what changes until it leaves can be named.
+            if transfer.files.total == 0 && self.begun.elapsed() < LOOKS_FOR {
+                return true;
+            }
             self.line.end(End::Done, t_with("terminal_later", &name));
+            return false;
+        }
+        // It ended before anybody followed it.
+        if transfer.is_over() {
+            let (end, text) = outcome(transfer);
+            self.line.end(end, text);
             return false;
         }
         // Ctrl+C.
@@ -159,13 +238,18 @@ impl Errand {
             engine.cancel(transfer.id);
             return false;
         }
-        self.has_left |= transfer.is_running();
-        if !self.has_left && self.begun.elapsed() > LOOKS_FOR && transfer.wait() == Some(Wait::Away)
-        {
-            return end(End::NotFound, "terminal_away");
-        }
-        if matches!(transfer.phase, Phase::Pin { .. }) && !has_window {
-            return end(End::Failed, "terminal_pin");
+        match transfer.phase {
+            // It lists the files, or another transfer goes first.
+            Phase::Preparing | Phase::Waiting(Wait::Turn) => self.begun = Instant::now(),
+            Phase::Asking | Phase::Waiting(Wait::Away)
+                if !self.was_heard && self.begun.elapsed() > LOOKS_FOR =>
+            {
+                return give_up(End::NotFound, t_with("terminal_away", &name));
+            }
+            Phase::Pin { .. } if !has_window => {
+                return give_up(End::Failed, t_with("terminal_pin", &name));
+            }
+            _ => {}
         }
         if let Some(now) = screens::devices::progress(transfer) {
             let text = wording::about(&transfer.peer.name, &now.text);
@@ -243,222 +327,13 @@ fn outcome(transfer: &Transfer) -> (End, String) {
     (end, lines.join("\n"))
 }
 
-/// The state for a script. The keys and the words are English and do not
-/// change.
-fn status(state: &State) -> Value {
-    let devices = state.devices.iter().map(|device| {
-        json!({
-            "name": device.name,
-            "code": device.fingerprint.code(),
-            "kind": device.kind,
-            "known": matches!(device.standing, Standing::Known(_)),
-            "here": device.here,
-        })
-    });
-    let transfers = state.transfers.iter().map(|transfer| {
-        let (phase, why) = match &transfer.phase {
-            Phase::Waiting(wait) => ("waiting", Some(waits_for(*wait))),
-            Phase::Preparing => ("preparing", None),
-            Phase::Asking => ("asking", None),
-            Phase::Pin { .. } => ("pin", None),
-            Phase::Moving => ("moving", None),
-            Phase::Done => ("done", None),
-            Phase::Stopped(_) => ("stopped", None),
-        };
-        json!({
-            "device": transfer.peer.name,
-            "code": transfer.peer.fingerprint.code(),
-            "direction": transfer.direction,
-            "state": phase,
-            "waits_for": why,
-            "text": transfer.text.is_some(),
-            "files": transfer.files,
-            "bytes": transfer.bytes,
-            "failed": transfer.failures.len(),
-        })
-    });
-    let port = match state.reception {
-        Reception::Open { port } => Some(port),
-        _ => None,
-    };
-    json!({
-        "running": true,
-        "version": env!("CARGO_PKG_VERSION"),
-        "name": state.me.name,
-        "port": port,
-        "devices": devices.collect::<Vec<_>>(),
-        "transfers": transfers.collect::<Vec<_>>(),
-    })
-}
-
-fn waits_for(wait: Wait) -> &'static str {
-    match wait {
-        Wait::Turn => "turn",
-        Wait::Away => "device",
-        Wait::Cut => "rest",
-        Wait::Busy => "busy",
-        Wait::Stuck => "receiving screen",
-        Wait::Blocked => "wrong pins",
-        Wait::Outdated => "answer",
-    }
-}
-
-fn status_text(state: &State) -> String {
-    let mut lines = vec![match state.reception {
-        Reception::Open { port } => t_with("status_open", &[("port", &port.to_string())]),
-        _ => t("status_closed").to_string(),
-    }];
-    lines.extend(state.devices.iter().map(|device| {
-        let is_known = matches!(device.standing, Standing::Known(_));
-        let key = match (is_known, device.here) {
-            (true, true) => "status_known",
-            (true, false) => "status_away",
-            (false, _) => "status_unknown",
-        };
-        let code = device.fingerprint.code();
-        format!("  {code}  {}, {}", device.name, t(key))
-    }));
-    lines.extend(state.transfers.iter().map(|transfer| {
-        let now = screens::devices::progress(transfer).map(|now| now.text);
-        let what = wording::what(transfer);
-        let now = now.unwrap_or_default();
-        wording::about(&transfer.peer.name, &format!("{what}, {now}"))
-    }));
-    lines.join("\n")
-}
-
-/// The answer to `status` when no Tetrapod runs.
-pub fn not_running(json: bool) -> String {
-    if json {
-        json!({ "running": false }).to_string()
-    } else {
-        t_with("status_not_running", &[("name", NAME)])
-    }
-}
-
-/// Runs the engine for a terminal, without a window, until `order` is done and
-/// so is what other terminals asked meanwhile. Nobody is there to answer, so
-/// nothing can be received.
-pub fn run(order: Order, orders: Orders) -> ExitCode {
-    let path = preferences::file_path();
-    let loaded = path.as_deref().map(preferences::load);
-    let prefs = loaded.and_then(Result::ok).unwrap_or_default();
-    prefs.apply();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
-    let ended = runtime.and_then(|runtime| runtime.block_on(work(prefs, order, orders)));
-    ended.unwrap_or_else(|error| {
-        eprintln!("{}: {error}", NAME);
-        ExitCode::from(End::Failed as u8)
-    })
-}
-
-async fn work(prefs: Prefs, order: Order, mut orders: Orders) -> std::io::Result<ExitCode> {
-    let mut settings = prefs.transfers;
-    settings.door = Door::Nobody;
-    let computer = Arc::new(crate::computer::ThisComputer);
-    let setup = Setup::new(places::engine()?, settings, computer);
-    let (engine, mut updates) = Engine::start(setup)?;
-    let (line, mut replies) = Line::open();
-    let mut own = Some(Asked { order, line });
-    let mut printer = Printer::default();
-    let mut code = None;
-    let mut state = State::default();
-    let mut errands = Errands::default();
-    let mut pulse = tokio::time::interval(PULSE);
-    let mut is_stopping = false;
-    let stop = tokio::signal::ctrl_c();
-    tokio::pin!(stop);
-    loop {
-        tokio::select! {
-            update = updates.next() => match update {
-                Some(Update::State(new)) => state = *new,
-                Some(Update::Event(event)) => if let Event::Finished(transfer) = *event {
-                    errands.finished(&transfer);
-                },
-                None => break,
-            },
-            Some(asked) = orders.next() => errands.take(asked, &state, &engine),
-            Some(reply) = replies.recv() => code = printer.print(reply).or(code),
-            _ = pulse.tick() => {}
-            _ = &mut stop, if !is_stopping => {
-                is_stopping = true;
-                errands.cancel(&state, &engine);
-            }
-        }
-        match &state.reception {
-            Reception::Starting => continue,
-            Reception::NoIdentity(why) => {
-                printer.clear();
-                eprintln!("{}", wording::explain(why));
-                return Ok(ExitCode::from(End::Failed as u8));
-            }
-            _ => {}
-        }
-        if let Some(asked) = own.take() {
-            errands.take(asked, &state, &engine);
-        }
-        errands.follow(&state, &engine, false);
-        if errands.is_empty() {
-            break;
-        }
-    }
-    // What ended in this last round is still to be printed.
-    while let Ok(reply) = replies.try_recv() {
-        code = printer.print(reply).or(code);
-    }
-    // The other device is told, which can take some seconds.
-    tokio::task::spawn_blocking(move || drop(engine)).await?;
-    Ok(ExitCode::from(code.unwrap_or(End::Failed as u8)))
-}
-
-/// Writes the replies: how far it is on one line that changes, only for
-/// somebody who looks, then the end.
-#[derive(Default)]
-pub struct Printer {
-    has_line: bool,
-}
-
-impl Printer {
-    /// Gives the exit code once it is known.
-    pub fn print(&mut self, reply: Reply) -> Option<u8> {
-        use std::io::{IsTerminal, Write};
-        match reply {
-            Reply::News(text) => {
-                let mut out = std::io::stderr();
-                if out.is_terminal() {
-                    let _ = write!(out, "\r\x1b[K{text}");
-                    let _ = out.flush();
-                    self.has_line = true;
-                }
-                None
-            }
-            Reply::End { code, text } => {
-                self.clear();
-                if code == End::Done as u8 {
-                    println!("{text}");
-                } else {
-                    eprintln!("{text}");
-                }
-                Some(code)
-            }
-        }
-    }
-
-    pub fn clear(&mut self) {
-        if std::mem::take(&mut self.has_line) {
-            eprint!("\r\x1b[K");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::demo::{self, LAPTOP, PHONE, TABLET, with_globals};
     use crate::engine::state::{Count, FailedFile};
     use crate::engine::{Accept, Command};
+    use crate::instance::Reply;
 
     fn finished(phase: Phase, done: u64) -> Transfer {
         Transfer {
@@ -589,55 +464,141 @@ mod tests {
         });
     }
 
+    /// The first errand, for transfer 1.
+    fn errand(later: bool) -> (Errands, tokio::sync::mpsc::UnboundedReceiver<Reply>) {
+        let (line, replies) = Line::open();
+        let errands = Errands {
+            last: 1,
+            all: vec![Errand {
+                goal: Goal::Ticket(1),
+                later,
+                begun: Instant::now(),
+                was_heard: false,
+                told: String::new(),
+                line,
+            }],
+            early: Vec::new(),
+        };
+        (errands, replies)
+    }
+
+    /// The code of the end, if it was told.
+    fn end(replies: &mut tokio::sync::mpsc::UnboundedReceiver<Reply>) -> Option<u8> {
+        let mut replies = std::iter::from_fn(|| replies.try_recv().ok());
+        replies.find_map(|reply| match reply {
+            Reply::End { code, .. } => Some(code),
+            Reply::News(_) => None,
+        })
+    }
+
     #[test]
-    fn a_device_that_stays_away_is_not_found() {
+    fn a_device_that_never_answers_is_not_found() {
         with_globals(|| {
             let (engine, _commands) = Engine::recorded();
-            let (line, mut replies) = Line::open();
-            let mut errands = Errands {
-                last: 1,
-                all: vec![Errand {
-                    ticket: 1,
-                    later: false,
-                    begun: Instant::now(),
-                    has_left: false,
-                    told: String::new(),
-                    line,
-                }],
-            };
             let away = during(Phase::Waiting(Wait::Away));
-            errands.follow(&away, &engine, true);
-            assert!(!errands.is_empty(), "it may answer");
+            // One that is still drawn as here is tried first.
+            for before in [away.clone(), during(Phase::Asking)] {
+                let (mut errands, mut replies) = errand(false);
+                errands.follow(&before, &engine, true);
+                assert!(!errands.is_empty(), "it may answer");
+                errands.all[0].begun -= LOOKS_FOR + PULSE;
+                errands.follow(&away, &engine, true);
+                assert_eq!(end(&mut replies), Some(3));
+                assert!(errands.is_empty());
+            }
+
+            // It answered, then it left: it is waited for.
+            let (mut errands, mut replies) = errand(false);
+            let mut heard = during(Phase::Asking);
+            heard.transfers[0].was_heard = true;
+            errands.follow(&heard, &engine, true);
             errands.all[0].begun -= LOOKS_FOR + PULSE;
             errands.follow(&away, &engine, true);
-            let ends = std::iter::from_fn(|| replies.try_recv().ok());
-            let ends: Vec<_> = ends.collect();
-            let is_not_found = |reply: &Reply| matches!(reply, Reply::End { code: 3, .. });
-            assert!(ends.iter().any(is_not_found), "{ends:?}");
+            assert_eq!(end(&mut replies), None);
+
+            // The time to read many files does not count.
+            let (mut errands, mut replies) = errand(false);
+            errands.all[0].begun -= LOOKS_FOR + PULSE;
+            errands.follow(&during(Phase::Preparing), &engine, true);
+            errands.follow(&during(Phase::Asking), &engine, true);
+            assert_eq!(end(&mut replies), None);
         });
     }
 
     #[test]
-    fn the_status_is_for_scripts_and_says_no_text() {
+    fn later_fails_when_nothing_was_kept() {
         with_globals(|| {
-            let mut state = demo::busy();
-            state.transfers.push(Transfer {
-                text: Some("secret-1234".into()),
-                title: "secret-1234".to_string(),
-                phase: Phase::Waiting(Wait::Away),
-                ..demo::sending()
+            let (engine, mut commands) = Engine::recorded();
+            let (mut errands, mut replies) = errand(true);
+            let mut state = during(Phase::Waiting(Wait::Away));
+            state.transfers[0].unkept = Some(Failure::Storage {
+                path: "/home/ada/outbox".into(),
+                detail: "disk full".to_string(),
             });
-            let said = status(&state);
-            assert_eq!(said["port"], 53317);
-            assert_eq!(said["devices"][0]["code"], "017E");
-            assert_eq!(said["devices"][2]["known"], false);
-            assert_eq!(said["transfers"][0]["state"], "moving");
-            assert_eq!(said["transfers"][0]["files"]["total"], 12);
-            assert_eq!(said["transfers"][0]["direction"], "sending");
-            assert_eq!(said["transfers"][1]["waits_for"], "device");
-            for text in [said.to_string(), status_text(&state)] {
-                assert!(!text.contains("secret"), "{text}");
-            }
+            errands.follow(&state, &engine, true);
+            let Ok(Reply::End { code: 1, text }) = replies.try_recv() else {
+                panic!("it says that all is well");
+            };
+            assert!(text.contains("disk full"), "{text}");
+            // What it called lost must not leave after all.
+            let id = state.transfers[0].id;
+            assert_eq!(commands.try_recv(), Ok(Command::Cancel(id)));
+        });
+    }
+
+    #[test]
+    fn what_is_asked_before_the_engine_is_there_waits_for_it() {
+        with_globals(|| {
+            let (engine, mut commands) = Engine::recorded();
+            let mut errands = Errands::default();
+            let (line, _replies) = Line::open();
+            let order = Order::Send {
+                to: "Téléphone".to_string(),
+                files: vec!["/a".into()],
+                later: false,
+            };
+            let starting = State::default();
+            errands.take(Asked { order, line }, &starting, &engine);
+            errands.follow(&starting, &engine, true);
+            assert!(!errands.is_empty() && commands.try_recv().is_err());
+            errands.follow(&demo::calm(), &engine, true);
+            assert!(matches!(commands.try_recv(), Ok(Command::Post { .. })));
+        });
+    }
+
+    #[test]
+    fn a_window_goes_on_with_what_a_terminal_began() {
+        with_globals(|| {
+            let (engine, _commands) = Engine::recorded();
+            let (mut errands, _replies) = errand(false);
+            let moving = during(Phase::Moving);
+            errands.follow(&moving, &engine, false);
+            assert!(!errands.can_move(&moving), "it would be cut");
+            let mut cut = during(Phase::Waiting(Wait::Cut));
+            assert!(errands.can_move(&cut));
+            assert_eq!(errands.parcels(), [demo::sending().id]);
+            cut.transfers[0].unkept = Some(Failure::Unreadable);
+            assert!(!errands.can_move(&cut), "it is nowhere else");
+
+            // On the other side.
+            let follow = |errands: &mut Errands, parcel| {
+                let (line, replies) = Line::open();
+                let was_heard = true;
+                let order = Order::Follow { parcel, was_heard };
+                errands.take(Asked { order, line }, &demo::calm(), &engine);
+                replies
+            };
+            let mut window = Errands::default();
+            let mut replies = follow(&mut window, demo::sending().id);
+            let mut lost = follow(&mut window, 99);
+            let away = during(Phase::Waiting(Wait::Away));
+            window.all[0].begun -= LOOKS_FOR + PULSE;
+            window.follow(&away, &engine, true);
+            assert_eq!(end(&mut lost), Some(1), "nothing has this number");
+            assert_eq!(end(&mut replies), None);
+            window.follow(&during(Phase::Stopped(Failure::Refused)), &engine, true);
+            assert_eq!(end(&mut replies), Some(2));
+            assert!(window.is_empty());
         });
     }
 }

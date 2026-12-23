@@ -349,7 +349,7 @@ impl App {
                 self.come_forward()
             }
             // The first launch is never one of these.
-            Order::Send { .. } | Order::Status { .. } => Task::none(),
+            Order::Send { .. } | Order::Status { .. } | Order::Follow { .. } => Task::none(),
         }
     }
 
@@ -362,8 +362,11 @@ impl App {
         match &self.engine {
             Some(engine) => self.errands.take(asked, &self.state, engine),
             None => {
-                let text = t("terminal_closed").to_string();
-                asked.line.end(terminal::End::Failed, text);
+                // The engine could not start.
+                let why = Failure::Closed;
+                asked
+                    .line
+                    .end(terminal::End::Failed, wording::explain(&why));
             }
         }
         Task::none()

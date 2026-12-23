@@ -160,6 +160,15 @@ impl Desk {
     }
 }
 
+/// Shows one notification without a window or an icon behind it, and waits until
+/// the desktop has it.
+pub fn tell(text: &str) {
+    #[cfg(target_os = "linux")]
+    notifications::once(text);
+    #[cfg(not(target_os = "linux"))]
+    let _ = text;
+}
+
 /// What is heard, as long as `work` goes on beside.
 #[cfg(target_os = "linux")]
 fn heard_while(

@@ -1,11 +1,15 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tetrapod::engine::at_rest;
 use tetrapod::i18n::{self, t};
 use tetrapod::instance::{self, Claim, Order, Replies};
 use tetrapod::terminal::{self, End, Printer};
-use tetrapod::{app, cli, logging, places};
+use tetrapod::{app, cli, desktop, logging, places};
+
+/// A window that opens within this needs no excuse.
+const SOON: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
     // The system's language until the preferences are read: --help uses it.
@@ -21,17 +25,24 @@ fn main() -> ExitCode {
     without_opengl();
 
     // Before the log, which belongs to the program that runs.
-    let mut was_busy = false;
+    let mut busy: Option<Instant> = None;
+    let mut was_told = false;
     let orders = loop {
         let claim = places::runtime_folder().and_then(|folder| instance::claim(&folder, &order));
         match claim {
             Ok(Claim::First(orders)) => break orders,
             Ok(Claim::Handed(replies)) => return print(replies, order.is_for_a_terminal()),
             Ok(Claim::Busy) => {
-                if !std::mem::replace(&mut was_busy, true) {
+                if busy.is_none() {
                     eprintln!("{}", t("instance_busy"));
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                // Who clicked on the icon does not see that line.
+                let since = busy.get_or_insert_with(Instant::now).elapsed();
+                let is_clicked = matches!(order, Order::Show | Order::Add(_));
+                if is_clicked && since > SOON && !std::mem::replace(&mut was_told, true) {
+                    desktop::tell(t("instance_busy"));
+                }
+                std::thread::sleep(Duration::from_millis(300));
             }
             Err(error) => {
                 eprintln!("{} ({error})", t("instance_no_answer"));
@@ -40,7 +51,9 @@ fn main() -> ExitCode {
         }
     };
     if let Order::Status { json } = order {
-        println!("{}", terminal::not_running(json));
+        let state = places::engine().map(|places| at_rest(&places));
+        let state = state.unwrap_or_default();
+        println!("{}", terminal::status::write(&state, false, json));
         return ExitCode::SUCCESS;
     }
 

@@ -53,6 +53,11 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # Not part of a plain cargo test: the program calls the devices of the
+      # network it runs on, which is nobody's business on a developer's desk.
+      - name: Test the program from a terminal
+        run: cargo test --locked --package tetrapod --test engine program:: -- --ignored --test-threads 1
+
       # The release workflow runs --version on the finished binary. These
       # flags must answer without a display and before any file is written, so
       # they run with an empty home folder that has to stay empty.

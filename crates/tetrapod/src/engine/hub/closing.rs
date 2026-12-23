@@ -6,6 +6,7 @@ use super::{Hub, Note};
 use crate::engine::fingerprint::Fingerprint;
 use crate::engine::send;
 use crate::engine::shelf::{Open, Unclosed};
+use std::net::Ipv4Addr;
 use std::time::SystemTime;
 
 /// The most that are remembered. A device that never comes back leaves its own.
@@ -16,6 +17,9 @@ pub(super) struct Goodbye {
     /// When it was last tried, or found on the disk.
     tried: SystemTime,
     is_running: bool,
+    /// It answered, and may not have listened: this computer has another
+    /// address. Only what it takes next can prove that it is closed.
+    was_heard: bool,
 }
 
 impl Hub {
@@ -27,6 +31,7 @@ impl Hub {
                 left,
                 tried: now,
                 is_running: false,
+                was_heard: false,
             })
             .collect();
     }
@@ -40,6 +45,7 @@ impl Hub {
             left: Unclosed { to, open },
             tried: SystemTime::now(),
             is_running: false,
+            was_heard: false,
         });
         self.write_unclosed();
         self.say_goodbye(self.unclosed.len() - 1);
@@ -51,7 +57,8 @@ impl Hub {
             let goodbye = &self.unclosed[at];
             let links = self.links(&goodbye.left.to);
             let answered = links.iter().filter_map(|link| link.answered).max();
-            if !goodbye.is_running && answered > Some(goodbye.tried) {
+            let is_over = goodbye.is_running || goodbye.was_heard;
+            if !is_over && answered > Some(goodbye.tried) {
                 self.say_goodbye(at);
             }
         }
@@ -75,11 +82,22 @@ impl Hub {
         let Some(at) = all.position(|one| one.left.open.session == session) else {
             return;
         };
-        self.unclosed[at].is_running = false;
-        if was_heard {
+        let addresses = self.own_addresses();
+        let goodbye = &mut self.unclosed[at];
+        goodbye.is_running = false;
+        goodbye.was_heard = was_heard;
+        if was_heard && goodbye.left.open.from == addresses {
             self.unclosed.remove(at);
             self.write_unclosed();
         }
+    }
+
+    /// Where the devices see this computer now.
+    pub(super) fn own_addresses(&self) -> Vec<Ipv4Addr> {
+        let cards = self.computer.cards().into_iter();
+        let mut addresses: Vec<_> = cards.map(|card| card.address).collect();
+        addresses.sort_unstable();
+        addresses
     }
 
     /// What `device` may still wait for.

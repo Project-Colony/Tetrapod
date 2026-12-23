@@ -24,6 +24,9 @@ pub enum Failure {
     Refused,
     /// It is already receiving something.
     Busy,
+    /// It still waits for the rest of a transfer that was cut, and takes nothing
+    /// else.
+    Unclosed,
     /// The user typed a wrong PIN for the last time.
     WrongPin,
     /// Too many wrong PINs: it no longer listens to this computer for a while.

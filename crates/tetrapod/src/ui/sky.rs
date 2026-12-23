@@ -25,8 +25,16 @@ const SPACING: f32 = 44.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Trip {
     pub device: Point,
+    /// Where its parcel is while it waits.
+    pub parked: Point,
     pub inwards: bool,
     pub state: Travel,
+}
+
+impl Trip {
+    pub fn is_parked(&self) -> bool {
+        matches!(self.state, Travel::Parked | Travel::Cut)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,14 +124,19 @@ impl Sky {
             }
             Travel::Parked | Travel::Cut => {
                 let color = mix(look.ground, look.accent, 0.55);
-                let middle = self.plan.parking(trip.device);
-                let middle = middle.distance(self.plan.centre);
                 let side = 22.0 * scale;
-                shapes::road(frame, at(from), at((middle - side).max(from)), color, scale);
+                // In a small window, it is not on the straight way to the device.
+                let (centre, parked) = (self.plan.centre, trip.parked);
+                let end = (parked.distance(centre) - side).max(from);
+                let start = towards(centre, parked, from);
+                shapes::road(frame, start, towards(centre, parked, end), color, scale);
                 // What arrived is on the other side of the gap.
                 if trip.state == Travel::Cut {
-                    let start = (middle + 2.0 * side).min(to);
-                    shapes::road(frame, at(start), at(to), color, scale);
+                    let whole = parked.distance(trip.device);
+                    let start = (2.0 * side).min(whole - ring);
+                    let start = towards(parked, trip.device, start);
+                    let end = towards(parked, trip.device, whole - ring);
+                    shapes::road(frame, start, end, color, scale);
                 }
             }
             Travel::Moving => {
@@ -145,6 +158,12 @@ impl Sky {
             }
         }
     }
+}
+
+/// The point at `distance` from `from` on the way to `to`.
+fn towards(from: Point, to: Point, distance: f32) -> Point {
+    let way = to - from;
+    from + way * (distance / way.x.hypot(way.y).max(1.0))
 }
 
 impl<Message> Program<Message> for Sky {

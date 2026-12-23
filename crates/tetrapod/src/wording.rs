@@ -18,6 +18,7 @@ pub fn explain(failure: &Failure) -> String {
         Failure::NotEncrypted => plain("failure_not_encrypted"),
         Failure::Refused => plain("failure_refused"),
         Failure::Busy => plain("failure_busy"),
+        Failure::Unclosed => plain("failure_unclosed"),
         Failure::WrongPin => plain("failure_wrong_pin"),
         Failure::Blocked => plain("failure_blocked"),
         Failure::NoAnswer => plain("failure_no_answer"),
@@ -154,6 +155,17 @@ pub fn retry(count: u64) -> String {
 
 pub fn wrong_pin(left: u8) -> String {
     counted("pin_wrong_one", "pin_wrong_many", u64::from(left))
+}
+
+/// What quitting would lose: texts, and files that could not be written down,
+/// with the names of the devices they wait for.
+pub fn lost_texts(names: &[String], count: usize) -> String {
+    let key = if count == 1 {
+        "quit_text"
+    } else {
+        "quit_texts"
+    };
+    t_with(key, &[("names", &some_of(names))])
 }
 
 pub fn forget_waiting(count: u64) -> String {

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -28,6 +29,10 @@ use std::time::SystemTime;
 pub struct Open {
     pub address: Address,
     pub session: String,
+    /// The addresses of this computer at that time. The device closes it for the
+    /// one that began it, and says yes to the others without doing anything.
+    #[serde(default)]
+    pub from: Vec<Ipv4Addr>,
 }
 
 /// What is known of a parcel on its way.
@@ -351,6 +356,7 @@ mod tests {
                     port: 53317,
                 },
                 session: "abc".to_string(),
+                from: vec![Ipv4Addr::new(192, 168, 1, 12)],
             }),
             renewed: vec!["Camera/0.jpg".to_string()],
         }

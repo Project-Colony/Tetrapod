@@ -45,7 +45,9 @@ pub fn sky(app: &App, look: &Look, plan: &Plan) -> Sky {
 /// The roads between the centre and the devices.
 fn trips(app: &App, plan: &Plan) -> Vec<Trip> {
     let seats = plan.seats();
-    app.seated(seats.len())
+    let seated = app.seated(seats.len());
+    let taken: Vec<Point> = seated.iter().map(|(seat, _)| seats[*seat]).collect();
+    seated
         .into_iter()
         .filter_map(|(seat, spot)| {
             let Spot::Device(fingerprint) = spot else {
@@ -62,6 +64,7 @@ fn trips(app: &App, plan: &Plan) -> Vec<Trip> {
             };
             Some(Trip {
                 device: seats[seat],
+                parked: plan.parking(seats[seat], &taken),
                 inwards: transfer.direction == Direction::Receiving,
                 state,
             })
@@ -74,8 +77,11 @@ pub fn controls<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, M
     let mut controls = vec![centre(app, look, plan)];
     controls.extend(arms(app, look, plan));
     let seats = plan.seats();
-    for (seat, spot) in app.seated(seats.len()) {
-        controls.extend(parked(app, look, plan, seats[seat], &spot));
+    let seated = app.seated(seats.len());
+    let taken: Vec<Point> = seated.iter().map(|(seat, _)| seats[*seat]).collect();
+    for (seat, spot) in seated {
+        let at = plan.parking(seats[seat], &taken);
+        controls.extend(parked(app, look, plan, at, &spot));
         controls.extend(place(app, look, plan, seats[seat], &spot));
     }
     controls.extend(add(app, look, plan));
@@ -87,7 +93,7 @@ fn parked<'a>(
     app: &App,
     look: &Look,
     plan: &Plan,
-    seat: Point,
+    at: Point,
     spot: &Spot,
 ) -> Option<Element<'a, Message>> {
     let Spot::Device(fingerprint) = spot else {
@@ -101,8 +107,7 @@ fn parked<'a>(
     let look = *look;
     let scale = plan.scale.max(0.6);
     let half = 25.0 * scale;
-    let at = plan.parking(seat);
-    let way = seat - plan.centre;
+    let way = at - plan.centre;
     let turn = way.y.atan2(way.x);
     let press = Press::new(space(), move |frame, status| {
         shapes::parked(frame, &look, scale, turn, count, status);
@@ -269,7 +274,9 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
 fn arms<'a>(app: &App, look: &Look, plan: &Plan) -> impl Iterator<Item = Element<'a, Message>> {
     let look = *look;
     let plan = *plan;
-    let is_calm = trips(app, &plan).is_empty();
+    let trips = trips(app, &plan);
+    // What only waits hides the names that its road crosses, no others.
+    let is_calm = trips.iter().all(|trip| trip.is_parked());
     let seats = plan.seats();
     let devices: Vec<Rectangle> = app
         .seated(seats.len())
@@ -304,7 +311,10 @@ fn arms<'a>(app: &App, look: &Look, plan: &Plan) -> impl Iterator<Item = Element
             middle.y - height / 2.0,
         );
         let whole = Rectangle::new(corner, Size::new(width, height));
-        let is_named = is_calm && !devices.iter().any(|device| device.intersects(&whole));
+        let is_free = |trip: &Trip| !crosses(&whole, plan.centre, trip.parked, plan.px(22.0));
+        let is_named = is_calm
+            && !devices.iter().any(|device| device.intersects(&whole))
+            && trips.iter().all(is_free);
         let hit = Point::new(middle.x - corner.x, height / 2.0);
         let centre = Point::ORIGIN + (plan.centre - corner);
         let outwards = Vector::new(x * FRAC_1_SQRT_2, y * FRAC_1_SQRT_2);
@@ -337,6 +347,18 @@ fn arms<'a>(app: &App, look: &Look, plan: &Plan) -> impl Iterator<Item = Element
         .height(height);
         pin(press).x(corner.x).y(corner.y).into()
     })
+}
+
+/// Whether the road between two points touches `area`. The document at its end
+/// takes `side` on each side.
+fn crosses(area: &Rectangle, from: Point, to: Point, side: f32) -> bool {
+    const STEPS: u8 = 24;
+    let area = area.expand(3.0);
+    let way = to - from;
+    let mut steps = (0..=STEPS).map(|step| from + way * (f32::from(step) / f32::from(STEPS)));
+    let corner = Point::new(to.x - side, to.y - side);
+    let document = Rectangle::new(corner, Size::new(2.0 * side, 2.0 * side));
+    steps.any(|at| area.contains(at)) || document.intersects(&area)
 }
 
 /// How the last line under a device is written.
@@ -533,7 +555,7 @@ fn on_press(app: &App, fingerprint: &Fingerprint) -> Caption {
         // It leaves when the device is back.
         OnPress::SendFiles | OnPress::SendText if is_away => action("press_park"),
         OnPress::SendFiles => {
-            let files = wording::files(app.state.parcel.files());
+            let files = wording::files(app.state.parcel.files_for(fingerprint));
             let text = t_with("press_send", &[("files", &files)]);
             Caption::new(Tone::Action, text).or(t("press_send_short"))
         }
@@ -594,14 +616,14 @@ pub fn progress(transfer: &Transfer) -> Option<Caption> {
     Some(match &transfer.phase {
         Phase::Waiting(wait) => match wait {
             Wait::Turn => plain(t("wait_turn").to_string()),
+            Wait::Outdated => plain(t("wait_outdated").to_string()),
             _ if transfer.part_done() > 0.0 && !wait.is_refusal() => {
                 plain(t_with("wait_cut", &[("percent", &percent)]))
             }
-            Wait::Away | Wait::Cut => plain(t("wait_away").to_string()),
-            Wait::Busy => plain(t("wait_busy").to_string()),
+            Wait::Away | Wait::Cut => plain(t("wait_away").to_string()).or(t("wait_away_short")),
+            Wait::Busy => plain(t("wait_busy").to_string()).or(t("wait_busy_short")),
             Wait::Stuck => plain(t("wait_stuck").to_string()),
             Wait::Blocked => plain(t("wait_blocked").to_string()),
-            Wait::Outdated => plain(t("wait_outdated").to_string()),
         },
         Phase::Preparing => plain(t("caption_preparing").to_string()),
         Phase::Asking => plain(t("caption_asking").to_string()),

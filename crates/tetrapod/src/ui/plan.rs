@@ -145,18 +145,46 @@ impl Plan {
     }
 
     /// Where the parcels for the device at `device` wait: on the middle ring, at
-    /// its angle. Half way, when the device is too close for that.
-    pub fn parking(&self, device: Point) -> Point {
+    /// its angle, or at the nearest one that is free when the device is too
+    /// close to the ring for that. `taken` are the devices that are there.
+    pub fn parking(&self, device: Point, taken: &[Point]) -> Point {
         let way = device - self.centre;
         let length = way.x.hypot(way.y).max(1.0);
-        let edge = length - self.target(PROGRESS + PROGRESS_WIDTH / 2.0);
+        let round = self.target(PROGRESS + PROGRESS_WIDTH / 2.0);
+        let edge = length - round;
         let ring = self.px(RINGS[1]);
-        let along = if ring + self.px(26.0) <= edge {
-            ring
-        } else {
-            f32::midpoint(self.px(RINGS[0]), edge)
+        let straight = self.centre + way * (ring / length);
+        // Room for the gap of a cut road, and for a piece of the road.
+        let gap = self.px(62.0);
+        if ring + gap <= edge {
+            return straight;
+        }
+        let side = self.px(24.0);
+        let window = Rectangle::with_size(self.window);
+        let words = Rectangle::with_size(Size::new(self.window.width, self.words.height));
+        let angle = way.y.atan2(way.x);
+        let turns = (1..=16u8).flat_map(|step| [1.0, -1.0].map(|way| way * f32::from(step) * 5.0));
+        let on_ring = turns.map(|turn| {
+            let (sin, cos) = (angle + turn.to_radians()).sin_cos();
+            Point::new(self.centre.x + cos * ring, self.centre.y + sin * ring)
+        });
+        let is_free = |at: &Point| {
+            let corner = Point::new(at.x - side, at.y - side);
+            let sheet = Rectangle::new(corner, Size::new(2.0 * side, 2.0 * side));
+            let mut devices = taken.iter();
+            at.distance(device) >= round + gap
+                && sheet.is_within(&window)
+                && (!self.narrow || !sheet.intersects(&words))
+                && !devices.any(|other| self.taken(*other).intersects(&sheet))
         };
-        self.centre + way * (along / length)
+        let mut on_ring = on_ring.filter(is_free);
+        on_ring.next().unwrap_or_else(|| {
+            if ring + side <= edge {
+                return straight;
+            }
+            let half = f32::midpoint(self.px(RINGS[0]), edge);
+            self.centre + way * (half / length)
+        })
     }
 
     /// The size of what the user has to hit, which does not shrink as much as
@@ -386,17 +414,32 @@ mod tests {
     #[test]
     fn a_parcel_waits_on_the_middle_ring_and_never_under_a_device() {
         with_globals(|| {
-            let usual = plan(1160.0, 560.0);
-            let phone = usual.seats()[0];
-            let at = usual.parking(phone);
-            let from_centre = at.distance(usual.centre);
-            assert!((from_centre - RINGS[1]).abs() < 0.01, "{from_centre}");
-            for (width, height) in [(400.0, 700.0), (640.0, 700.0), (360.0, 320.0)] {
+            // Three devices, as in the design. The smallest window has room for
+            // no document on the ring.
+            for (width, height) in [
+                (1160.0, 560.0),
+                (3440.0, 1440.0),
+                (900.0, 560.0),
+                (760.0, 1200.0),
+                (640.0, 700.0),
+                (400.0, 700.0),
+            ] {
                 let plan = plan(width, height);
-                for seat in plan.seats() {
-                    let at = plan.parking(seat);
-                    assert!(at.distance(plan.centre) < seat.distance(plan.centre));
+                let seats = plan.seats();
+                let seats = &seats[..3];
+                for seat in seats {
+                    let at = plan.parking(*seat, seats);
+                    let from_centre = at.distance(plan.centre);
+                    let off = (from_centre - plan.px(RINGS[1])).abs();
+                    assert!(off < 0.01, "{width} by {height}: {from_centre}");
+                    let gap = at.distance(*seat) - plan.target(PROGRESS);
+                    assert!(gap > plan.px(44.0), "{width} by {height}: {gap}");
                 }
+            }
+            let small = plan(360.0, 320.0);
+            for seat in small.seats() {
+                let at = small.parking(seat, &small.seats());
+                assert!(at.distance(small.centre) < seat.distance(small.centre));
             }
         });
     }

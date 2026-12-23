@@ -131,7 +131,7 @@ impl App {
     /// that wait are on the disk and leave another day.
     pub(super) fn quit(&mut self) -> Task<Message> {
         let mut transfers = self.state.transfers.iter();
-        if transfers.any(|one| one.is_running() || (one.wait().is_some() && one.text.is_some())) {
+        if transfers.any(|one| one.is_running() || one.ends_with_us()) {
             let open = self.open(Panel::Quit);
             return Task::batch([self.come_forward(), open]);
         }

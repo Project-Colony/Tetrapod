@@ -588,8 +588,17 @@ impl Hub {
                     transfer.was_heard |= answered;
                 }
             }
-            News::Open(open) => {
+            News::Told => {
+                let addresses = self.own_addresses();
+                let trip = &mut self.trips[at];
+                trip.open.take_if(|open| open.from == addresses);
+            }
+            News::Open(mut open) => {
                 let has_begun = open.is_some();
+                if let Some(open) = &mut open {
+                    open.from = self.own_addresses();
+                }
+                let trip = &mut self.trips[at];
                 trip.open = open;
                 if has_begun {
                     // Before the first mark, which is a place in this list.
@@ -667,7 +676,9 @@ impl Hub {
         };
         trip.is_unsure = match &result {
             Err(Failure::Cut | Failure::NoAnswer) => was_asking && running.address.is_some(),
-            Err(Failure::Busy | Failure::Unreachable | Failure::SomeoneElse) => trip.is_unsure,
+            Err(Failure::Busy | Failure::Blocked | Failure::Unreachable | Failure::SomeoneElse) => {
+                trip.is_unsure
+            }
             _ => false,
         };
         let is_unsure = trip.is_unsure;

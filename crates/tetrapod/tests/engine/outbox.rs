@@ -870,3 +870,38 @@ async fn the_files_that_changed_are_named_after_a_restart_too() {
     let ada = Desk::behind_a_firewall(ada.stop(), "Ada").await;
     assert_eq!(ada.state.transfers[0].renewed, ["a.txt"]);
 }
+
+/// A device closes a transfer for the address that began it. To another one it
+/// says yes, and goes on waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_with_another_address_does_not_trust_the_answer_to_its_goodbye() {
+    let mut ada = Desk::behind_a_firewall(tempdir().unwrap(), "Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let to = ada.know(cable.port).await;
+    let unclosed = ada.root.path().join("data/outbox/unclosed.json");
+    for has_moved in [true, false] {
+        ada.place.connect_to([10, 0, 0, 1].into(), 24);
+        let path = ada.make(&[("a.txt", b"a")]);
+        ada.send(&to, vec![path]).await;
+        say_yes(&mut phone).await;
+        ada.until("it moves", |state| is_in(state, &Phase::Moving))
+            .await;
+        cable.cut();
+        ada.waits(Wait::Cut).await;
+        if has_moved {
+            ada.place.connect_to([10, 0, 0, 2].into(), 24);
+        }
+        ada.engine.cancel(ada.state.transfers.last().unwrap().id);
+        ada.finished().await;
+        cable.mend();
+        // It answers a search, and hears it.
+        ada.engine.search();
+        if has_moved {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            assert!(unclosed.exists(), "nothing proves that it is closed");
+        } else {
+            ada.until("it heard", |_| !unclosed.exists()).await;
+        }
+    }
+}

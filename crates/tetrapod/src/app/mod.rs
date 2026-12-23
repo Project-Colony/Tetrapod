@@ -514,7 +514,7 @@ impl App {
                     self.about_to_forget = Some(device);
                 }
             }
-            Message::CancelTransfer(id) => self.cancel(id),
+            Message::CancelTransfer(id) => return self.cancel(id),
             Message::Dismiss(id) => self.dismiss(id),
             Message::SendAgain(id) => self.tell(|engine| engine.send_again(id)),
             Message::Hurry(id) => self.tell(|engine| engine.hurry(id)),
@@ -601,15 +601,27 @@ impl App {
         self.tell(|engine| engine.dismiss(id));
     }
 
-    fn cancel(&mut self, id: u64) {
-        // A text that was waiting exists nowhere else.
-        let waiting = self.transfer(id).filter(|one| one.wait().is_some());
-        if let Some(text) = waiting.and_then(|one| one.text.clone())
-            && !self.has_draft()
-        {
-            self.draft = text_editor::Content::with_text(&text);
-        }
+    fn cancel(&mut self, id: u64) -> Task<Message> {
+        let going = self.transfer(id).filter(|one| !one.is_over());
+        let text = going.and_then(|one| one.text.clone());
         self.tell(|engine| engine.cancel(id));
+        text.map_or(Task::none(), |text| self.take_back(&text))
+    }
+
+    /// A text that does not leave exists nowhere else: it goes back to the card
+    /// where it was written, after what is there now.
+    fn take_back(&mut self, text: &str) -> Task<Message> {
+        let draft = self.draft.text();
+        let draft = draft.trim_end();
+        if draft.contains(text.trim_end()) {
+            return Task::none();
+        }
+        let both = match draft {
+            "" => text.to_string(),
+            draft => format!("{draft}\n\n{text}"),
+        };
+        self.draft = text_editor::Content::with_text(&both);
+        self.say(t("text_back").to_string())
     }
 
     /// Every way to add files ends here.
@@ -709,7 +721,7 @@ impl App {
             OnPress::Look
         } else if self.is_writing() {
             OnPress::SendText
-        } else if self.has_files() && self.state.parcel.fate == Fate::Ready {
+        } else if self.state.parcel.fate == Fate::Ready && self.has_files_for(fingerprint) {
             OnPress::SendFiles
         } else {
             OnPress::Look
@@ -733,6 +745,11 @@ impl App {
 
     pub fn has_files(&self) -> bool {
         self.state.parcel.files() > 0
+    }
+
+    /// Files that are not on their way to this device already.
+    pub fn has_files_for(&self, device: &Fingerprint) -> bool {
+        self.state.parcel.files_for(device) > 0
     }
 
     pub fn has_draft(&self) -> bool {

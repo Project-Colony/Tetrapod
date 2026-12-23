@@ -426,7 +426,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_parked", "Envoi dès le retour de {name}"),
     (
         "stuck_line",
-        "Fermez l’écran de réception sur {name}\u{a0}: le reste partira ensuite.",
+        "Fermez l’écran de réception sur {name}\u{a0}: l’envoi partira ensuite.",
     ),
     (
         "blocked_line",
@@ -437,7 +437,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("wait_cut", "coupé à {percent}"),
     ("wait_away", "envoi à son retour"),
     ("wait_busy", "occupé, nouvel essai"),
-    ("wait_stuck", "réception ouverte"),
+    ("wait_away_short", "à son retour"),
+    ("wait_busy_short", "occupé"),
+    ("wait_stuck", "écran à fermer"),
     ("wait_blocked", "bloqué, PIN faux"),
     ("wait_outdated", "encore à envoyer\u{a0}?"),
     ("caption_nothing", "n’a rien pris"),
@@ -459,7 +461,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "wait_stuck_desc",
-        "{name} attend encore la suite de l’envoi coupé, depuis une autre adresse de cet ordinateur. Fermez-y l’écran de réception, et le reste partira.",
+        "{name} attend encore la suite d’un envoi coupé, et ne prend rien d’autre. Fermez-y l’écran de réception, et cet envoi partira.",
     ),
     (
         "wait_blocked_desc",
@@ -482,7 +484,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Gardé encore {count} jours, puis Tetrapod vous demandera.",
     ),
     ("outdated", "Attend {name} depuis une semaine"),
-    ("no_longer_send", "Non"),
+    ("no_longer_send", "Ne plus envoyer"),
+    (
+        "wait_unkept",
+        "Perdu si Tetrapod est fermé avant l’envoi, car rien n’a pu être noté sur le disque. {why}",
+    ),
+    (
+        "text_back",
+        "Le texte est de nouveau dans «\u{a0}Texte\u{a0}».",
+    ),
     ("try_now", "Essayer maintenant"),
     ("then_these", "Puis\u{a0}:"),
     ("send_later", "Envoyer à son retour"),
@@ -529,6 +539,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "{files}, {size}, en attente d’un appareil. Le prochain ajout commence une nouvelle liste.",
     ),
     ("quit_title_text", "Un texte attend"),
+    ("quit_title_waiting", "Des envois attendent"),
     (
         "quit_receiving",
         "Quitter arrête ce qui arrive, sur les deux appareils.",
@@ -539,7 +550,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "quit_text",
-        "Le texte pour {name} sera perdu, car les textes ne sont jamais écrits sur le disque.",
+        "Le texte pour {names} sera perdu, car les textes ne sont jamais écrits sur le disque.",
+    ),
+    (
+        "quit_texts",
+        "Les textes pour {names} seront perdus, car les textes ne sont jamais écrits sur le disque.",
+    ),
+    (
+        "quit_unkept",
+        "Les fichiers pour {names} n’ont pas pu être notés sur le disque. Il faudra les choisir à nouveau.",
     ),
     ("keys_several", "Maj+clic, Maj+Entrée"),
     (
@@ -555,7 +574,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Un envoi en attente est illisible. Il est gardé sous {path}. Choisissez à nouveau ses fichiers et envoyez-les.",
     ),
     ("hint_rest", "Suite dès le retour de {name}"),
-    ("keep", "Oui"),
+    (
+        "hint_busy",
+        "{name} reçoit autre chose. L’envoi partira ensuite.",
+    ),
+    ("keep", "Garder une semaine"),
     ("others_one", "et {count} autre"),
     ("others_many", "et {count} autres"),
     (
@@ -781,6 +804,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Le chiffrement est coupé sur cet appareil. Dans LocalSend, activez Chiffrement dans Paramètres, partie Réseau.",
     ),
     ("failure_refused", "L’autre appareil a refusé."),
+    (
+        "failure_unclosed",
+        "L’autre appareil attend encore la suite d’un envoi coupé. Fermez-y l’écran de réception, puis renvoyez.",
+    ),
     (
         "failure_busy",
         "L’autre appareil est occupé par un autre transfert. Réessayez quand il sera fini.",

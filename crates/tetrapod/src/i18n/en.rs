@@ -403,7 +403,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_parked", "Leaves when {name} is back"),
     (
         "stuck_line",
-        "Close the receiving screen on {name}: the rest leaves then.",
+        "Close the receiving screen on {name}: this leaves then.",
     ),
     (
         "blocked_line",
@@ -414,7 +414,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("wait_cut", "cut at {percent}"),
     ("wait_away", "sent when back"),
     ("wait_busy", "busy, trying again"),
-    ("wait_stuck", "still receiving"),
+    ("wait_away_short", "when back"),
+    ("wait_busy_short", "busy"),
+    ("wait_stuck", "close its screen"),
     ("wait_blocked", "blocked by PINs"),
     ("wait_outdated", "still to send?"),
     ("caption_nothing", "took nothing"),
@@ -436,7 +438,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "wait_stuck_desc",
-        "{name} still waits for the rest of what was cut, from another address of this computer. Close the receiving screen there and the rest leaves.",
+        "{name} still waits for the rest of something that was cut, and takes nothing else. Close the receiving screen there and this leaves.",
     ),
     (
         "wait_blocked_desc",
@@ -459,7 +461,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Kept for {count} more days, then Tetrapod asks you.",
     ),
     ("outdated", "Has waited a week for {name}"),
-    ("no_longer_send", "No"),
+    ("no_longer_send", "Do not send"),
+    (
+        "wait_unkept",
+        "Lost if Tetrapod is closed before it leaves, since nothing could be written on the disk. {why}",
+    ),
+    ("text_back", "The text is back in “Text”."),
     ("try_now", "Try now"),
     ("then_these", "Then:"),
     ("send_later", "Send when it is back"),
@@ -500,6 +507,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "{files}, {size}, waiting for a device. The next file you add starts a new list.",
     ),
     ("quit_title_text", "A text is waiting"),
+    ("quit_title_waiting", "Something is waiting"),
     (
         "quit_receiving",
         "Quitting stops what is coming in, on both devices.",
@@ -510,7 +518,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "quit_text",
-        "The text for {name} will be lost, since texts are never written on the disk.",
+        "The text for {names} will be lost, since texts are never written on the disk.",
+    ),
+    (
+        "quit_texts",
+        "The texts for {names} will be lost, since texts are never written on the disk.",
+    ),
+    (
+        "quit_unkept",
+        "The files for {names} could not be written down on the disk. You will have to choose them again.",
     ),
     ("keys_several", "Shift+click, Shift+Enter"),
     (
@@ -526,7 +542,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "A waiting transfer cannot be read. It is kept as {path}. Choose its files again and send them.",
     ),
     ("hint_rest", "The rest leaves when {name} is back"),
-    ("keep", "Yes"),
+    (
+        "hint_busy",
+        "{name} is receiving something else. This leaves after it.",
+    ),
+    ("keep", "Keep for a week"),
     ("others_one", "and {count} more"),
     ("others_many", "and {count} more"),
     (
@@ -743,6 +763,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Encryption is off on this device. In LocalSend, turn on Encryption in Settings, under Network.",
     ),
     ("failure_refused", "The other device refused."),
+    (
+        "failure_unclosed",
+        "The other device still waits for the rest of what was cut. Close the receiving screen there, then send again.",
+    ),
     (
         "failure_busy",
         "The other device is busy with another transfer. Try again when it is over.",

@@ -4,7 +4,7 @@ use super::{Desk, Sheet};
 use crate::app::{CARD, Message};
 use crate::engine::state::{Transfer, Wait};
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{cross, one_line, pill, plain, title};
+use crate::ui::controls::{cross, one_line, outline, pill, plain, title};
 use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::{Column, container, row};
@@ -22,7 +22,9 @@ pub fn list<'a>(desk: &Desk<'a>, waiting: &[&'a Transfer]) -> Option<Element<'a,
     let hurry = (first.wait() != Some(Wait::Turn))
         .then(|| pill(look, t("try_now"), Some(Message::Hurry(id))).id(CARD));
     let cancel = Message::CancelTransfer(id);
-    let cancel = plain(look, t("cancel"), Some(cancel));
+    // Alone, it has an outline, which stands under the words as they do.
+    let button = if hurry.is_some() { plain } else { outline };
+    let cancel = button(look, t("cancel"), Some(cancel));
     let room = desk.width - look.px(24.0 + 6.0);
     let lines = others.iter().take(MOST).map(|parcel| {
         let words = one_line(look, &sized(parcel), 12.0, look.text, room);
@@ -53,6 +55,7 @@ pub fn list<'a>(desk: &Desk<'a>, waiting: &[&'a Transfer]) -> Option<Element<'a,
         ))
         .push(desk.below(why(first)))
         .push(first.wait().and_then(|wait| after(desk, first, wait)))
+        .push(unkept(desk, first))
         .push(desk.actions(hurry.into_iter().chain([cancel])))
         .push(others)
         .spacing(look.px(4.0));
@@ -104,8 +107,17 @@ fn after<'a>(desk: &Desk<'a>, parcel: &Transfer, wait: Wait) -> Option<Element<'
     if parcel.text.is_some() {
         return Some(desk.below(t("wait_text")));
     }
+    if parcel.unkept.is_some() {
+        return None;
+    }
     let left = parcel.kept_until?.duration_since(desk.app.now?).ok()?;
     Some(desk.below(wording::kept_for(left)))
+}
+
+/// The files are not on the disk, where they should be.
+fn unkept<'a>(desk: &Desk<'a>, parcel: &Transfer) -> Option<Element<'a, Message>> {
+    let why = wording::explain(parcel.unkept.as_ref()?);
+    Some(desk.error(t_with("wait_unkept", &[("why", &why)])))
 }
 
 /// A parcel has waited for a week: does it still have to go?
@@ -119,7 +131,7 @@ pub fn outdated<'a>(desk: &Desk<'a>, parcel: &'a Transfer) -> Sheet<'a> {
         .push(desk.below(t("wait_outdated_desc")))
         .push(desk.actions([
             pill(look, t("keep"), Some(Message::Keep(parcel.id))).id(CARD),
-            plain(
+            outline(
                 look,
                 t("no_longer_send"),
                 Some(Message::CancelTransfer(parcel.id)),

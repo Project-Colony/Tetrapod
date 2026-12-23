@@ -139,10 +139,7 @@ fn nothing<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
             Message::Dismiss(transfer.id),
         ))
         .push(desk.below(t("result_nothing_desc")))
-        .push(desk.actions([
-            pill(look, t("close"), Some(Message::Dismiss(transfer.id))).id(CARD),
-            outline(look, t("offer_again"), again),
-        ]));
+        .push(desk.actions([pill(look, t("offer_again"), again).id(CARD)]));
     Sheet {
         content,
         warns: false,

@@ -111,6 +111,16 @@ pub fn parcel() -> Parcel {
     }
 }
 
+/// The parcel when it waits for the phone, as the engine shows it then.
+pub fn parked() -> Parcel {
+    let mut parcel = parcel();
+    parcel.fate = Fate::Parked;
+    for item in &mut parcel.items {
+        item.going_to = vec![fingerprint(PHONE)];
+    }
+    parcel
+}
+
 /// 62 % of 84 MB, at 9 MB/s.
 pub fn sending() -> Transfer {
     Transfer {

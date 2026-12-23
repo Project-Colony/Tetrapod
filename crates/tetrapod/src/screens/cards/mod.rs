@@ -19,6 +19,7 @@ use crate::ui::arrive::Arrive;
 use crate::ui::controls::{self, bold, cross, plain, scroll, title, words};
 use crate::ui::press::Press;
 use crate::ui::{Look, Plan};
+use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::{Column, Row, column, container, opaque, row, space};
 use iced::{Element, Length, Padding, border};
@@ -247,25 +248,40 @@ fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         let mut running = transfers.iter().filter(|one| one.is_running());
         running.any(|one| one.direction == direction)
     };
-    let mut lost = transfers.iter();
-    let lost = lost.find(|one| one.text.is_some() && one.wait().is_some());
+    // The names, each once, and how many there are of these.
+    let lost = |is_text: bool| {
+        let lost = transfers.iter().filter(|one| one.ends_with_us());
+        let lost: Vec<_> = lost.filter(|one| one.text.is_some() == is_text).collect();
+        let mut names: Vec<String> = Vec::new();
+        for one in &lost {
+            if !names.contains(&one.peer.name) {
+                names.push(one.peer.name.clone());
+            }
+        }
+        (names, lost.len())
+    };
+    let ((texts, text_count), (files, file_count)) = (lost(true), lost(false));
     let title = if transfers.iter().any(Transfer::is_running) {
         "quit_title"
-    } else {
+    } else if text_count == 1 && file_count == 0 {
         "quit_title_text"
+    } else {
+        "quit_title_waiting"
     };
     let coming = runs(Direction::Receiving).then(|| desk.below(t("quit_receiving")));
     let going = runs(Direction::Sending).then(|| desk.below(t("quit_sending")));
-    let lost = lost.map(|text| {
-        let name = [("name", text.peer.name.as_str())];
-        desk.below(t_with("quit_text", &name))
+    let texts = (text_count > 0).then(|| desk.below(wording::lost_texts(&texts, text_count)));
+    let files = (file_count > 0).then(|| {
+        let names = [("names", &*wording::some_of(&files))];
+        desk.below(t_with("quit_unkept", &names))
     });
     let content = desk
         .column()
         .push(bold(look, t(title), 18.0, look.heading))
         .push(coming)
         .push(going)
-        .push(lost)
+        .push(texts)
+        .push(files)
         .push(desk.actions([
             // Enter alone stops nothing.
             controls::pill(look, t("quit_continue"), Some(Message::ClosePanel)).id(CARD),

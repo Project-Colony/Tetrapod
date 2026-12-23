@@ -585,11 +585,12 @@ fn shots_of_the_transfers() {
     });
 }
 
-/// What waits for the phone, `kept` for four more days.
+/// What waits for the phone, `kept` for four more days. The tests of the engine
+/// check that it shows the parcel in this way.
 fn waiting(wait: Wait, done: u64, away: bool) -> State {
     let has_begun = done > 0;
     let mut state = loaded();
-    state.parcel.fate = Fate::Parked;
+    state.parcel = demo::parked();
     state.devices[0].here = !away;
     state.devices[0].last_seen = demo::now() - Duration::from_secs(7_300);
     state.transfers = vec![Transfer {
@@ -603,6 +604,19 @@ fn waiting(wait: Wait, done: u64, away: bool) -> State {
         kept_until: Some(demo::now() + Duration::from_secs(4 * 86_400 - 60)),
         ..demo::sending()
     }];
+    if wait == Wait::Turn {
+        // Two others are on their way.
+        state.parcel.fate = Fate::Ready;
+        state.devices.push(demo::device(4));
+        for (id, number) in [(8, LAPTOP), (9, 4)] {
+            let before = Transfer {
+                id,
+                peer: demo::peer(number),
+                ..demo::sending()
+            };
+            state.transfers.insert(0, before);
+        }
+    }
     state
 }
 
@@ -611,6 +625,10 @@ fn shots_of_what_waits() {
     with_globals(|| {
         set_reduced_motion(true);
         let phone = || Panel::Device(demo::fingerprint(PHONE));
+        let full = Failure::Storage {
+            path: "/home/ada/.local/share/Colony/Tetrapod/outbox/9.json".into(),
+            detail: "No space left on device".to_string(),
+        };
         let away = waiting(Wait::Away, 0, true);
         shot(app(away.clone()), "waiting-away");
         shot(opened(away.clone(), phone()), "waiting-away-card");
@@ -635,7 +653,22 @@ fn shots_of_what_waits() {
         let mut text = away.clone();
         text.transfers[0].text = Some("https://example.org".into());
         shot(opened(text.clone(), phone()), "waiting-text-card");
-        shot(opened(text, Panel::Quit), "waiting-text-quit");
+        shot(opened(text.clone(), Panel::Quit), "waiting-text-quit");
+        text.transfers.push(Transfer {
+            id: 13,
+            peer: demo::peer(LAPTOP),
+            ..text.transfers[0].clone()
+        });
+        text.transfers.push(Transfer {
+            id: 14,
+            text: None,
+            unkept: Some(full.clone()),
+            ..text.transfers[0].clone()
+        });
+        shot(opened(text, Panel::Quit), "waiting-several-quit");
+        let mut unkept = away.clone();
+        unkept.transfers[0].unkept = Some(full);
+        shot(opened(unkept, phone()), "waiting-unkept-card");
 
         let cut = waiting(Wait::Cut, 5, true);
         shot(app(cut.clone()), "waiting-cut");
@@ -647,10 +680,31 @@ fn shots_of_what_waits() {
         ] {
             shot(opened(waiting(wait, 0, false), phone()), name);
         }
+        shot(app(waiting(Wait::Busy, 0, false)), "waiting-busy-radar");
+        shot(app(waiting(Wait::Turn, 0, false)), "waiting-turn-radar");
+        for (wait, done, name) in [
+            (Wait::Cut, 5, "waiting-cut-hover"),
+            (Wait::Busy, 0, "waiting-busy-hover"),
+        ] {
+            let mut driver = Driver::new(app(waiting(wait, done, false)));
+            driver.point_at(846.0, 154.0);
+            save(&mut driver, name);
+        }
+        // Each device of the design, with what waits for it.
+        let mut each = waiting(Wait::Cut, 5, true);
+        each.devices.push(demo::device(4));
+        each.transfers = [PHONE, LAPTOP, 4]
+            .map(|number| Transfer {
+                id: u64::from(number),
+                peer: demo::peer(number),
+                ..each.transfers[0].clone()
+            })
+            .into();
+        shot(app(each), "waiting-each");
         let stuck = waiting(Wait::Stuck, 5, false);
         shot(app(stuck.clone()), "waiting-stuck");
         shot(opened(stuck, phone()), "waiting-stuck-card");
-        shot(app(waiting(Wait::Outdated, 0, true)), "waiting-outdated");
+        shot(app(waiting(Wait::Outdated, 5, true)), "waiting-outdated");
 
         let mut driver = Driver::new(app(away.clone()));
         let parked = crate::screens::devices::waiting(&demo::fingerprint(PHONE));
@@ -663,8 +717,10 @@ fn shots_of_what_waits() {
         ];
         shot(with(app(away.clone()), forget), "waiting-forget");
         for (width, height) in [(400.0, 700.0), (1920.0, 1080.0), (640.0, 700.0)] {
-            let app = sized(app(waiting(Wait::Cut, 5, true)), width, height);
-            shot(app, &format!("waiting-{width}x{height}"));
+            let cut = sized(app(waiting(Wait::Cut, 5, true)), width, height);
+            shot(cut, &format!("waiting-{width}x{height}"));
+            let away = sized(app(waiting(Wait::Away, 0, true)), width, height);
+            shot(away, &format!("waiting-away-{width}x{height}"));
         }
         theme("parchment", "light");
         shot(app(waiting(Wait::Cut, 5, true)), "waiting-parchment");
@@ -928,7 +984,6 @@ fn shots_of_preferences_and_english() {
         shot(app(busy), "english");
         shot(app(behind_a_firewall(demo::alone())), "english-nobody");
         let mut parked = english(waiting(Wait::Cut, 5, true));
-        parked.parcel.fate = Fate::Parked;
         let phone = Panel::Device(demo::fingerprint(PHONE));
         parked.me.name = "desk".to_string();
         shot(opened(parked, phone), "english-waiting");

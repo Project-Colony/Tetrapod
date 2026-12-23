@@ -118,8 +118,9 @@ changed go as they are then and are named, those that are gone are named too.
 |---|---|
 | The connection breaks, or nothing moves for 60 seconds | Tries again when the device answers, with the files it has not confirmed. After a try that brings nothing over it waits 30 seconds, then 2 and 10 minutes |
 | The device receives something else | Tries every 15 seconds for 10 minutes |
-| The device still waits for the rest of a cut transfer, because this computer has another address now | Says so: its receiving screen has to be closed |
+| The device still waits for the rest of a cut transfer: this computer has another address now, or its answer was lost in the cut | Says so: its receiving screen has to be closed |
 | The user of the device refuses or cancels | Stops. You can send again |
+| You cancel while the device is away | Tells the device as soon as it answers, and before it offers anything else, also after a restart |
 | The device wants a PIN | Asks you, three times at most. The PIN is never written on the disk |
 | The device no longer listens, after wrong PINs | Tries every minute for 10 minutes. Its app has to be started again |
 | Its user does not answer | Asks four times in all, for 5 minutes each |
@@ -132,8 +133,11 @@ Tetrapod too, the rest of a folder arrives in a second folder, `Camera (1)`.
 At the end there is one result for the whole parcel: what arrived, the files that
 did not with the reason for each, and one button that tries those again.
 
+Files that wait for a device are not sent to it twice: one more click on it opens
+its card. They can still be sent to another device.
+
 A text also waits, but only as long as Tetrapod runs, since texts are never
-written on the disk.
+written on the disk. If you cancel it, it goes back to the card where you wrote it.
 
 ### Command line
 
@@ -146,16 +150,28 @@ tetrapod status [--json]
 
 `--to` takes the name of a known device or its four-character code. It uses the
 Tetrapod that runs. When none does, it sends by itself, without a window and
-without a desktop, and refuses what others try to send meanwhile. Ctrl+C cancels.
-`--later` puts the files in the outbox and ends at once; they leave when a
-Tetrapod runs and the device is there.
+without a desktop, and refuses what others try to send meanwhile. It leaves alone
+the files that already wait for the window. Ctrl+C cancels.
+
+A device that does not answer within 8 seconds ends the command with code 3. Once
+it has answered, the command waits for it as long as it takes. If you open the
+window during such a wait, the window goes on with the files and the command
+follows them there. While files are travelling, the window opens when they are
+done, and a notification says so.
+
+`--later` puts the files in the outbox and ends. They leave when a Tetrapod with
+its window or its icon runs and the device is there. If they cannot be written
+down, the command says why and ends with code 1.
+
+`status` lists the known devices and the transfers. When no Tetrapod runs, it
+lists what waits in the outbox; in JSON, `here` is then `null`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | every file arrived, or the device needed none |
 | 1 | nothing arrived |
 | 2 | the device refused |
-| 3 | no known device has this name, or it does not answer |
+| 3 | no known device has this name, or it did not answer |
 | 4 | a part arrived |
 | 5 | several known devices have this name; their codes are listed |
 | 64 | the command line is wrong |
@@ -221,6 +237,9 @@ cargo fmt --package tetrapod --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
+
+Three more tests start the program itself and call the devices of the network:
+`cargo test --test engine program:: -- --ignored --test-threads 1`.
 
 The tests draw every screen without a display. To look at the pictures, name a
 folder that exists: `TETRAPOD_SHOTS=/some/folder cargo test shots`.

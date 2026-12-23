@@ -1099,7 +1099,7 @@ fn shift_picks_several_devices_and_one_press_sends_to_all() {
 fn a_parcel_that_waits_is_explained_where_it_is() {
     with_globals(|| {
         let mut state = loaded();
-        state.parcel.fate = Fate::Parked;
+        state.parcel = demo::parked();
         state.devices[0].here = false;
         state.transfers = vec![waits(Wait::Away)];
         let mut bench = Bench::new(state.clone());
@@ -1115,8 +1115,19 @@ fn a_parcel_that_waits_is_explained_where_it_is() {
         bench.click_device(PHONE);
         assert_eq!(bench.asked(), []);
 
-        // Other files can wait beside it.
+        // While it waits for its turn, the same files can go elsewhere.
         state.parcel.fate = Fate::Ready;
+        state.transfers = vec![waits(Wait::Turn)];
+        bench.state(state.clone());
+        bench.update(Message::ClosePanel);
+        bench.click_device(PHONE);
+        assert_eq!(bench.app().panel, Some(Panel::Device(phone.clone())));
+        assert_eq!(bench.asked(), []);
+        bench.click_device(LAPTOP);
+        assert_eq!(bench.asked(), [Command::Send(fingerprint(LAPTOP))]);
+
+        // Other files can wait beside it.
+        state.parcel = demo::parcel();
         bench.state(state);
         bench.update(Message::ClosePanel);
         bench.click_device(PHONE);
@@ -1147,8 +1158,29 @@ fn a_text_that_waits_is_neither_lost_nor_sent_twice() {
         bench.update(Message::CancelTransfer(id));
         assert_eq!(bench.asked(), [Command::Cancel(id)]);
         assert_eq!(bench.app().draft.text(), text, "back where it was written");
+        assert!(bench.app().notice.is_some(), "and that is said");
+        // Sent to several devices, it comes back once.
+        bench.update(Message::CancelTransfer(id));
+        assert_eq!(bench.app().draft.text(), text);
+        // Something else was written meanwhile, and the text has already left
+        // the list of those that wait.
+        bench.driver.app.draft = text_editor::Content::with_text("Buy bread");
+        state.transfers[0].phase = Phase::Asking;
+        bench.state(state.clone());
+        bench.update(Message::CancelTransfer(id));
+        let both = bench.app().draft.text();
+        assert!(both.starts_with("Buy bread\n\nSee you at 8"), "{both:?}");
+        let _ = bench.asked();
 
-        // Files are on the disk: no question for them.
+        // Files are on the disk: no question for them, unless it was full.
+        state.transfers = vec![Transfer {
+            unkept: Some(Failure::Unreadable),
+            ..waits(Wait::Away)
+        }];
+        bench.state(state.clone());
+        bench.update(Message::ClosePanel);
+        bench.update(Message::Quit);
+        assert!(bench.app().engine.is_some());
         state.transfers = vec![waits(Wait::Away)];
         bench.state(state);
         bench.update(Message::ClosePanel);

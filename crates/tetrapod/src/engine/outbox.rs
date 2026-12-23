@@ -242,6 +242,7 @@ impl Outbox {
                 Wait::Busy | Wait::Stuck | Wait::Blocked if age(begun) >= rhythm.patience => {
                     let why = match wait {
                         Wait::Blocked => Failure::Blocked,
+                        Wait::Stuck => Failure::Unclosed,
                         _ => Failure::Busy,
                     };
                     steps.push(Step::GiveUp(stay.id, why));

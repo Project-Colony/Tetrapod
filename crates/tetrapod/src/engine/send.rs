@@ -107,6 +107,8 @@ pub enum News {
     },
     /// The device waits for the files under this name, or for none any more.
     Open(Option<Open>),
+    /// The device was told that the rest will not come, and answered.
+    Told,
     FileSent(usize),
     FileFailed {
         name: String,
@@ -186,6 +188,7 @@ impl Errand {
         self.tell(News::Open(Some(Open {
             address: session.address.clone(),
             session: session.id.clone(),
+            from: Vec::new(),
         })));
 
         let is_taken = |place: &usize| session.tokens.contains_key(&place.to_string());
@@ -219,8 +222,8 @@ impl Errand {
         // over there. Without a word, the device stays busy.
         let goodbye = close(&session.client, &session.address, &session.id);
         tokio::select! {
-            is_closed = goodbye => if is_closed {
-                self.tell(News::Open(None));
+            was_heard = goodbye => if was_heard {
+                self.tell(News::Told);
             },
             // It still has to be told.
             () = async { moving.await; std::future::pending().await } => {}
@@ -610,7 +613,8 @@ pub async fn close_open(identity: &Identity, device: &Fingerprint, open: &Open) 
 }
 
 /// Tells a device that the rest of a transfer will not come. Gives whether it
-/// heard.
+/// heard, which proves nothing when this computer has another address since: it
+/// answers the same to anybody.
 async fn close(client: &LsHttpClientV2, address: &Address, session: &str) -> bool {
     let goodbye = client.cancel(ProtocolType::Https, &address.host, address.port, session);
     matches!(tokio::time::timeout(QUICK, goodbye).await, Ok(Ok(())))

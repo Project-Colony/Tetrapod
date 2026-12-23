@@ -86,7 +86,8 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         ));
     }
 
-    let files = (app.has_files()).then(|| {
+    // What goes there already is not offered twice.
+    let files = app.has_files_for(id).then(|| {
         let send = Some(Message::Send(id.clone()));
         let fate = app.state.parcel.fate;
         if !device.here {
@@ -101,7 +102,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             return if is_waited { send } else { send.id(CARD) };
         }
         let is_doubtful = matches!(device.standing, Standing::Impostor { .. });
-        let count = wording::files(app.state.parcel.files());
+        let count = wording::files(app.state.parcel.files_for(id));
         let key = if fate == Fate::Sent {
             "send_files_again"
         } else {
@@ -116,8 +117,6 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         let button = button(look, &label, send);
         if is_waited { button } else { button.id(CARD) }
     });
-    // What waits for it already is not offered twice.
-    let files = files.filter(|_| !(is_waited && app.state.parcel.fate == Fate::Parked));
     let write = Message::Open(Panel::Write(Some(id.clone())));
     let (text, quiet_text) = if files.is_some() || is_waited {
         (None, Some(link(look, t("write_title"), write)))

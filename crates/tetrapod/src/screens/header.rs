@@ -209,6 +209,7 @@ fn hint(app: &App) -> Line {
     let waiting = state.transfers.iter().find_map(|one| match one.wait()? {
         Wait::Away => Some((one, "hint_parked")),
         Wait::Cut => Some((one, "hint_rest")),
+        Wait::Busy => Some((one, "hint_busy")),
         _ => None,
     });
     if let Some((parcel, key)) = waiting {

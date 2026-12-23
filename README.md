@@ -36,9 +36,9 @@ nothing else. Tetrapod is a separate project from LocalSend.
   size you choose, and you are still notified each time.
 - Never replaces a file: a second `photo.jpg` becomes `photo (1).jpg`.
 - Recognises a device by its certificate. Another device that takes the name of
-  a known one is shown in red, and is always asked about. That includes a known
-  device that changes its name, and names written with letters of another
-  alphabet that look the same.
+  a known one is shown in red, and is always asked about, even if it is a known
+  device itself. Names that look the same because they use letters of another
+  alphabet count as the same name.
 - On Linux, keeps receiving when the window is closed, with an icon beside the
   clock, and can start with the session (Preferences, General).
 

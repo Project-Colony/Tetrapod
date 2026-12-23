@@ -8,22 +8,28 @@
 //! `tetrapod-localsend`; nothing here speaks it by hand.
 
 pub mod address;
+pub mod cause;
 pub mod clean;
+pub mod computer;
 pub mod failure;
 mod files;
 pub mod fingerprint;
 pub mod firewall;
 mod hub;
 mod identity;
+mod journal;
 pub mod known;
 mod landing;
+pub mod link;
 mod names;
-mod network;
+pub mod network;
 mod parcel;
 mod progress;
 mod receive;
+mod report;
 mod send;
 pub mod settings;
+mod sleep;
 pub mod state;
 mod stop;
 
@@ -36,9 +42,11 @@ pub use send::LONGEST_MESSAGE;
 pub use settings::{Door, Settings, USUAL_PORT};
 pub use state::{Event, State};
 
+use computer::{Computer, ThisComputer};
 use futures_util::Stream;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -82,6 +90,8 @@ pub struct Patience {
     pub other_user: Duration,
     /// For devices to answer a search.
     pub search: Duration,
+    /// Between two looks at the network cards.
+    pub glance: Duration,
 }
 
 impl Default for Patience {
@@ -91,6 +101,7 @@ impl Default for Patience {
             user: Duration::from_secs(180),
             other_user: Duration::from_secs(300),
             search: Duration::from_secs(5),
+            glance: Duration::from_secs(5),
         }
     }
 }
@@ -104,6 +115,7 @@ pub struct Setup {
     /// The port where the other devices are looked for. The one they expect
     /// this computer on is in the settings.
     pub others_port: u16,
+    pub computer: Arc<dyn Computer>,
 }
 
 impl Setup {
@@ -113,6 +125,7 @@ impl Setup {
             settings,
             patience: Patience::default(),
             others_port: USUAL_PORT,
+            computer: Arc::new(ThisComputer),
         }
     }
 }
@@ -125,7 +138,9 @@ pub(crate) enum Command {
     RenewIdentity,
     Search,
     Refresh,
-    SearchNeighbours,
+    Watched(bool),
+    Sit(Fingerprint, u8),
+    Report,
     AddAddress(String),
     Add(Vec<PathBuf>),
     Remove(u64),
@@ -202,25 +217,38 @@ impl Engine {
         self.order(Command::RenewIdentity);
     }
 
-    /// Calls out and tries the addresses of the known devices. Done at the
-    /// start too.
+    /// Looks for the devices because the user asks for it: calls out, tries the
+    /// addresses of the known ones, then every address of the network.
     pub fn search(&self) {
         self.order(Command::Search);
     }
 
-    /// The same without a word, to learn who has come and who has left.
+    /// Calls out and tries the known addresses without a word, to learn who has
+    /// come and who has left.
     pub fn refresh(&self) {
         self.order(Command::Refresh);
     }
 
-    /// Knocks at the 254 neighbouring addresses, for a network that does not
-    /// carry the call.
-    pub fn search_neighbours(&self) {
-        self.order(Command::SearchNeighbours);
+    /// Says whether someone looks at the radar. It begins with a search, which
+    /// ends with every address of the network when nobody has answered: once for
+    /// each network, and never while nobody looks.
+    pub fn watched(&self, is_watched: bool) {
+        self.order(Command::Watched(is_watched));
+    }
+
+    /// Keeps the place of a device on the radar, if the device itself is kept.
+    pub fn sit(&self, device: Fingerprint, seat: u8) {
+        self.order(Command::Sit(device, seat));
+    }
+
+    /// Writes the report for someone who helps. Answered by [`Event::Report`].
+    pub fn report(&self) {
+        self.order(Command::Report);
     }
 
     /// Looks for a device at an address the user typed. Answered by
-    /// [`Event::Added`] or [`Event::NotFound`].
+    /// [`Event::Added`], and the device stays on the radar from then on, or by
+    /// [`Event::NotFound`].
     pub fn add_address(&self, typed: String) {
         self.order(Command::AddAddress(typed));
     }

@@ -1,10 +1,15 @@
 //! Finding devices, and what the state says when something is in the way.
 
-use crate::desk::{Desk, ReceivingPhone};
+use crate::desk::{Desk, Phone, ReceivingPhone, file};
+use localsend::http::server::{ServerConfigV2, ServerHandle, start_with_port};
 use std::fs;
-use std::time::Duration;
-use tetrapod::engine::state::{Kind, Reception, Search, Standing};
-use tetrapod::engine::{Accept, Event, Failure};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tetrapod::engine::cause::{Cause, cause};
+use tetrapod::engine::computer::ThisComputer;
+use tetrapod::engine::state::{Kind, Phase, Reception, Search, Standing};
+use tetrapod::engine::{Accept, Event, Failure, Setup, State};
+use tokio::sync::oneshot;
 
 async fn not_found(desk: &mut Desk, typed: &str) -> Failure {
     desk.engine.add_address(typed.to_string());
@@ -27,12 +32,22 @@ async fn an_address_typed_by_hand() {
         matches!(&state.devices[..], [one] if one.here
             && one.standing == Standing::Unknown
             && one.model == "Samsung"
-            && one.addresses == [format!("127.0.0.1:{port}")])
+            && matches!(&one.links[..], [link] if link.address.port == port
+                && link.answered.is_some()
+                && link.called.is_none()))
     })
     .await;
 
     let own = format!("127.0.0.1:{}", desk.port());
     assert_eq!(not_found(&mut desk, &own).await, Failure::Itself);
+    // Its own question does not make it one of the devices.
+    desk.engine.search();
+    desk.until("searched", |state| state.search == Search::Calling)
+        .await;
+    desk.until("only the phone", |state| {
+        state.search == Search::Idle && state.devices.len() == 1 && !state.reached
+    })
+    .await;
     assert_eq!(
         not_found(&mut desk, "127.0.0.1:1").await,
         Failure::Unreachable
@@ -43,13 +58,12 @@ async fn an_address_typed_by_hand() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_without_encryption_is_said_and_not_offered() {
-    use localsend::http::server::{ServerConfigV2, start_with_port};
+/// A device that speaks without encryption.
+async fn plain_phone(name: &str) -> (ServerHandle, oneshot::Sender<()>) {
     let (event_tx, _events) = tokio::sync::mpsc::channel(8);
-    let (_stop, stopped) = tokio::sync::oneshot::channel();
+    let (stop, stopped) = oneshot::channel();
     let info = localsend::http::state::ClientInfo {
-        alias: "Phone".to_string(),
+        alias: name.to_string(),
         version: "2.2".to_string(),
         device_model: None,
         device_type: None,
@@ -68,13 +82,191 @@ async fn a_device_without_encryption_is_said_and_not_offered() {
         Some(config),
         Default::default(),
         stopped,
-    )
-    .await
-    .unwrap();
+    );
+    (plain.await.unwrap(), stop)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_without_encryption_is_said_and_not_offered() {
+    let (plain, stop) = plain_phone("Old phone").await;
     let mut desk = Desk::new("Desk").await;
+    desk.place.connect();
     let address = format!("127.0.0.1:{}", plain.port());
     assert_eq!(not_found(&mut desk, &address).await, Failure::NotEncrypted);
-    assert_eq!(desk.state.devices, []);
+    desk.engine.search();
+    let is_there = |state: &State| {
+        let alone = Cause::Unencrypted {
+            address: "127.0.0.1".to_string(),
+            alone: true,
+        };
+        state.devices.is_empty()
+            && matches!(&state.unencrypted[..], [one] if one.name == "Old phone")
+            && cause(state) == Some(alone)
+    };
+    desk.until("it is still there after a search", is_there)
+        .await;
+
+    drop(stop);
+    plain.wait_stopped().await;
+    desk.engine.search();
+    desk.until("it left", |state| cause(state) == Some(Cause::Nobody))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_never_calls_back_points_at_the_firewall() {
+    let mut desk = Desk::new("Desk").await;
+    desk.place.connect();
+    desk.place.run_firewalld();
+    let phone = ReceivingPhone::new("Phone", None).await;
+    desk.meet(phone.handle.port()).await;
+    desk.engine.search();
+    desk.until("the firewall", |state| {
+        cause(state) == Some(Cause::Firewall)
+    })
+    .await;
+    let help = desk.state.firewall.clone().unwrap();
+    assert!(help.open[0].contains("source address=\"127.0.0.0/8\""));
+
+    // Another device gets through.
+    let caller = Phone::new("Laptop", &desk);
+    let offer = tokio::spawn(async move { caller.offer(vec![file("1", "a.txt", 1)]).await });
+    let request = desk.request().await;
+    desk.until("it works", |state| state.reached && cause(state).is_none())
+        .await;
+    desk.engine.accept(request.id, false, None);
+    offer.await.unwrap().unwrap();
+    desk.until("it is known", |state| {
+        state.devices.iter().any(|one| {
+            one.name == "Laptop" && one.kept && one.links.iter().any(|link| link.called.is_some())
+        })
+    })
+    .await;
+
+    // Another day, on the same network: the port was open.
+    let root = desk.stop();
+    let mut desk = Desk::at(root, "Desk", |_| {}).await;
+    desk.place.connect();
+    desk.place.run_firewalld();
+    desk.meet(phone.handle.port()).await;
+    desk.engine.search();
+    desk.until("no warning", |state| {
+        state.search == Search::Idle
+            && state.firewall.is_some()
+            && !state.reached
+            && state.reached_before.is_some()
+            && cause(state).is_none()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_address_is_tied_to_its_certificate() {
+    let mut desk = Desk::new("Desk").await;
+    let phone = ReceivingPhone::new("Phone", None).await;
+    let port = phone.handle.port();
+    let peer = desk.meet(port).await;
+    desk.engine.sit(peer.fingerprint.clone(), 4);
+    desk.until("it has its place", |state| {
+        state.devices.iter().any(|one| one.seat == Some(4))
+    })
+    .await;
+    let root = desk.stop();
+
+    // It stays, and it is not trusted for that.
+    let mut desk = Desk::at(root, "Desk", |_| {}).await;
+    desk.until("it is back", |state| {
+        matches!(&state.devices[..], [one] if one.here
+            && one.kept
+            && one.seat == Some(4)
+            && one.standing == Standing::Unknown)
+    })
+    .await;
+
+    // Another device takes its address and its name.
+    drop(phone.stop);
+    phone.handle.wait_stopped().await;
+    let _other = ReceivingPhone::on(port, "Phone", None).await;
+    desk.engine.search();
+    desk.until("it is another device", |state| {
+        state.search == Search::Idle
+            && matches!(&state.devices[..], [first, other] if !first.here
+                && first.links[0].is_silent()
+                && other.here
+                && other.standing == Standing::Impostor { known_as: None })
+    })
+    .await;
+    desk.engine
+        .send_text(peer.fingerprint.clone(), "hello".to_string());
+    let sent = desk.finished().await;
+    assert_eq!(sent.phase, Phase::Stopped(Failure::SomeoneElse));
+
+    desk.engine.forget(peer.fingerprint);
+    desk.until(
+        "it is gone",
+        |state| matches!(&state.devices[..], [other] if other.standing == Standing::Unknown),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_network_or_a_sleep_opens_everything_again() {
+    let quick = |setup: &mut Setup| setup.patience.glance = Duration::from_millis(50);
+    let mut desk = Desk::with("Desk", quick).await;
+    let mut port = desk.port();
+    // Any free port was asked for, so another one means that it was opened
+    // again.
+    let is_new = |state: &State, before: u16| matches!(state.reception, Reception::Open { port } if port != before);
+    assert_eq!(cause(&desk.state), Some(Cause::NoNetwork));
+
+    desk.place.connect();
+    desk.until("the network is there", |state| {
+        state.me.addresses == ["127.0.0.1"] && is_new(state, port)
+    })
+    .await;
+    port = desk.port();
+
+    desk.place.wakes.notify_one();
+    desk.until("it woke up", |state| is_new(state, port)).await;
+    let phone = ReceivingPhone::new("Phone", None).await;
+    desk.meet(phone.handle.port()).await;
+
+    desk.place.cards.lock().unwrap().clear();
+    desk.until("the network is gone", |state| {
+        cause(state) == Some(Cause::NoNetwork)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_never_says_who_or_where() {
+    let mut desk = Desk::new("Secret desk").await;
+    desk.place.connect();
+    let phone = ReceivingPhone::new("Secret phone", None).await;
+    let port = phone.handle.port();
+    let peer = desk.meet(port).await;
+    desk.engine.report();
+    let text = desk
+        .event(|event| match event {
+            Event::Report(text) => Some(text.to_string()),
+            _ => None,
+        })
+        .await;
+    for secret in [
+        "Secret",
+        "127.0",
+        "eth0",
+        &port.to_string(),
+        peer.fingerprint.code(),
+        desk.fingerprint().code(),
+    ] {
+        assert!(!text.contains(secret), "{secret} is in\n{text}");
+    }
+    assert!(
+        text.contains("phone, unknown, typed by hand, here"),
+        "{text}"
+    );
+    assert!(text.contains("an address typed by hand: well"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -116,24 +308,32 @@ async fn trust_and_identity_survive_a_restart() {
 
     desk.engine.send_text(peer.fingerprint, "hello".to_string());
     let sent = desk.finished().await;
-    assert_eq!(
-        sent.phase,
-        tetrapod::engine::state::Phase::Stopped(Failure::Unreachable)
-    );
+    assert_eq!(sent.phase, Phase::Stopped(Failure::Unreachable));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_that_is_taken_stops_receiving_only() {
     let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
     let port = taken.local_addr().unwrap().port();
-    let mut desk = Desk::with("Desk", |setup| setup.settings.port = port).await;
-    assert_eq!(desk.state.reception, Reception::PortTaken { port });
+    let mut desk = Desk::with("Desk", |setup| {
+        setup.settings.port = port;
+        setup.patience.glance = Duration::from_millis(50);
+    })
+    .await;
+    let Reception::PortTaken {
+        port: said,
+        free: Some(free),
+    } = desk.state.reception
+    else {
+        panic!("{:?}", desk.state.reception);
+    };
+    assert_eq!(said, port);
+    assert!((port + 1..=port + 20).contains(&free));
     let phone = ReceivingPhone::new("Phone", None).await;
     desk.meet(phone.handle.port()).await;
 
-    // Another port, or the same once it is free.
+    // The same port as soon as it is free, or another one.
     drop(taken);
-    desk.engine.configure(desk.settings.clone());
     desk.until("open", |state| state.reception == Reception::Open { port })
         .await;
     let mut settings = desk.settings.clone();
@@ -191,7 +391,8 @@ async fn a_damaged_identity_waits_for_the_user() {
 #[ignore = "needs a network card with an address that carries multicast"]
 async fn devices_find_each_other() {
     let port = 45_317;
-    let search = |setup: &mut tetrapod::engine::Setup| {
+    let search = |setup: &mut Setup| {
+        setup.computer = Arc::new(ThisComputer);
         setup.others_port = port;
         setup.patience.search = Duration::from_secs(1);
     };
@@ -216,20 +417,65 @@ async fn devices_find_each_other() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a network card with a private address"]
-async fn the_neighbours_are_found_without_multicast() {
+async fn the_addresses_of_the_network_are_tried_once_when_nobody_answers() {
     let phone = ReceivingPhone::new("Phone", None).await;
     let port = phone.handle.port();
-    let mut desk = Desk::with("Desk", |setup| setup.others_port = port).await;
+    let mut desk = Desk::with("Desk", |setup| {
+        setup.computer = Arc::new(ThisComputer);
+        setup.others_port = port;
+    })
+    .await;
     desk.until("nobody", |state| {
         state.search == Search::Idle && state.devices.is_empty()
     })
     .await;
-    desk.engine.search_neighbours();
-    desk.until("found", |state| {
-        state.search == Search::Neighbours && !state.devices.is_empty()
+    // Nobody looks at the window: nothing more is tried.
+    desk.engine.refresh();
+    let started = Instant::now();
+    desk.engine.watched(true);
+    desk.until("trying", |state| {
+        state.search == Search::Neighbours(253) && state.knocked == 253
     })
     .await;
-    desk.until("over", |state| state.search == Search::Idle)
-        .await;
+    desk.until("found", |state| {
+        state.search == Search::Idle && !state.devices.is_empty()
+    })
+    .await;
+    println!("253 addresses in {:?}", started.elapsed());
     assert_eq!(desk.state.devices[0].name, "Phone");
+
+    // Opening the window again does not try them again, F5 does.
+    drop(phone);
+    desk.engine.watched(false);
+    desk.engine.watched(true);
+    desk.until("searching", |state| state.search == Search::Calling)
+        .await;
+    desk.until("nobody, without another try", |state| {
+        assert!(!matches!(state.search, Search::Neighbours(_)));
+        state.search == Search::Idle && state.devices.iter().all(|one| !one.here)
+    })
+    .await;
+    desk.engine.search();
+    desk.until("trying again", |state| {
+        matches!(state.search, Search::Neighbours(_))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a network card with a private address"]
+async fn a_device_without_encryption_is_found_at_its_address() {
+    let (plain, _stop) = plain_phone("Old phone").await;
+    let port = plain.port();
+    let mut desk = Desk::with("Desk", |setup| {
+        setup.computer = Arc::new(ThisComputer);
+        setup.others_port = port;
+    })
+    .await;
+    desk.engine.watched(true);
+    desk.until("found", |state| {
+        matches!(cause(state), Some(Cause::Unencrypted { alone: true, .. }))
+    })
+    .await;
+    assert_eq!(desk.state.unencrypted[0].name, "Old phone");
 }

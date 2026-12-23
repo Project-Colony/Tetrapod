@@ -2,6 +2,8 @@
 //! wrong with it.
 
 use super::{App, Message};
+use crate::engine::address::Address;
+use crate::engine::link::Link;
 use crate::engine::state::{
     Count, Device, Direction, Item, Kind, Me, Offer, OfferedFile, Parcel, Peer, Phase, Reception,
     Request, Search, Standing, State, Transfer,
@@ -79,6 +81,7 @@ pub fn device(number: u8) -> Device {
         ),
         _ => ("Appareil", Kind::Phone, "Android", Standing::Unknown),
     };
+    let kept = matches!(standing, Standing::Known(_));
     Device {
         fingerprint: fingerprint(number),
         name: name.to_string(),
@@ -87,7 +90,16 @@ pub fn device(number: u8) -> Device {
         standing,
         here: true,
         last_seen: now(),
-        addresses: vec![format!("192.168.1.{}", 20 + number)],
+        links: vec![Link {
+            answered: Some(now() - Duration::from_secs(40)),
+            called: Some(now() - Duration::from_secs(7_300)),
+            ..Link::to(Address {
+                host: format!("192.168.1.{}", 20 + number),
+                port: 53317,
+            })
+        }],
+        kept,
+        seat: kept.then(|| number - 1),
     }
 }
 

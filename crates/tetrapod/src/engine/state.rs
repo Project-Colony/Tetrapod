@@ -5,6 +5,7 @@ use super::failure::Failure;
 use super::fingerprint::Fingerprint;
 use super::firewall::FirewallHelp;
 use super::known::Accept;
+use super::link::Link;
 use localsend::model::discovery::DeviceType;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -31,10 +32,18 @@ pub struct State {
     pub transfers: Vec<Transfer>,
     /// What to type to receive files, when firewalld runs.
     pub firewall: Option<FirewallHelp>,
-    /// Whether any device reached this computer since Tetrapod started. With a
-    /// firewall and devices that answer, never being reached means that the
-    /// port is probably closed. It proves nothing.
+    /// Whether any device reached this computer on this network since Tetrapod
+    /// started. With a firewall and devices that answer, never being reached
+    /// means that the port is probably closed. It proves nothing.
     pub reached: bool,
+    /// When a known device reached this computer on this network, today or
+    /// another day.
+    pub reached_before: Option<SystemTime>,
+    /// The card of a VPN that is on.
+    pub tunnel: Option<String>,
+    /// How many addresses of this network were tried one by one. 0 until they
+    /// were.
+    pub knocked: u16,
 }
 
 /// This computer.
@@ -58,6 +67,8 @@ pub enum Reception {
     /// Another program has the port, such as LocalSend.
     PortTaken {
         port: u16,
+        /// One that nobody has.
+        free: Option<u16>,
     },
     /// Nothing works until the user has answered.
     NoIdentity(Failure),
@@ -72,8 +83,8 @@ pub enum Search {
     Idle,
     /// Calling out, and trying the addresses of the known devices.
     Calling,
-    /// Knocking at the 254 neighbouring addresses.
-    Neighbours,
+    /// Trying so many addresses of the network, one by one.
+    Neighbours(u16),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +100,12 @@ pub struct Device {
     pub here: bool,
     pub last_seen: SystemTime,
     /// The address tried first, then the others.
-    pub addresses: Vec<String>,
+    pub links: Vec<Link>,
+    /// It stays on the radar when it leaves: it is known, or the user typed its
+    /// address.
+    pub kept: bool,
+    /// The place it had on the radar.
+    pub seat: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +150,7 @@ pub struct Unencrypted {
     pub name: String,
     pub kind: Kind,
     pub address: String,
+    pub port: u16,
 }
 
 /// What is ready to be sent.
@@ -355,6 +372,8 @@ pub enum Event {
     NotFound { address: String, why: Failure },
     /// Something went wrong on this side, outside a transfer.
     Trouble(Failure),
+    /// The report that was asked for.
+    Report(Arc<str>),
 }
 
 #[cfg(test)]

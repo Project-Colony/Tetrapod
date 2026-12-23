@@ -1,6 +1,8 @@
 //! A computer with Tetrapod, and a phone that speaks the protocol by hand, both
 //! on 127.0.0.1.
 
+use futures_util::future::BoxFuture;
+use futures_util::stream::{self, BoxStream};
 use localsend::crypto::cert::{SelfSignedCert, generate_self_signed};
 use localsend::http::client::{ClientError, LsHttpClientV2};
 use localsend::http::dto_v2::{PrepareUploadRequestDtoV2, RegisterDtoV2};
@@ -12,23 +14,71 @@ use localsend::model::transfer::FileDto;
 use localsend::reqwest::Body;
 use std::collections::HashMap;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
+use tetrapod::engine::computer::Computer;
+use tetrapod::engine::network::{Card, CardKind};
 use tetrapod::engine::state::{Offer, Peer, Phase, Reception, Request, Standing, Transfer};
 use tetrapod::engine::{
     Engine, Event, Fingerprint, Places, Settings, Setup, State, Update, Updates,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 /// Nothing here takes longer, even on a busy machine.
 const LONG: Duration = Duration::from_secs(40);
 
+/// The network, the firewall and the sleep of a computer, as a test wants
+/// them. The real ones are never asked.
+#[derive(Debug, Default)]
+pub struct Place {
+    pub cards: Mutex<Vec<Card>>,
+    pub zone: Mutex<Option<String>>,
+    pub wakes: Arc<Notify>,
+}
+
+impl Place {
+    /// On the loopback, as if other computers were there.
+    pub fn connect(&self) {
+        *self.cards.lock().unwrap() = vec![Card {
+            name: "eth0".to_string(),
+            address: Ipv4Addr::LOCALHOST,
+            prefix: 8,
+            kind: CardKind::Wired,
+        }];
+    }
+
+    pub fn run_firewalld(&self) {
+        *self.zone.lock().unwrap() = Some("public".to_string());
+    }
+}
+
+impl Computer for Place {
+    fn cards(&self) -> Vec<Card> {
+        self.cards.lock().unwrap().clone()
+    }
+
+    fn zone_of(&self, _card: String) -> BoxFuture<'static, Option<String>> {
+        Box::pin(std::future::ready(self.zone.lock().unwrap().clone()))
+    }
+
+    fn wakes(&self) -> BoxStream<'static, ()> {
+        let wakes = self.wakes.clone();
+        Box::pin(stream::unfold(wakes, |wakes| async {
+            wakes.notified().await;
+            Some(((), wakes))
+        }))
+    }
+}
+
 pub struct Desk {
     pub engine: Engine,
+    pub place: Arc<Place>,
     updates: Updates,
     pub state: State,
     events: Vec<Event>,
@@ -71,11 +121,14 @@ impl Desk {
         // that runs on this machine.
         static OTHERS_PORT: AtomicU16 = AtomicU16::new(20_000);
         setup.others_port = OTHERS_PORT.fetch_add(1, Ordering::Relaxed);
+        let place = Arc::new(Place::default());
+        setup.computer = place.clone();
         change(&mut setup);
         let settings = setup.settings.clone();
         let (engine, updates) = Engine::start(setup).unwrap();
         Self {
             engine,
+            place,
             updates,
             state: State::default(),
             events: Vec::new(),
@@ -384,7 +437,7 @@ fn status(error: ClientError) -> u16 {
 pub struct ReceivingPhone {
     pub handle: ServerHandle,
     pub events: mpsc::Receiver<ServerEventV2>,
-    _stop: oneshot::Sender<()>,
+    pub stop: oneshot::Sender<()>,
 }
 
 impl ReceivingPhone {
@@ -423,7 +476,7 @@ impl ReceivingPhone {
         Self {
             handle,
             events,
-            _stop: stop,
+            stop,
         }
     }
 

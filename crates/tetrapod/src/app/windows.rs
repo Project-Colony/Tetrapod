@@ -3,8 +3,6 @@
 use super::{App, Message, Panel};
 use crate::NAME;
 use crate::desktop::{About, Choice, Notice, icon};
-use crate::engine::Engine;
-use crate::engine::state::{Reception, Search};
 use crate::i18n::{t, t_with};
 use crate::preferences::OnClose;
 use crate::ui::look::DRAWN_FOR;
@@ -39,6 +37,7 @@ impl App {
             window::Event::Closed => {
                 self.window = None;
                 self.focused = false;
+                self.tell(|engine| engine.watched(false));
             }
             window::Event::FileHovered(_) => self.dragging = true,
             window::Event::FilesHoveredLeft => self.dragging = false,
@@ -91,13 +90,7 @@ impl App {
         });
         self.window = Some(id);
         // Hours may have gone by in the background.
-        let can_search = matches!(
-            self.state.reception,
-            Reception::Open { .. } | Reception::PortTaken { .. }
-        );
-        if can_search && self.state.search == Search::Idle {
-            self.tell(Engine::search);
-        }
+        self.tell(|engine| engine.watched(true));
         // A request that waited for the window can be answered once it is seen.
         Task::batch([open.discard(), self.arm()])
     }
@@ -126,6 +119,7 @@ impl App {
             });
         }
         self.focused = false;
+        self.tell(|engine| engine.watched(false));
         self.window.take().map_or(Task::none(), window::close)
     }
 

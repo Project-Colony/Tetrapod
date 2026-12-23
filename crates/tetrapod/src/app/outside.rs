@@ -219,7 +219,8 @@ fn notice(event: &Event) -> Option<Notice> {
         | Event::Withdrawn(_)
         | Event::NotAdded { .. }
         | Event::Added(_)
-        | Event::NotFound { .. } => None,
+        | Event::NotFound { .. }
+        | Event::Report(_) => None,
     }
 }
 

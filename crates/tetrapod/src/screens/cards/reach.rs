@@ -44,27 +44,71 @@ pub fn address<'a>(desk: &Desk<'a>) -> Sheet<'a> {
 pub fn firewall<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let look = &desk.look;
     let app = desk.app;
+    let state = &app.state;
     let content = desk
         .column()
         .spacing(look.px(7.0))
         .push(desk.head(t("firewall_title"), Message::ClosePanel));
-    let content = if app.state.reached {
+    let Some(help) = &state.firewall else {
+        let key = if state.reached {
+            "firewall_works"
+        } else {
+            "firewall_none"
+        };
+        return Sheet {
+            content: content.push(desk.below(t(key))),
+            warns: false,
+        };
+    };
+
+    let lines = if app.undo { &help.undo } else { &help.open };
+    let copy = Message::Copy(lines.join("\n"));
+    let toggle = |key| plain(look, t(key), Some(Message::Undo));
+    let content = if app.undo {
+        content
+            .push(desk.below(t("firewall_undo_desc")))
+            .push(desk.scrolled(sample(look, lines, 11.0)))
+            .push(desk.actions([pill(look, t("copy"), Some(copy)).id(CARD), toggle("back")]))
+    } else if state.reached {
         content
             .push(desk.below(t("firewall_works")))
-            .push(desk.actions([pill(look, t("close"), Some(Message::ClosePanel)).id(CARD)]))
-    } else if let Some(help) = &app.state.firewall {
-        let commands = help.open.join("\n");
-        content
-            .push(desk.below(t("firewall_desc")))
-            .push(sample(look, &help.open, 11.0))
-            .push(desk.below(t("firewall_after")))
             .push(desk.actions([
-                pill(look, t("copy"), Some(Message::Copy(commands))).id(CARD),
-                plain(look, t("firewall_undo"), Some(header::network())),
+                pill(look, t("close"), Some(Message::ClosePanel)).id(CARD),
+                toggle("firewall_undo"),
             ]))
     } else {
-        content.push(desk.below(t("firewall_none")))
+        let before = state.reached_before.map(|when| {
+            let when = wording::since(app.now, when);
+            desk.below(t_with("firewall_before", &[("when", &when)]))
+        });
+        content
+            .push(desk.below(t("firewall_desc")))
+            .push(desk.scrolled(sample(look, lines, 11.0)))
+            .push(before.unwrap_or_else(|| desk.below(t("firewall_after"))))
+            .push(desk.actions([
+                pill(look, t("copy"), Some(copy)).id(CARD),
+                toggle("firewall_undo"),
+            ]))
     };
+    Sheet {
+        content,
+        warns: false,
+    }
+}
+
+/// The report, whole, before it is copied.
+pub fn report<'a>(desk: &Desk<'a>) -> Sheet<'a> {
+    let look = &desk.look;
+    let report = desk.app.report.as_deref();
+    let copy = report.map(|text| Message::Copy(text.to_string()));
+    let shown = report.map(|text| desk.scrolled(sample(look, &[text.to_string()], 10.0)));
+    let content = desk
+        .column()
+        .spacing(look.px(7.0))
+        .push(desk.head(t("report_title"), Message::ClosePanel))
+        .push(desk.below(t("report_desc")))
+        .push(shown)
+        .push(desk.actions([pill(look, t("report_copy"), copy).id(CARD)]));
     Sheet {
         content,
         warns: false,
@@ -77,7 +121,7 @@ pub fn guide<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .column()
         .spacing(look.px(7.0))
         .push(desk.head(t(header::nobody(desk.app)), Message::ClosePanel))
-        .push(header::guide(desk.app, look, desk.width));
+        .push(header::guide(desk.app, look, &desk.plan, desk.width));
     Sheet {
         content,
         warns: false,

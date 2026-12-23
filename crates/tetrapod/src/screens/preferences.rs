@@ -3,7 +3,7 @@
 
 use super::cards::impostor_warning;
 use super::name;
-use crate::app::{App, Edit, Message};
+use crate::app::{App, Edit, Message, Panel};
 use crate::desktop::startup::{self, OwnFile};
 use crate::engine::state::{Device, Reception, Standing};
 use crate::engine::{Accept, Door};
@@ -456,6 +456,11 @@ impl<'a> Page<'a> {
                 ]
                 .spacing(3),
             )
+            .push(self.setting(
+                "report_title",
+                "report_desc",
+                outline(look, t("report_see"), Some(Message::Open(Panel::Report))),
+            ))
             .into()
     }
 

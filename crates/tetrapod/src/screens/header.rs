@@ -3,10 +3,12 @@
 
 use crate::app::{App, Card, Edit, Message, Panel};
 use crate::engine::Door;
+use crate::engine::cause::{Cause, cause};
 use crate::engine::state::{Phase, Reception, Request, Search, Standing};
 use crate::i18n::{t, t_with};
 use crate::screens::cards::needs_room;
 use crate::ui::controls::{link, words};
+use crate::ui::plan::PROGRESS;
 use crate::ui::{Look, Plan};
 use crate::wording;
 use iced::widget::{Column, column, container, pin};
@@ -15,9 +17,7 @@ use iced::{Element, Length, Padding};
 /// The way to the devices of a window without room for them.
 pub const TO_LIST: &str = "to-list";
 
-/// The category of Preferences with the port and the firewall.
-const NETWORK: usize = 5;
-/// The one with who can send.
+/// The category of Preferences with who can send.
 const RECEPTION: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,7 @@ enum Tone {
 struct Line {
     text: String,
     tone: Tone,
-    link: Option<(&'static str, Message)>,
+    links: Vec<(String, Message)>,
 }
 
 impl Line {
@@ -38,41 +38,70 @@ impl Line {
         Self {
             text: text.into(),
             tone,
-            link: None,
+            links: Vec::new(),
         }
     }
 
-    fn link(mut self, key: &'static str, message: Message) -> Self {
-        self.link = Some((key, message));
+    fn link(self, key: &'static str, message: Message) -> Self {
+        self.link_named(t(key).to_string(), message)
+    }
+
+    fn link_named(mut self, name: String, message: Message) -> Self {
+        self.links.push((name, message));
         self
     }
 }
 
-/// Why nothing can come in, or nothing at all can be done. One cause at a time,
-/// the first one hiding the others.
-fn trouble(app: &App) -> Option<Line> {
-    let state = &app.state;
-    match &state.reception {
-        Reception::NoIdentity(_) => Some(
-            Line::new(Tone::Error, t("no_identity"))
-                .link("see_solution", Message::Open(Panel::Identity)),
-        ),
-        Reception::Broken { detail } => Some(
-            Line::new(Tone::Error, t_with("cannot_receive", &[("detail", detail)]))
-                .link("try_again", Message::TryPortAgain),
-        ),
-        Reception::PortTaken { port } => {
-            let port = port.to_string();
-            Some(
-                Line::new(Tone::Warning, t_with("port_taken", &[("port", &port)]))
-                    .link("try_again", Message::TryPortAgain),
-            )
+/// What is in the way, in one sentence, with what to do about it.
+fn told(app: &App, cause: Cause) -> Line {
+    match cause {
+        Cause::NoIdentity(_) => Line::new(Tone::Error, t("no_identity"))
+            .link("see_solution", Message::Open(Panel::Identity)),
+        Cause::CannotListen { detail } => {
+            let detail = [("detail", detail.as_str())];
+            Line::new(Tone::Error, t_with("cannot_receive", &detail))
+                .link("try_again", Message::TryPortAgain)
         }
-        Reception::Open { .. } if state.me.addresses.is_empty() => {
-            Some(Line::new(Tone::Warning, t("no_network")))
+        Cause::NoNetwork => Line::new(Tone::Warning, t("no_network")),
+        Cause::PortTaken { port, free } => {
+            let taken = [("port", &*port.to_string())];
+            let line = Line::new(Tone::Warning, t_with("port_taken", &taken));
+            match free {
+                Some(free) => {
+                    let name = t_with("port_other", &[("port", &free.to_string())]);
+                    line.link_named(name, Message::UsePort(free))
+                }
+                None => line.link("try_again", Message::TryPortAgain),
+            }
         }
-        _ => None,
+        Cause::Firewall => Line::new(Tone::Warning, t("firewall_probably"))
+            .link("see_solution", Message::Open(Panel::Firewall)),
+        Cause::Unencrypted { address, .. } => {
+            let mut plain = app.state.unencrypted.iter();
+            let device = plain.find(|device| device.address == address);
+            let name = device.map_or(address.as_str(), |device| device.name.as_str());
+            let text = t_with("not_encrypted_line", &[("name", name)]);
+            let see = Message::Open(Panel::Unencrypted(address.clone()));
+            Line::new(Tone::Warning, text).link("see_solution", see)
+        }
+        Cause::Tunnel { card } => {
+            Line::new(Tone::Warning, t_with("tunnel_line", &[("card", &card)]))
+        }
+        // Devices that are known and away are drawn: they were not lost.
+        Cause::Nobody => Line::new(Tone::Plain, t(nobody(app))),
     }
+}
+
+/// Why nothing can come in, nothing can be done or nobody is found.
+fn trouble(app: &App) -> Option<Line> {
+    let cause = cause(&app.state).filter(|cause| !is_beside(app, cause))?;
+    Some(told(app, cause))
+}
+
+/// Whether there is something to do meanwhile: files can go to the devices that
+/// are there.
+fn is_beside(app: &App, cause: &Cause) -> bool {
+    anyone_is_here(app) && matches!(cause, Cause::Firewall | Cause::Unencrypted { .. })
 }
 
 /// A request that another card hides.
@@ -121,15 +150,12 @@ fn hint(app: &App) -> Line {
     if state.reception == Reception::Starting {
         return plain("starting");
     }
-    if state.search == Search::Neighbours {
-        return plain("searching_neighbours");
+    if let Search::Neighbours(count) = state.search {
+        let count = [("count", &*count.to_string())];
+        return Line::new(Tone::Plain, t_with("searching_neighbours", &count));
     }
-    if !anyone_is_here(app) {
-        return plain(if state.search == Search::Calling {
-            "searching"
-        } else {
-            nobody(app)
-        });
+    if state.search == Search::Calling && !anyone_is_here(app) {
+        return plain("searching");
     }
     if app.is_writing() {
         return plain("hint_text");
@@ -148,12 +174,12 @@ fn hint(app: &App) -> Line {
     })
 }
 
-/// Devices that are known and away are drawn: they were not lost.
 pub fn nobody(app: &App) -> &'static str {
-    if app.state.devices.is_empty() {
-        "nobody_found"
-    } else {
-        "nobody_here"
+    let has_any = app.state.devices.iter().any(|device| device.kept);
+    match (has_any, app.state.knocked) {
+        (true, _) => "nobody_here",
+        (false, 0) => "nobody_found",
+        (false, _) => "nobody_anywhere",
     }
 }
 
@@ -174,9 +200,8 @@ fn aside(app: &App) -> Option<Line> {
     if !anyone_is_here(app) {
         return None;
     }
-    if state.firewall.is_some() && !state.reached {
-        let line = Line::new(Tone::Warning, t("firewall_probably"));
-        return Some(line.link("see_solution", Message::Open(Panel::Firewall)));
+    if let Some(cause) = cause(state) {
+        return Some(told(app, cause));
     }
     // Said before the first try, which would do nothing.
     let is_idle = state.parcel.items.is_empty() && state.transfers.is_empty();
@@ -217,8 +242,9 @@ fn line<'a>(look: &Look, line: Line, width: impl Into<Length>) -> Column<'a, Mes
         Tone::Warning => look.warning,
         Tone::Error => look.error,
     };
+    let links = line.links.into_iter();
     column![words(look, line.text, 13.0, color)]
-        .push(line.link.map(|(key, message)| link(look, t(key), message)))
+        .extend(links.map(|(name, message)| link(look, name, message).into()))
         .width(width)
 }
 
@@ -229,15 +255,23 @@ pub fn lines<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
         .unwrap_or_else(|| hint(app));
     // The help says what to do about an empty radar, beside it or in a card.
     let is_alone = is_alone(app);
+    // Devices that are away can sit where it would be.
+    let seats = plan.seats();
+    let is_free = |room: f32| {
+        let mut seated = app.seated(seats.len()).into_iter();
+        !seated.any(|(seat, _)| seats[seat].x - plan.target(PROGRESS) < plan.margin + room)
+    };
     let help = plan
         .beside()
-        .filter(|_| is_alone)
-        .map(|room| container(guide(app, look, room)).padding(Padding::ZERO.top(look.px(16.0))));
+        .filter(|room| is_alone && is_free(*room))
+        .map(|room| {
+            container(guide(app, look, plan, room)).padding(Padding::ZERO.top(look.px(16.0)))
+        });
     let to_help = (is_alone && help.is_none())
         .then(|| link(look, t("what_to_do"), Message::Open(Panel::Guide)));
     // Large letters in a small window leave no place around the centre.
     let count = app.state.devices.len();
-    let to_list = (count > 0 && plan.seats().is_empty()).then(|| {
+    let to_list = (count > 0 && seats.is_empty()).then(|| {
         let label = wording::devices(count as u64);
         link(look, label, Message::Open(Panel::Others)).id(TO_LIST)
     });
@@ -263,36 +297,45 @@ pub fn is_alone(app: &App) -> bool {
 }
 
 /// What to do when nothing is found, the easiest first.
-pub fn guide<'a>(app: &App, look: &Look, width: f32) -> Element<'a, Message> {
+pub fn guide<'a>(app: &App, look: &Look, plan: &Plan, width: f32) -> Element<'a, Message> {
     let say = |text: String| words(look, text, 12.0, look.muted);
     let state = &app.state;
     let knows_anyone = state
         .devices
         .iter()
         .any(|device| matches!(device.standing, Standing::Known(_)));
-    let name = (!knows_anyone && !state.me.name.is_empty())
-        .then(|| say(t_with("guide_name", &[("name", &state.me.name)])));
-    // First: when there is one, it is the usual reason.
-    let firewall = (state.firewall.is_some() && !state.reached).then(|| {
+    // One that is there and has to be changed first says so above.
+    let is_found = !state.unencrypted.is_empty();
+    let phone = (!is_found).then(|| say(t("guide_phone").to_string()));
+    let favourite = (!is_found && !knows_anyone)
+        .then(|| say(t_with("guide_favourite", &[("name", &state.me.name)])));
+    let never_reached = !state.reached && state.reached_before.is_none();
+    let firewall = (state.firewall.is_some() && never_reached).then(|| {
         column![
-            words(look, t("guide_firewall"), 12.0, look.warning),
+            say(t("guide_firewall").to_string()),
             link(look, t("see_solution"), Message::Open(Panel::Firewall)),
         ]
     });
     column![
+        phone,
+        favourite,
+        links(look, plan),
         firewall,
-        say(t("guide_phone").to_string()),
-        column![
-            link(look, t("search_again"), Message::Search),
-            link(look, t("address"), Message::Open(Panel::Address)),
-            link(look, t("search_neighbours"), Message::SearchNeighbours),
-            say(t("search_neighbours_desc").to_string()),
-        ],
+        link(look, t("report_open"), Message::Open(Panel::Report)),
     ]
-    .push(name)
     .spacing(look.px(10.0))
     .width(width)
     .into()
+}
+
+/// The ways to search again. The circle with a plus is one of them, in a window
+/// that has a place for it.
+fn links<'a>(look: &Look, plan: &Plan) -> Column<'a, Message> {
+    let address = plan
+        .plus()
+        .is_none()
+        .then(|| link(look, t("address"), Message::Open(Panel::Address)));
+    column![link(look, t("search_again"), Message::Search)].push(address)
 }
 
 /// The quiet links at the bottom left, once there are devices.
@@ -301,18 +344,9 @@ pub fn footer<'a>(app: &App, look: &Look, plan: &Plan) -> Option<Element<'a, Mes
     if !anyone_is_here(app) || state.search != Search::Idle || app.size.height < 400.0 {
         return None;
     }
-    let links = column![
-        link(look, t("search_again"), Message::Search),
-        link(look, t("address"), Message::Open(Panel::Address)),
-    ];
     let (_, bottom) = plan.card_margins();
-    let y = plan.window.height - bottom - look.px(48.0);
-    Some(pin(links).x(plan.margin).y(y).into())
-}
-
-/// The place of the network in Preferences, for the cards.
-pub fn network() -> Message {
-    Message::Edit(Edit::Category(NETWORK))
+    let y = plan.window.height - bottom - look.px(if plan.plus().is_some() { 24.0 } else { 48.0 });
+    Some(pin(links(look, plan)).x(plan.margin).y(y).into())
 }
 
 #[cfg(test)]
@@ -327,12 +361,19 @@ mod tests {
             let mut state = calm();
             assert!(aside(&app(state.clone())).is_some_and(|line| line.text == t("no_drop")));
 
-            state.firewall = Some(firewall::help("public", "192.168.1.0/24", 53317));
+            state.firewall = Some(firewall::help(&[], 53317, 53317));
             state.reached = false;
             assert!(aside(&app(state.clone())).is_some_and(|line| line.tone == Tone::Warning));
 
-            state.reception = Reception::PortTaken { port: 53317 };
-            assert!(aside(&app(state)).is_none());
+            // The one that hides the other says what to do in its place.
+            state.reception = Reception::PortTaken {
+                port: 53317,
+                free: Some(53318),
+            };
+            let app = app(state);
+            assert!(aside(&app).is_none());
+            let line = trouble(&app).unwrap();
+            assert!(matches!(line.links[..], [(_, Message::UsePort(53318))]));
         });
     }
 }

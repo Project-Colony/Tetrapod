@@ -7,7 +7,7 @@ use super::{App, Card, Edit, Knock, Message, Panel, Spot, control};
 use crate::desktop::clipboard::Copied;
 use crate::desktop::files::Picked;
 use crate::desktop::{About, Choice, Desk, Order, Said};
-use crate::engine::state::{Count, Offer, Phase, Request, Standing, State, Transfer};
+use crate::engine::state::{Count, Offer, Phase, Reception, Request, Standing, State, Transfer};
 use crate::engine::{Accept, Command, Door, Engine, Event, Failure, Update};
 use crate::i18n::{Locale, set_locale, t};
 use crate::preferences::{self, OnClose};
@@ -467,13 +467,66 @@ fn the_notification_of_a_second_request_stays() {
 }
 
 #[test]
-fn the_window_that_opens_searches_again() {
+fn the_engine_knows_whether_someone_looks() {
     with_globals(|| {
         let mut bench = Bench::new(demo::calm());
         bench.update(Message::Desk(Said::Open));
-        assert_eq!(bench.asked(), [Command::Search]);
+        assert_eq!(bench.asked(), [Command::Watched(true)]);
         bench.update(Message::LookAround);
         assert_eq!(bench.asked(), [Command::Refresh]);
+        bench.update(Message::Leave);
+        assert_eq!(bench.asked(), [Command::Watched(false)]);
+    });
+}
+
+#[test]
+fn a_device_that_is_kept_has_its_seat_written_once() {
+    with_globals(|| {
+        let mut state = demo::calm();
+        // It was typed by hand, and never had a place.
+        state.devices[2].kept = true;
+        let mut bench = Bench::new(State::default());
+        bench.state(state.clone());
+        assert_eq!(bench.asked(), [Command::Sit(fingerprint(TABLET), 2)]);
+        state.devices[2].seat = Some(2);
+        bench.state(state);
+        assert_eq!(bench.asked(), []);
+    });
+}
+
+#[test]
+fn a_taken_port_is_left_for_another_in_one_click() {
+    with_globals(|| {
+        let mut bench = Bench::new(State {
+            reception: Reception::PortTaken {
+                port: 53317,
+                free: Some(53318),
+            },
+            ..demo::calm()
+        });
+        bench.update(Message::UsePort(53318));
+        let settings = bench.app().prefs.transfers.clone();
+        assert_eq!(settings.port, 53318);
+        assert_eq!(bench.asked(), [Command::Configure(settings)]);
+    });
+}
+
+#[test]
+fn a_report_is_read_before_it_is_copied() {
+    with_globals(|| {
+        let mut bench = Bench::new(demo::alone());
+        bench.update(Message::Open(Panel::Report));
+        assert_eq!(bench.asked(), [Command::Report]);
+        assert_eq!(
+            bench.driver.bounds(super::CARD),
+            None,
+            "nothing to copy yet"
+        );
+        bench.event(Event::Report("Tetrapod 0.1.0".into()));
+        assert!(bench.driver.bounds(super::CARD).is_some());
+        // An old one is not shown again.
+        bench.update(Message::Open(Panel::Report));
+        assert_eq!(bench.app().report, None);
     });
 }
 
@@ -667,8 +720,12 @@ fn every_control_can_be_reached_and_is_pressed_with_enter() {
         let mut bench = Bench::new(loaded());
         let stops = bench.driver.stops();
         // The name, the centre and its four arms, three devices and their
-        // names, two links.
+        // names, the circle that adds one, the link that searches again.
         assert_eq!(stops.len(), 1 + 5 + 3 * 2 + 2);
+        bench.driver.focus(crate::screens::devices::ADD);
+        bench.named(Named::Enter, Modifiers::empty());
+        assert_eq!(bench.app().panel, Some(Panel::Address));
+        bench.update(Message::ClosePanel);
         let device = control(&Spot::Device(fingerprint(LAPTOP)));
         bench.driver.focus(&device);
         bench.named(Named::Enter, Modifiers::empty());

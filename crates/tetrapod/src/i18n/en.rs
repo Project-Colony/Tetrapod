@@ -76,9 +76,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("searching", "Looking for devices"),
     (
         "searching_neighbours",
-        "Trying the 254 addresses of your network",
+        "Trying {count} addresses of your network, one by one",
     ),
     ("nobody_found", "No device found"),
+    (
+        "nobody_anywhere",
+        "No device answered, at any address of the network",
+    ),
     ("nobody_here", "None of your devices is here"),
     ("what_to_do", "What to do"),
     (
@@ -92,11 +96,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cannot_receive", "Nothing can be received: {detail}"),
     (
         "port_taken",
-        "Port {port} is used by another program, probably LocalSend. You can send, but not receive. Close it, then try again.",
+        "Port {port} is taken, probably by LocalSend. You can send, but not receive.",
     ),
+    ("port_other", "Receive on port {port}"),
     (
         "firewall_probably",
         "The firewall probably blocks what other devices send.",
+    ),
+    (
+        "not_encrypted_line",
+        "{name} speaks without encryption: Tetrapod sends nothing to it.",
+    ),
+    (
+        "tunnel_line",
+        "No device found. A VPN is on ({card}), and some of them hide the local network. Turn it off, then search again.",
     ),
     ("door_nobody_line", "Nobody can send you files"),
     ("see_solution", "See what to do"),
@@ -107,17 +120,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "guide_phone",
         "On the phone, open the LocalSend app, on the same Wi-Fi as this computer. It has to stay on screen.",
     ),
-    ("guide_name", "Other devices see this computer as “{name}”."),
+    (
+        "guide_favourite",
+        "So that it stops asking each time you send, mark “{name}” as a favorite there, then set Quick Save to Favorites.",
+    ),
     (
         "guide_firewall",
-        "A firewall runs on this computer. It probably hides it from the phone.",
+        "A firewall runs on this computer. To receive, you will probably have to open a port in it.",
     ),
     ("search_again", "Search again"),
-    ("search_neighbours", "Search further"),
-    (
-        "search_neighbours_desc",
-        "Tries the 254 addresses of the network, in a few seconds.",
-    ),
     // The cards
     ("close", "Close"),
     ("cancel", "Cancel"),
@@ -235,12 +246,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("address_title", "Add by address"),
     (
         "address_desc",
-        "The address is on the screen of the other device. LocalSend shows #24, for example: type it as it is.",
+        "The address is on the screen of the other device. LocalSend shows #24, for example: type it as it is. The name of a computer or a Tailscale address also works.",
     ),
     ("address_mine", "This computer: {address}"),
     ("address_waiting", "Trying this address"),
     ("address_add", "Add"),
-    ("address_added", "{name} is on the radar."),
+    ("address_added", "{name} is on the radar and stays there."),
     ("devices_title", "Devices"),
     ("device_gone", "Device gone"),
     (
@@ -249,7 +260,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "unknown_desc",
-        "Nothing proves who it is. The four characters of the code only help to recognise it. Before you send something private, compare the fingerprint.",
+        "Nothing proves who it is. Before you send something private, compare its fingerprint.",
     ),
     (
         "verify_desc",
@@ -269,12 +280,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "It is not on the network now. Open LocalSend or Tetrapod on it.",
     ),
     ("whole_code", "Fingerprint of its certificate"),
+    ("way_out", "It answers: {when}"),
+    ("way_out_silent", "It no longer answers, seen {when}"),
+    ("way_out_never", "It does not answer at this address"),
+    ("way_out_untried", "Not tried yet"),
+    ("way_in", "It reaches this computer: {when}"),
+    ("way_in_never", "It never reached this computer"),
+    ("addresses_one", "{count} more address"),
+    ("addresses_many", "{count} more addresses"),
     ("code", "code {code}"),
     ("forget", "Forget this device"),
     ("forget_sure", "Click again to forget it"),
     (
         "not_encrypted_desc",
-        "Encryption is off on this device, so Tetrapod sends nothing to it. In LocalSend, open the settings, then the network section, turn encryption on and search again.",
+        "Encryption is off on this device, so Tetrapod sends nothing to it and cannot know who it is. In LocalSend, open Settings, then Network, turn Encryption on and search again.",
     ),
     ("bytes_of", "{done} of {total}"),
     ("time_left", "{time} left"),
@@ -288,16 +307,29 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "This card says when another device gets through.",
     ),
     (
+        "firewall_before",
+        "A device reached this computer on this network {when}: the port is probably open already.",
+    ),
+    (
         "firewall_works",
         "It works: another device has reached this computer.",
     ),
     ("firewall_undo", "How to undo it"),
     ("firewall_undo_desc", "To undo it:"),
+    ("back", "Back"),
     (
         "firewall_none",
         "firewalld does not run here. If another firewall does, let port 53317 in, TCP and UDP, from your local network.",
     ),
     ("firewall_section", "Firewall"),
+    ("report_open", "Report to ask for help"),
+    ("report_title", "Report"),
+    (
+        "report_desc",
+        "To ask for help. It holds the versions, the kind of the network cards, that of the devices, when each one answered and the last events. The names, the addresses and the fingerprints are not in it.",
+    ),
+    ("report_copy", "Copy the report"),
+    ("report_see", "See it"),
     ("identity_title", "Damaged certificate"),
     ("identity_renew", "Make a new certificate"),
     ("identity_fine", "The certificate can be read again."),
@@ -467,7 +499,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("port_wrong", "A port is a number between 1024 and 65535."),
     (
         "port_unusual",
-        "Phones look for this computer on port 53317. With another one, start the transfers from here.",
+        "A phone first looks for this computer on port 53317. With another one, it may not find it: start the transfers from here then.",
     ),
     ("network_code", "Fingerprint of this computer"),
     (
@@ -499,7 +531,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_not_encrypted",
-        "Encryption is off on this device. Turn it on in the network settings of LocalSend.",
+        "Encryption is off on this device. In LocalSend, turn on Encryption in Settings, under Network.",
     ),
     ("failure_refused", "The other device refused."),
     (

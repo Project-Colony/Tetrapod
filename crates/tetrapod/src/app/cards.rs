@@ -23,6 +23,8 @@ pub enum Panel {
     Firewall,
     /// Why nothing is found, in a window without room beside the radar.
     Guide,
+    /// What to send to someone who helps.
+    Report,
     /// The certificate cannot be read.
     Identity,
     /// Quitting would stop a transfer.

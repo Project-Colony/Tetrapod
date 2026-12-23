@@ -87,9 +87,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("searching", "Recherche des appareils"),
     (
         "searching_neighbours",
-        "Essai des 254 adresses de votre réseau",
+        "Essai de {count} adresses de votre réseau, une par une",
     ),
     ("nobody_found", "Aucun appareil trouvé"),
+    (
+        "nobody_anywhere",
+        "Aucun appareil n’a répondu, à aucune adresse du réseau",
+    ),
     ("nobody_here", "Aucun de vos appareils n’est là"),
     ("what_to_do", "Que faire"),
     (
@@ -103,11 +107,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cannot_receive", "Rien ne peut être reçu\u{a0}: {detail}"),
     (
         "port_taken",
-        "Le port {port} est pris par un autre programme, sans doute LocalSend. Vous pouvez envoyer, mais pas recevoir. Fermez-le, puis réessayez.",
+        "Le port {port} est pris, sans doute par LocalSend. Vous pouvez envoyer, mais pas recevoir.",
     ),
+    ("port_other", "Recevoir sur le port {port}"),
     (
         "firewall_probably",
         "Le pare-feu bloque sans doute ce que les autres appareils envoient.",
+    ),
+    (
+        "not_encrypted_line",
+        "{name} parle sans chiffrement\u{a0}: Tetrapod ne lui envoie rien.",
+    ),
+    (
+        "tunnel_line",
+        "Aucun appareil trouvé. Un VPN est actif ({card}), et certains cachent le réseau local. Coupez-le, puis cherchez à nouveau.",
     ),
     (
         "door_nobody_line",
@@ -122,19 +135,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Sur le téléphone, ouvrez l’application LocalSend, sur le même Wi-Fi que cet ordinateur. Elle doit rester à l’écran.",
     ),
     (
-        "guide_name",
-        "Les autres appareils voient cet ordinateur sous le nom «\u{a0}{name}\u{a0}».",
+        "guide_favourite",
+        "Pour qu’il ne demande plus rien à chaque envoi, mettez-y «\u{a0}{name}\u{a0}» en favori, puis Sauvegarde rapide sur Favoris.",
     ),
     (
         "guide_firewall",
-        "Un pare-feu tourne sur cet ordinateur. Il le cache sans doute au téléphone.",
+        "Un pare-feu tourne sur cet ordinateur. Pour recevoir, il faudra sans doute lui ouvrir un port.",
     ),
     ("search_again", "Chercher à nouveau"),
-    ("search_neighbours", "Chercher plus loin"),
-    (
-        "search_neighbours_desc",
-        "Essaie les 254 adresses du réseau, en quelques secondes.",
-    ),
     // The cards
     ("close", "Fermer"),
     ("cancel", "Annuler"),
@@ -261,12 +269,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("address_title", "Ajouter par adresse"),
     (
         "address_desc",
-        "L’adresse est affichée sur l’autre appareil. LocalSend affiche par exemple #24\u{a0}: tapez-le tel quel.",
+        "L’adresse est affichée sur l’autre appareil. LocalSend affiche par exemple #24\u{a0}: tapez-le tel quel. Un nom de machine ou une adresse Tailscale marchent aussi.",
     ),
     ("address_mine", "Cet ordinateur\u{a0}: {address}"),
     ("address_waiting", "Essai de cette adresse"),
     ("address_add", "Ajouter"),
-    ("address_added", "{name} est sur le radar."),
+    ("address_added", "{name} est sur le radar et y restera."),
     ("devices_title", "Appareils"),
     ("device_gone", "Appareil parti"),
     (
@@ -275,7 +283,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "unknown_desc",
-        "Rien ne prouve qui il est. Les quatre caractères du code aident seulement à le reconnaître. Avant d’envoyer quelque chose de privé, comparez l’empreinte.",
+        "Rien ne prouve qui il est. Avant d’envoyer quelque chose de privé, comparez son empreinte.",
     ),
     (
         "verify_desc",
@@ -295,12 +303,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Il n’est pas sur le réseau en ce moment. Ouvrez-y LocalSend ou Tetrapod.",
     ),
     ("whole_code", "Empreinte de son certificat"),
+    ("way_out", "Il répond\u{a0}: {when}"),
+    ("way_out_silent", "Il ne répond plus, vu {when}"),
+    ("way_out_never", "Il ne répond pas à cette adresse"),
+    ("way_out_untried", "Pas encore essayée"),
+    ("way_in", "Il joint cet ordinateur\u{a0}: {when}"),
+    ("way_in_never", "Il n’a jamais joint cet ordinateur"),
+    ("addresses_one", "{count} autre adresse"),
+    ("addresses_many", "{count} autres adresses"),
     ("code", "code {code}"),
     ("forget", "Oublier cet appareil"),
     ("forget_sure", "Cliquez encore pour l’oublier"),
     (
         "not_encrypted_desc",
-        "Le chiffrement est coupé sur cet appareil, donc Tetrapod ne lui envoie rien. Dans LocalSend, ouvrez les réglages, partie réseau, activez le chiffrement, puis cherchez à nouveau.",
+        "Le chiffrement est coupé sur cet appareil, donc Tetrapod ne lui envoie rien et ne sait pas qui il est. Dans LocalSend, ouvrez Paramètres, puis Réseau, activez Chiffrement et cherchez à nouveau.",
     ),
     ("bytes_of", "{done} sur {total}"),
     ("time_left", "reste {time}"),
@@ -314,16 +330,29 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Cette carte vous dira quand un autre appareil y arrive.",
     ),
     (
+        "firewall_before",
+        "Un appareil a joint cet ordinateur sur ce réseau {when}\u{a0}: le port est sans doute déjà ouvert.",
+    ),
+    (
         "firewall_works",
         "Ça marche\u{a0}: un autre appareil a joint cet ordinateur.",
     ),
     ("firewall_undo", "Comment l’annuler"),
     ("firewall_undo_desc", "Pour l’annuler\u{a0}:"),
+    ("back", "Retour"),
     (
         "firewall_none",
         "firewalld ne tourne pas ici. Avec un autre pare-feu, laissez entrer le port 53317, en TCP et en UDP, depuis votre réseau local.",
     ),
     ("firewall_section", "Pare-feu"),
+    ("report_open", "Rapport pour demander de l’aide"),
+    ("report_title", "Rapport"),
+    (
+        "report_desc",
+        "Pour demander de l’aide. Il contient les versions, le type des cartes réseau, celui des appareils, quand chacun a répondu et les derniers événements. Les noms, les adresses et les empreintes n’y sont pas.",
+    ),
+    ("report_copy", "Copier le rapport"),
+    ("report_see", "Voir"),
     ("identity_title", "Certificat illisible"),
     ("identity_renew", "Créer un nouveau certificat"),
     ("identity_fine", "Le certificat est de nouveau lisible."),
@@ -499,7 +528,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("port_wrong", "Un port est un nombre entre 1024 et 65535."),
     (
         "port_unusual",
-        "Les téléphones cherchent cet ordinateur sur le port 53317. Avec un autre, lancez les envois depuis ici.",
+        "Un téléphone cherche d’abord cet ordinateur sur le port 53317. Avec un autre, il peut ne pas le trouver\u{a0}: lancez alors les envois depuis ici.",
     ),
     ("network_code", "Empreinte de cet ordinateur"),
     (
@@ -534,7 +563,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_not_encrypted",
-        "Le chiffrement est coupé sur cet appareil. Activez-le dans les réglages réseau de LocalSend.",
+        "Le chiffrement est coupé sur cet appareil. Dans LocalSend, activez Chiffrement dans Paramètres, partie Réseau.",
     ),
     ("failure_refused", "L’autre appareil a refusé."),
     (

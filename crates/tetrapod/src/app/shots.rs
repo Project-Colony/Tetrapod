@@ -6,9 +6,11 @@
 use super::demo::{self, LAPTOP, PHONE, TABLET, app, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, Knock, Message, Panel};
+use crate::engine::address::Address;
+use crate::engine::link::Link;
 use crate::engine::state::{
-    Count, Direction, LeftOut, Offer, Peer, Phase, Reception, Request, Search, Standing, State,
-    Transfer, Unencrypted, WhyLeftOut,
+    Count, Direction, Kind, LeftOut, Offer, Peer, Phase, Reception, Request, Search, Standing,
+    State, Transfer, Unencrypted, WhyLeftOut,
 };
 use crate::engine::{Event, Failure, Update, firewall};
 use crate::i18n::{Locale, set_locale};
@@ -119,11 +121,66 @@ fn asked(request: Request) -> State {
 }
 
 fn behind_a_firewall(state: State) -> State {
+    let opening = firewall::Opening {
+        zone: "public".to_string(),
+        network: "192.168.1.0/24".to_string(),
+    };
     State {
-        firewall: Some(firewall::help("public", "192.168.1.0/24", 53317)),
+        firewall: Some(firewall::help(&[opening], 53317, 53317)),
         reached: false,
         ..state
     }
+}
+
+/// A phone at home, somewhere else, and through a tunnel.
+fn links() -> Vec<Link> {
+    let ago = |seconds| Some(demo::now() - Duration::from_secs(seconds));
+    let to = |host: &str| {
+        Link::to(Address {
+            host: host.to_string(),
+            port: 53317,
+        })
+    };
+    vec![
+        Link {
+            answered: ago(20),
+            ..to("192.168.1.21")
+        },
+        Link {
+            answered: ago(260_000),
+            called: ago(250_000),
+            failed: ago(10),
+            ..to("telephone.example.ts.net")
+        },
+        Link {
+            answered: ago(900_000),
+            ..to("2001:db8:85a3:8d3:1319:8a2e:370:7348")
+        },
+    ]
+}
+
+/// The card of a report, with one that looks like the real ones.
+fn reported(state: State) -> App {
+    let text = "Tetrapod 0.1.0, LocalSend core 1.19.1\n\
+        linux x86_64, Hyprland, wayland\n\
+        Receiving: open on the usual port\n\
+        Who can send: everyone, with an agreement\n\
+        Multicast: yes\n\
+        firewalld: running, zone public\n\
+        Reached by a device: no, before on this network: never\n\
+        Shown to the user: nobody\n\
+        Network cards: 1\n  cable or other, private IPv4 /24, used\n\
+        Devices: 1\n  phone, known, away\n    \
+        IPv4, this network, usual port: it answered 2 days ago, silent now, it called never\n\
+        Without encryption: 0\n\
+        Last events:\n  12 s ago: the usual port is open\n  \
+        12 s ago: search started by itself, 1 known addresses\n  \
+        7 s ago: search over: 0 here, 0 without encryption";
+    let report = Event::Report(text.into());
+    with(
+        opened(state, Panel::Report),
+        [Message::Engine(Update::Event(Box::new(report)))],
+    )
 }
 
 const LONG: &str = "Le très vieux téléphone de la cuisine, celui avec l'écran fendu";
@@ -188,7 +245,7 @@ fn shots_of_finding() {
         shot(app(behind_a_firewall(demo::calm())), "firewall-probably");
         shot(app(demo::calm()), "calm");
         let neighbours = State {
-            search: Search::Neighbours,
+            search: Search::Neighbours(253),
             ..demo::alone()
         };
         shot(app(neighbours), "neighbours");
@@ -197,10 +254,46 @@ fn shots_of_finding() {
         no_network.me.addresses.clear();
         shot(app(no_network), "no-network");
         let taken = State {
-            reception: Reception::PortTaken { port: 53317 },
+            reception: Reception::PortTaken {
+                port: 53317,
+                free: Some(53318),
+            },
             ..demo::calm()
         };
         shot(app(taken), "port-taken");
+        let anywhere = State {
+            knocked: 253,
+            ..demo::alone()
+        };
+        shot(app(anywhere.clone()), "nobody-anywhere");
+        let mut driver = Driver::new(app(anywhere.clone()));
+        driver.focus(crate::screens::devices::ADD);
+        save(&mut driver, "nobody-focus-add");
+        let tunnel = State {
+            tunnel: Some("wg0".to_string()),
+            ..anywhere.clone()
+        };
+        shot(app(tunnel), "nobody-tunnel");
+        let plain = Unencrypted {
+            name: "Vieux téléphone".to_string(),
+            kind: Kind::Phone,
+            address: "192.168.1.77".to_string(),
+            port: 53317,
+        };
+        let mut only_plain = anywhere;
+        only_plain.unencrypted.push(plain.clone());
+        shot(app(only_plain), "only-unencrypted");
+        let mut one_plain = demo::calm();
+        one_plain.unencrypted.push(plain.clone());
+        shot(app(one_plain), "one-unencrypted");
+        let mut far = demo::calm();
+        far.devices.extend([4, 5, 6, 7].map(demo::device));
+        for device in &mut far.devices {
+            device.here = false;
+            device.standing = Standing::Known(crate::engine::Accept::Ask);
+            device.last_seen = demo::now() - Duration::from_secs(200_000);
+        }
+        shot(app(far), "seven-away");
         let damaged = State {
             reception: Reception::NoIdentity(Failure::IdentityDamaged {
                 path: "/home/ada/.local/share/Colony/Tetrapod/identity.json".into(),
@@ -219,11 +312,7 @@ fn shots_of_finding() {
         strange.devices[2].name = "Téléphone".to_string();
         strange.devices[2].standing = Standing::Impostor { known_as: None };
         strange.devices.push(demo::device(4));
-        strange.unencrypted.push(Unencrypted {
-            name: "Vieux téléphone".to_string(),
-            kind: crate::engine::state::Kind::Phone,
-            address: "192.168.1.77".to_string(),
-        });
+        strange.unencrypted.push(plain);
         shot(app(strange.clone()), "strange-devices");
         shot(
             opened(strange, Panel::Unencrypted("192.168.1.77".to_string())),
@@ -260,6 +349,17 @@ fn shots_of_the_cards() {
             Message::Forget(phone.clone()),
         ];
         shot(with(app(demo::calm()), forget), "card-forget");
+        let mut one_way = demo::calm();
+        one_way.devices[0].links = links();
+        let one_way = opened(one_way, Panel::Device(phone.clone()));
+        shot(with(one_way, []), "card-ways");
+        let mut one_way = demo::calm();
+        one_way.devices[0].links = links();
+        let one_way = opened(one_way, Panel::Device(phone.clone()));
+        shot(with(one_way, [Message::AllLinks]), "card-ways-all");
+        let mut typed = demo::calm();
+        typed.devices[2].kept = true;
+        shot(opened(typed, Panel::Device(tablet.clone())), "card-typed");
         let mut impostor = demo::calm();
         impostor.devices[2].standing = Standing::Impostor { known_as: None };
         shot(
@@ -281,13 +381,29 @@ fn shots_of_the_cards() {
         shot(write, "card-write-unknown");
         let mut away = loaded();
         away.devices[0].here = false;
+        away.devices[0].last_seen = demo::now() - Duration::from_secs(4_000);
+        away.devices[0].links[0].answered = Some(demo::now() - Duration::from_secs(4_000));
+        away.devices[0].links[0].failed = Some(demo::now());
         shot(opened(away, Panel::Device(phone.clone())), "card-away");
         let running = opened(during(demo::sending()), Panel::Device(phone.clone()));
         shot(running, "card-running");
         shot(opened(during(demo::sending()), Panel::Quit), "card-quit");
 
         let firewall = behind_a_firewall(demo::calm());
-        shot(opened(firewall, Panel::Firewall), "card-firewall");
+        shot(opened(firewall.clone(), Panel::Firewall), "card-firewall");
+        let undo = with(opened(firewall.clone(), Panel::Firewall), [Message::Undo]);
+        shot(undo, "card-firewall-undo");
+        let before = State {
+            reached_before: Some(demo::now() - Duration::from_secs(300_000)),
+            ..firewall.clone()
+        };
+        shot(opened(before, Panel::Firewall), "card-firewall-before");
+        let works = State {
+            reached: true,
+            ..firewall
+        };
+        shot(opened(works, Panel::Firewall), "card-firewall-reached");
+        shot(reported(demo::calm()), "card-report");
         shot(opened(demo::calm(), Panel::Firewall), "card-firewall-works");
         shot(opened(demo::calm(), Panel::Address), "card-address");
         let mut wrong = opened(demo::calm(), Panel::Address);
@@ -542,6 +658,9 @@ fn shots_of_the_windows() {
             "narrow-guide",
         );
         shot(narrow(opened(loaded(), Panel::Others)), "narrow-list");
+        shot(narrow(reported(demo::calm())), "narrow-report");
+        let phone = Panel::Device(demo::fingerprint(PHONE));
+        shot(narrow(opened(loaded(), phone)), "narrow-device");
         shot(narrow(opened(loaded(), Panel::Parcel)), "narrow-parcel");
         let large = narrow(app(loaded()));
         shot(changed(large, LARGE), "narrow-text-168");
@@ -596,6 +715,7 @@ fn shots_of_preferences_and_english() {
         shot(app(busy), "english");
         shot(app(behind_a_firewall(demo::alone())), "english-nobody");
         shot(opened(state(), Panel::Firewall), "english-firewall");
+        shot(reported(state()), "english-report");
         shot(preferences(app(state()), 3, &[]), "english-preferences");
         shot(app(english(demo::calm())), "english-calm");
     });

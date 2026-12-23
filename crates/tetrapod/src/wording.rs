@@ -4,7 +4,7 @@ use crate::engine::state::{OfferedFile, Phase, Transfer};
 use crate::engine::{Failure, MOST_FILES, RESERVE};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// What went wrong and what to do about it.
 pub fn explain(failure: &Failure) -> String {
@@ -131,6 +131,10 @@ pub fn devices(count: u64) -> String {
     counted("devices_one", "devices_many", count)
 }
 
+pub fn addresses(count: u64) -> String {
+    counted("addresses_one", "addresses_many", count)
+}
+
 pub fn missing(count: u64) -> String {
     counted("missing_one", "missing_many", count)
 }
@@ -230,6 +234,12 @@ pub fn ago(time: Duration) -> String {
     } else {
         t_with("ago", &[("time", &lasting(time))])
     }
+}
+
+/// The same from a date. The clock of the computer can have been set back.
+pub fn since(now: Option<SystemTime>, when: SystemTime) -> String {
+    let age = now.and_then(|now| now.duration_since(when).ok());
+    ago(age.unwrap_or_default())
 }
 
 #[cfg(test)]

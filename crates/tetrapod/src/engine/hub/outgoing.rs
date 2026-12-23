@@ -4,12 +4,14 @@ use super::Hub;
 use crate::engine::address::Address;
 use crate::engine::failure::Failure;
 use crate::engine::fingerprint::Fingerprint;
+use crate::engine::link::Link;
 use crate::engine::progress::{Progress, Speed};
 use crate::engine::send::{Cargo, Errand, News};
 use crate::engine::state::{Count, Direction, Peer, Phase, Standing, Transfer};
 use crate::engine::stop::Stop;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::SystemTime;
 use tokio::sync::mpsc;
 
 /// A transfer on its way out.
@@ -177,7 +179,11 @@ impl Hub {
                 // another keeps its warning until it is chosen for good.
                 let standing = self.standing(&sending.peer.fingerprint, &sending.peer.name);
                 if result.is_ok() && standing == Standing::Unknown {
-                    self.remember(&sending.peer, None, sending.address);
+                    let link = sending.address.map(|address| Link {
+                        answered: Some(SystemTime::now()),
+                        ..Link::to(address)
+                    });
+                    self.remember(&sending.peer, None, link);
                 }
                 self.finish(id, result);
                 let is_whole = self.transfer(id).is_some_and(|sent| sent.is_whole());

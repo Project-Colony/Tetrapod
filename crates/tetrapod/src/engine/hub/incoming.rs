@@ -6,8 +6,10 @@ use crate::engine::address::Address;
 use crate::engine::clean;
 use crate::engine::failure::Failure;
 use crate::engine::fingerprint::Fingerprint;
+use crate::engine::journal::Step;
 use crate::engine::known::Accept;
 use crate::engine::landing::{self, Landing};
+use crate::engine::link::Link;
 use crate::engine::progress::{Progress, Speed};
 use crate::engine::receive::{self, Admission, Asked, Expected};
 use crate::engine::state::{
@@ -66,10 +68,17 @@ pub(super) struct Receiving {
 }
 
 impl Hub {
+    fn is_me(&self, fingerprint: &str) -> bool {
+        let own = self.identity.fingerprint.as_str();
+        own.eq_ignore_ascii_case(fingerprint)
+    }
+
     pub(super) async fn server_said(&mut self, event: ServerEventV2) {
         match event {
+            // This computer asked at one of its own addresses.
+            ServerEventV2::Register { info, .. } if self.is_me(&info.fingerprint) => {}
             ServerEventV2::Register { ip, info } => {
-                self.reached = true;
+                self.was_reached();
                 self.radar.reached_us(ip, &info).await;
             }
             ServerEventV2::PrepareUpload {
@@ -83,8 +92,8 @@ impl Hub {
                 let proven = sender_fingerprint.as_deref().and_then(Fingerprint::parse);
                 match proven {
                     // The sender may have left while this waited in the queue.
-                    Some(from) if !decision_tx.is_closed() => {
-                        self.reached = true;
+                    Some(from) if !decision_tx.is_closed() && !self.is_me(from.as_str()) => {
+                        self.was_reached();
                         self.radar.reached_us(ip, &info).await;
                         self.asked(from, session_id, ip, &info, files, decision_tx);
                     }
@@ -169,11 +178,14 @@ impl Hub {
             tracing::info!("refused a request of {:?}: {why:?}", from.fingerprint);
             let _ = answer.send(PrepareUploadDecisionV2::Decline);
             if let Some(why) = why {
+                self.journal.note(Step::TurnedAway(why.clone()));
                 self.tell(Event::TurnedAway { peer: from, why });
             }
             return;
         }
 
+        let count = files.len();
+        self.journal.note(Step::Asked { files: count });
         let expected: HashMap<String, Expected> = files
             .iter()
             .map(|(id, file)| (id.clone(), Expected::new(file)))
@@ -236,7 +248,13 @@ impl Hub {
         let is_impostor = matches!(pending.shown.standing, Standing::Impostor { .. });
         match self.take(pending, folder) {
             Ok(_) if is_impostor => {}
-            Ok(_) => self.remember(&peer, always.then_some(Accept::Always), Some(address)),
+            Ok(_) => {
+                let link = Link {
+                    called: Some(SystemTime::now()),
+                    ..Link::to(address)
+                };
+                self.remember(&peer, always.then_some(Accept::Always), Some(link));
+            }
             Err(pending) => self.request = Some(*pending),
         }
     }

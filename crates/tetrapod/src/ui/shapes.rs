@@ -211,6 +211,39 @@ pub fn crowd(frame: &mut Frame, look: &Look, scale: f32, status: Status) {
     }
 }
 
+/// The circle that adds a device.
+pub fn plus(frame: &mut Frame, look: &Look, radius: f32, status: Status) {
+    let middle = frame.center();
+    let strength = if status.pressed {
+        0.28
+    } else {
+        0.14 * status.hover
+    };
+    frame.fill(
+        &Path::circle(middle, radius),
+        mix(look.ground, look.accent, strength),
+    );
+    let color = mix(look.muted, look.heading, status.hover);
+    let dashes = [0.27 * radius, 0.33 * radius];
+    let outline = Stroke {
+        line_dash: LineDash {
+            segments: &dashes,
+            offset: 0,
+        },
+        ..line(color, if look.strong { 2.0 } else { 1.5 })
+    };
+    frame.stroke(&Path::circle(middle, radius), outline);
+    let arm = 0.4 * radius;
+    for (x, y) in [(arm, 0.0), (0.0, arm)] {
+        let from = Point::new(middle.x - x, middle.y - y);
+        let to = Point::new(middle.x + x, middle.y + y);
+        frame.stroke(&Path::line(from, to), round(color, 2.0));
+    }
+    if status.focused {
+        frame.stroke(&Path::circle(middle, radius + 4.0), line(look.ring(), 2.0));
+    }
+}
+
 /// This computer: the body of the animal. `awake` when files are over the
 /// window.
 pub fn centre(frame: &mut Frame, look: &Look, scale: f32, status: Status, awake: bool) {

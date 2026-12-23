@@ -38,7 +38,7 @@ use iced::{Element, Size, Subscription, Task, Theme, keyboard, window};
 use seats::Seats;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// How long a message that needs no answer stays.
@@ -103,6 +103,12 @@ pub struct App {
     pub address: String,
     pub address_state: Knock,
     pub pin: String,
+    /// The card about the firewall shows how to take its commands back.
+    pub undo: bool,
+    /// The card of a device shows all of its addresses.
+    pub all_links: bool,
+    /// The report, once it is written.
+    pub report: Option<Arc<str>>,
     /// The device that the next press on "forget" forgets.
     pub about_to_forget: Option<Fingerprint>,
     pub notice: Option<Notice>,
@@ -176,6 +182,8 @@ pub enum Message {
     LookAround,
     RenewIdentity,
     TryPortAgain,
+    /// The usual port is taken: listen on this one.
+    UsePort(u16),
 
     // The parcel
     PickFiles,
@@ -192,7 +200,8 @@ pub enum Message {
     Open(Panel),
     ClosePanel,
     Search,
-    SearchNeighbours,
+    Undo,
+    AllLinks,
     Address(String),
     AddAddress,
 
@@ -384,6 +393,8 @@ impl App {
                 self.tell(|engine| engine.configure(settings));
             }
 
+            Message::UsePort(port) => self.set(|settings| settings.port = port),
+
             Message::PickFiles => {
                 let title = t("pick_files").to_string();
                 return Task::perform(files::pick_files(title), Message::Picked);
@@ -413,11 +424,12 @@ impl App {
             Message::Press(spot) => return self.press(&spot),
             Message::Open(panel) => return self.open(panel),
             Message::ClosePanel => self.panel = None,
-            Message::Search => self.tell(Engine::search),
-            Message::SearchNeighbours => {
+            Message::Search => {
                 self.panel.take_if(|panel| *panel == Panel::Guide);
-                self.tell(Engine::search_neighbours);
+                self.tell(Engine::search);
             }
+            Message::Undo => self.undo = !self.undo,
+            Message::AllLinks => self.all_links = true,
             Message::Address(address) => {
                 self.address = address;
                 self.address_state = Knock::Idle;
@@ -548,8 +560,15 @@ impl App {
                 self.address_state = Knock::Idle;
                 ADDRESS
             }
+            Panel::Report => {
+                self.report = None;
+                self.tell(Engine::report);
+                CARD
+            }
             _ => CARD,
         };
+        self.undo = false;
+        self.all_links = false;
         self.page.open = false;
         self.panel = Some(panel);
         self.request_behind = self.state.request.is_some();
@@ -661,7 +680,9 @@ impl App {
     /// The engine has another state.
     fn changed(&mut self, state: State) -> Task<Message> {
         let before = std::mem::replace(&mut self.state, state);
-        self.seats.follow(&self.state);
+        for (device, seat) in self.seats.follow(&self.state) {
+            self.tell(|engine| engine.sit(device, seat));
+        }
         let mut tasks = Vec::new();
 
         let old = before.request.as_ref();
@@ -778,6 +799,10 @@ impl App {
             }
             Event::Trouble(why) => {
                 self.fail(wording::explain(&why));
+                Task::none()
+            }
+            Event::Report(report) => {
+                self.report = Some(report);
                 Task::none()
             }
             // The state has them.

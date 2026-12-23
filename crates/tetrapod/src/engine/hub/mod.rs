@@ -7,18 +7,25 @@ mod incoming;
 mod outgoing;
 mod radar;
 
-use super::address::Address;
+use super::computer::Computer;
 use super::failure::Failure;
-use super::firewall::{self, FirewallHelp};
+use super::firewall::{self, FirewallHelp, Opening};
 use super::identity::Identity;
-use super::known::{Accept, Known, KnownDevice, put_first};
-use super::network::{self, Lan};
+use super::journal::{Journal, Step};
+use super::known::{Accept, Known, KnownDevice};
+use super::link::{self, Link};
+use super::network::{Card, CardKind};
 use super::parcel::Preparing;
+use super::report::{self, Facts};
 use super::send::{Cargo, News};
 use super::state::{
     Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Search, Standing, State, Transfer,
+    Unencrypted,
 };
-use super::{Command, Fingerprint, Patience, Places, Settings, Setup, clean, landing};
+use super::{
+    Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, clean, landing, sleep,
+};
+use futures_util::StreamExt;
 use incoming::{Pending, Receiving};
 use localsend::discovery::DiscoveryEvent;
 use localsend::http::dto_v2::RegisterDtoV2;
@@ -27,8 +34,9 @@ use localsend::http::server::{self, ServerConfigV2, ServerHandle};
 use localsend::http::state::ClientInfo;
 use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType};
 use outgoing::Sending;
-use radar::Radar;
+use radar::{Radar, Visit};
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -39,8 +47,12 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 /// How often a running transfer is looked at.
 const BEAT: Duration = Duration::from_millis(200);
 
-/// How often the network cards are looked at.
-const GLANCE: Duration = Duration::from_secs(5);
+/// How many ports after a taken one are tried, to offer one that is free.
+const OTHER_PORTS: u16 = 20;
+
+/// The least time between two moments the computer wakes up: two clocks can
+/// tell the same one.
+const ONE_WAKE: Duration = Duration::from_secs(10);
 
 /// How long the closing program waits for its transfers to say goodbye.
 const GOODBYE: Duration = Duration::from_secs(4);
@@ -65,18 +77,23 @@ pub enum Note {
         file: String,
         result: Result<PathBuf, Failure>,
     },
-    /// The search that began as this round is over.
+    /// The search that began as this round is over. `plain` are the devices
+    /// without encryption of the one before that are still there.
     SearchOver {
         round: u64,
+        plain: Vec<Unencrypted>,
     },
-    NeighboursOver {
+    KnockingOver {
         round: u64,
+        plain: Vec<Unencrypted>,
     },
-    Zone(Option<String>),
+    Zones(Vec<Opening>),
     Typed {
         typed: String,
-        result: Result<Fingerprint, Failure>,
+        visit: Visit,
     },
+    /// The computer slept.
+    Woke,
     /// Time to look again at something that broke.
     Reopen,
     SearchAgain,
@@ -99,8 +116,14 @@ struct Hub {
     /// The port has to be opened again, once nothing is being received.
     reopen: bool,
     identity: Arc<Identity>,
-    lans: Vec<Lan>,
-    zone: Option<String>,
+    computer: Arc<dyn Computer>,
+    cards: Vec<Card>,
+    /// The networks of this computer, with their zone. Empty without firewalld.
+    openings: Vec<Opening>,
+    journal: Journal,
+    /// When the clocks were last compared.
+    clocks: (SystemTime, std::time::Instant),
+    woke: Option<std::time::Instant>,
     known: Known,
     reception: Reception,
     listener: Option<Listener>,
@@ -138,9 +161,11 @@ pub async fn run(
         mut settings,
         patience,
         others_port,
+        computer,
     } = setup;
     let (notes, mut inbox) = mpsc::unbounded_channel();
     let mut parcel = Preparing::default();
+    let mut watched = false;
     let path = places.identity();
     let mut identity = Identity::open(&path);
     let identity = loop {
@@ -166,6 +191,19 @@ pub async fn run(
                         let why = why.clone();
                         let _ = events.send(Event::NotFound { address, why });
                     }
+                    Some(Command::Report) => {
+                        let text = report::write(&Facts {
+                            state: &state.borrow(),
+                            cards: &computer.cards(),
+                            settings: &settings,
+                            zones: Vec::new(),
+                            multicast: false,
+                            journal: &Journal::default(),
+                            now: SystemTime::now(),
+                        });
+                        let _ = events.send(Event::Report(text.into()));
+                    }
+                    Some(Command::Watched(is_watched)) => watched = is_watched,
                     Some(_) => {}
                 },
                 Some(note) = inbox.recv() => {
@@ -191,12 +229,16 @@ pub async fn run(
         settings,
         reopen: false,
         identity: Arc::new(identity),
-        lans: network::lans(),
-        zone: None,
+        cards: computer.cards(),
+        computer,
+        openings: Vec::new(),
+        journal: Journal::default(),
+        clocks: (SystemTime::now(), std::time::Instant::now()),
+        woke: None,
         known,
         reception: Reception::Starting,
         listener: None,
-        radar: Radar::new(others_port),
+        radar: Radar::new(others_port, watched),
         parcel,
         request: None,
         receiving: Vec::new(),
@@ -213,9 +255,11 @@ pub async fn run(
         state,
         events,
     };
+    let sleeping = hub.listen_to_sleep();
     hub.open().await;
-    hub.search().await;
+    hub.search(false).await;
     hub.live().await;
+    sleeping.abort();
     hub.close().await;
 }
 
@@ -223,7 +267,7 @@ impl Hub {
     async fn live(&mut self) {
         let mut beat = interval(BEAT);
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut glance = interval(GLANCE);
+        let mut glance = interval(self.patience.glance);
         glance.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             self.show();
@@ -238,12 +282,12 @@ impl Hub {
                 Some(event) = self.radar.event() => self.radar_said(event),
                 Some(_) = self.goodbyes.join_next() => {}
                 _ = beat.tick(), if is_busy => self.beat(),
-                _ = glance.tick() => self.look_at_network().await,
+                _ = glance.tick() => self.glance().await,
             }
             if self.reopen && !self.is_receiving() {
                 self.reopen = false;
                 self.open().await;
-                self.search().await;
+                self.search(false).await;
             }
         }
     }
@@ -267,11 +311,22 @@ impl Hub {
             }
             // Only means something before there is an identity.
             Command::RenewIdentity => {}
-            Command::Search => self.search().await,
+            Command::Search => self.search(true).await,
             Command::Refresh if self.radar.search == Search::Idle => self.look_around().await,
             Command::Refresh => {}
-            Command::SearchNeighbours => self.search_neighbours(),
-            Command::AddAddress(typed) => self.knock(typed),
+            Command::Watched(is_watched) => {
+                self.radar.watched = is_watched;
+                // One that runs already sees that someone looks now.
+                if is_watched && self.radar.search == Search::Idle {
+                    self.search(false).await;
+                }
+            }
+            Command::Sit(device, seat) => {
+                let sat = self.known.sit(&device, seat);
+                self.report(sat);
+            }
+            Command::Report => self.write_report(),
+            Command::AddAddress(typed) => self.look_at(typed),
             Command::Add(paths) => self.parcel.add(&paths, &self.notes),
             Command::Remove(item) => self.parcel.remove(item),
             Command::Clear => self.parcel.clear(),
@@ -315,12 +370,13 @@ impl Hub {
                 file,
                 result,
             } => self.arrived(transfer, &file, result),
-            Note::SearchOver { round } => self.radar.search_over(round),
-            Note::NeighboursOver { round } => self.radar.neighbours_over(round),
-            Note::Zone(zone) => self.zone = zone,
-            Note::Typed { typed, result } => self.typed(typed, result),
+            Note::SearchOver { round, plain } => self.search_over(round, plain),
+            Note::KnockingOver { round, plain } => self.knocking_over(round, plain),
+            Note::Zones(openings) => self.openings = openings,
+            Note::Typed { typed, visit } => self.typed(typed, visit),
+            Note::Woke => self.woke().await,
             Note::Reopen => self.reopen = true,
-            Note::SearchAgain => self.search().await,
+            Note::SearchAgain => self.search(false).await,
         }
     }
 
@@ -348,6 +404,75 @@ impl Hub {
                 transfer.silent = (silence >= Duration::from_secs(5)).then_some(silence);
             }
         }
+    }
+
+    /// Tells the hub when the computer wakes up.
+    fn listen_to_sleep(&self) -> tokio::task::JoinHandle<()> {
+        let (computer, notes) = (self.computer.clone(), self.notes.clone());
+        tokio::spawn(async move {
+            let mut wakes = computer.wakes();
+            while wakes.next().await.is_some() {
+                let _ = notes.send(Note::Woke);
+            }
+        })
+    }
+
+    /// Looks at what can change without a word: the clocks after a sleep, the
+    /// network, and the program that has the port.
+    async fn glance(&mut self) {
+        let now = (SystemTime::now(), std::time::Instant::now());
+        let (wall, steady) = std::mem::replace(&mut self.clocks, now);
+        let wall = now.0.duration_since(wall).unwrap_or_default();
+        if sleep::slept(wall, now.1 - steady) {
+            self.woke().await;
+        }
+
+        let cards = self.computer.cards();
+        let lans = |cards: &[Card]| -> Vec<Card> {
+            let lans = cards.iter().filter(|card| card.is_lan());
+            lans.cloned().collect()
+        };
+        let networks = lans(&cards);
+        let has_moved = networks != lans(&self.cards);
+        self.cards = cards;
+        if has_moved {
+            tracing::info!("the network has changed, searching again");
+            let networks = networks.len();
+            self.journal.note(Step::NetworkChanged { networks });
+            // What was learnt was about the other network.
+            self.reached = false;
+            self.start_again().await;
+        }
+
+        if let Reception::PortTaken { port, .. } = self.reception
+            && is_free(port)
+        {
+            self.reopen = true;
+        }
+    }
+
+    async fn woke(&mut self) {
+        let is_same = self.woke.is_some_and(|last| last.elapsed() < ONE_WAKE);
+        if !is_same {
+            tracing::info!("the computer woke up, searching again");
+            self.woke = Some(std::time::Instant::now());
+            self.journal.note(Step::Woke);
+            self.start_again().await;
+        }
+    }
+
+    /// Opens the port and the search again: the old sockets can be deaf. The
+    /// port waits for what is being received.
+    async fn start_again(&mut self) {
+        self.radar.knocked = 0;
+        self.reopen = true;
+        if self.is_receiving() {
+            self.search(false).await;
+        }
+    }
+
+    fn lans(&self) -> impl Iterator<Item = &Card> {
+        self.cards.iter().filter(|card| card.is_lan())
     }
 
     /// The name other devices see.
@@ -393,6 +518,8 @@ impl Hub {
         self.reception = match started {
             Ok(handle) => {
                 let port = handle.port();
+                let usual = port == USUAL_PORT;
+                self.journal.note(Step::PortOpen { usual });
                 self.listener = Some(Listener {
                     handle: Arc::new(handle),
                     _stop: stop,
@@ -406,8 +533,12 @@ impl Hub {
                     .downcast_ref::<std::io::Error>()
                     .map(std::io::Error::kind);
                 if kind == Some(std::io::ErrorKind::AddrInUse) {
-                    Reception::PortTaken { port }
+                    self.journal.note(Step::PortTaken);
+                    let others = port.saturating_add(1)..=port.saturating_add(OTHER_PORTS);
+                    let free = others.into_iter().find(|port| is_free(*port));
+                    Reception::PortTaken { port, free }
                 } else {
+                    self.journal.note(Step::PortClosed);
                     Reception::Broken {
                         detail: error.to_string(),
                     }
@@ -441,6 +572,7 @@ impl Hub {
             DiscoveryEvent::Unreachable { .. } => {}
             DiscoveryEvent::MulticastFailed => {
                 tracing::warn!("the search for devices broke, starting it again");
+                self.journal.note(Step::MulticastBroke);
                 self.later(Duration::from_secs(5), Note::SearchAgain);
             }
         }
@@ -490,9 +622,11 @@ impl Hub {
 
     /// The end of a transfer, in either direction.
     fn finish(&mut self, id: u64, result: Result<(), Failure>) {
-        let Some(transfer) = self.transfer(id) else {
+        let Some(transfer) = self.transfers.iter_mut().find(|one| one.id == id) else {
             return;
         };
+        let step = Step::TransferOver(transfer.direction, result.clone());
+        self.journal.note(step);
         transfer.speed = None;
         transfer.silent = None;
         transfer.phase = match (result, transfer.failures.first()) {
@@ -520,7 +654,7 @@ impl Hub {
     }
 
     fn standing(&self, fingerprint: &Fingerprint, name: &str) -> Standing {
-        let known = self.known.get(fingerprint);
+        let known = self.known.trusted(fingerprint);
         if self.known.is_imitation(fingerprint, name) {
             return Standing::Impostor {
                 known_as: known.map(|device| device.name.clone()),
@@ -531,26 +665,33 @@ impl Hub {
 
     /// Adds `peer` to the known devices, or changes how it is accepted. `None`
     /// keeps what was chosen.
-    fn remember(&mut self, peer: &Peer, accept: Option<Accept>, address: Option<Address>) {
-        let before = self.known.get(&peer.fingerprint);
+    fn remember(&mut self, peer: &Peer, accept: Option<Accept>, link: Option<Link>) {
+        let before = self.known.trusted(&peer.fingerprint);
         if before.is_some() && accept.is_none() {
             return;
         }
-        let now = SystemTime::now();
-        let mut addresses = self.radar.addresses(&peer.fingerprint);
-        if let Some(address) = address {
-            put_first(&mut addresses, address);
+        let mut links = self.links(&peer.fingerprint);
+        if let Some(link) = link {
+            link::learn(&mut links, link);
         }
-        let remembered = self.known.remember(KnownDevice {
+        self.keep(peer, accept.unwrap_or_default(), links, false);
+    }
+
+    fn keep(&mut self, peer: &Peer, accept: Accept, mut links: Vec<Link>, typed: bool) {
+        links.retain(|link| link.answered.is_some() || link.called.is_some());
+        let now = SystemTime::now();
+        let kept = self.known.remember(KnownDevice {
             fingerprint: peer.fingerprint.clone(),
             name: peer.name.clone(),
             kind: peer.kind,
             since: now,
             last_seen: now,
-            addresses,
-            accept: accept.unwrap_or_default(),
+            links,
+            accept,
+            typed,
+            seat: None,
         });
-        self.report(remembered);
+        self.report(kept);
     }
 
     fn set_accept(&mut self, device: &Fingerprint, accept: Accept) {
@@ -585,15 +726,22 @@ impl Hub {
 
     /// Sends the state to the window, if it changed.
     fn show(&mut self) {
-        let state = State {
+        let state = self.shown();
+        self.state.send_if_modified(|shown| {
+            let changed = *shown != state;
+            *shown = state;
+            changed
+        });
+    }
+
+    fn shown(&self) -> State {
+        let mut tunnels = self.cards.iter();
+        let tunnel = tunnels.find(|card| card.kind == CardKind::Tunnel);
+        State {
             me: Me {
                 name: self.name(),
                 fingerprint: Some(self.identity.fingerprint.clone()),
-                addresses: self
-                    .lans
-                    .iter()
-                    .map(|lan| lan.address.to_string())
-                    .collect(),
+                addresses: self.lans().map(|lan| lan.address.to_string()).collect(),
             },
             reception: self.reception.clone(),
             search: self.radar.search,
@@ -604,18 +752,47 @@ impl Hub {
             transfers: self.transfers.clone(),
             firewall: self.firewall_help(),
             reached: self.reached,
-        };
-        self.state.send_if_modified(|shown| {
-            let changed = *shown != state;
-            *shown = state;
-            changed
-        });
+            reached_before: self.reached_before(),
+            tunnel: tunnel.map(|card| card.name.clone()),
+            knocked: self.radar.knocked,
+        }
     }
 
     fn firewall_help(&self) -> Option<FirewallHelp> {
-        let lan = self.lans.first()?;
-        let zone = self.zone.as_deref()?;
-        Some(firewall::help(zone, &lan.network(), self.settings.port))
+        let is_open = !self.openings.is_empty();
+        is_open
+            .then(|| firewall::help(&self.openings, self.settings.port, self.radar.others_port()))
+    }
+
+    /// A device came to this computer.
+    fn was_reached(&mut self) {
+        if !std::mem::replace(&mut self.reached, true) {
+            self.journal.note(Step::Reached);
+        }
+    }
+
+    /// When a known device last came to this computer on one of the networks it
+    /// is on now.
+    fn reached_before(&self) -> Option<SystemTime> {
+        let is_here = |link: &&Link| {
+            let host = link.address.host.parse::<Ipv4Addr>();
+            host.is_ok_and(|host| self.lans().any(|lan| lan.contains(host)))
+        };
+        let links = self.known.all().iter().flat_map(|device| &device.links);
+        links.filter(is_here).filter_map(|link| link.called).max()
+    }
+
+    fn write_report(&self) {
+        let text = report::write(&Facts {
+            state: &self.shown(),
+            cards: &self.cards,
+            settings: &self.settings,
+            zones: self.openings.iter().map(|one| &*one.zone).collect(),
+            multicast: self.radar.has_multicast(),
+            journal: &self.journal,
+            now: SystemTime::now(),
+        });
+        self.tell(Event::Report(text.into()));
     }
 
     /// Ends everything and says so to the other devices.
@@ -653,6 +830,11 @@ async fn heard(listener: &mut Option<Listener>) -> Option<ServerEventV2> {
         Some(listener) => listener.events.recv().await,
         None => std::future::pending().await,
     }
+}
+
+/// Whether nobody listens on a port of this computer.
+fn is_free(port: u16) -> bool {
+    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok()
 }
 
 /// The system, shown by the other devices under the name.

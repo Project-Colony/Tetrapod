@@ -4,7 +4,7 @@
 use super::{Desk, Sheet, request::impostor_warning};
 use crate::app::{CARD, Message, Panel, Spot};
 use crate::engine::state::{Device, Phase, Standing, Transfer};
-use crate::engine::{Accept, Fingerprint};
+use crate::engine::{Accept, Fingerprint, USUAL_PORT};
 use crate::i18n::{t, t_with};
 use crate::screens::devices::{caption, color, portrait, progress};
 use crate::ui::Look;
@@ -14,7 +14,7 @@ use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::canvas::{self, Frame, Geometry};
 use iced::widget::{Canvas, Column, column, row};
-use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
+use iced::{Element, Length, Padding, Rectangle, Renderer, Theme, mouse};
 
 pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     let look = &desk.look;
@@ -60,10 +60,10 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         }
         Standing::Known(_) => {}
     }
-    content =
-        content
-            .push(desk.below(t("whole_code")))
-            .push(words(look, id.groups(), 11.0, look.text));
+    content = content
+        .push(ways(desk, device))
+        .push(desk.below(t("whole_code")))
+        .push(words(look, id.groups(), 11.0, look.text));
 
     if let Standing::Known(accept) = &device.standing {
         let always = *accept == Accept::Always;
@@ -113,11 +113,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         }
         _ => None,
     };
-    let is_in_list = !matches!(
-        device.standing,
-        Standing::Unknown | Standing::Impostor { known_as: None }
-    );
-    let forget = is_in_list.then(|| {
+    let forget = device.kept.then(|| {
         let is_asked = app.about_to_forget.as_ref() == Some(id);
         let label = if is_asked { "forget_sure" } else { "forget" };
         link(look, t(label), Message::Forget(id.clone()))
@@ -145,12 +141,53 @@ fn about(device: &Device) -> String {
         Standing::Unknown => t_with("unknown_device", &[("code", code)]),
         Standing::Impostor { .. } => t_with("impostor_device", &[("code", code)]),
     };
-    // When it was seen is under its name on the radar.
-    let place = device.addresses.first().filter(|_| device.here);
-    let place = place.cloned().unwrap_or_default();
-    let parts = [standing, device.model.clone(), place];
-    let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-    parts.join(", ")
+    if device.model.is_empty() {
+        standing
+    } else {
+        format!("{standing}, {}", device.model)
+    }
+}
+
+/// How to get to it, address by address, in both directions: one of them can be
+/// cut while the other works.
+fn ways<'a>(desk: &Desk<'a>, device: &Device) -> Option<Element<'a, Message>> {
+    let look = &desk.look;
+    let app = desk.app;
+    let shown = if app.all_links { usize::MAX } else { 1 };
+    let more = device.links.len().saturating_sub(shown);
+    let ways = device.links.iter().take(shown).map(|link| {
+        let address = if link.address.port == USUAL_PORT {
+            link.address.host.clone()
+        } else {
+            link.address.to_string()
+        };
+        let when = |date| wording::since(app.now, date);
+        let to_it = match (link.answered, link.is_silent()) {
+            (Some(date), false) => t_with("way_out", &[("when", &when(date))]),
+            (Some(date), true) => t_with("way_out_silent", &[("when", &when(date))]),
+            (None, true) => t("way_out_never").to_string(),
+            (None, false) => t("way_out_untried").to_string(),
+        };
+        let to_us = match link.called {
+            Some(date) => t_with("way_in", &[("when", &when(date))]),
+            None => t("way_in_never").to_string(),
+        };
+        column![
+            one_line(look, &address, 12.0, look.text, desk.width),
+            desk.below(to_it),
+            desk.below(to_us),
+        ]
+        .spacing(look.px(1.0))
+        .into()
+    });
+    let more = (more > 0).then(|| link(look, wording::addresses(more as u64), Message::AllLinks));
+    (!device.links.is_empty()).then(|| {
+        Column::with_children(ways)
+            .push(more)
+            .spacing(look.px(5.0))
+            .padding(Padding::ZERO.top(look.px(3.0)).bottom(look.px(3.0)))
+            .into()
+    })
 }
 
 /// A transfer that runs, with the way to stop it.

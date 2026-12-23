@@ -1,19 +1,16 @@
 //! The devices the user has exchanged with. Each is its certificate; its name
 //! and addresses are only what it said last.
 
-use super::address::Address;
 use super::failure::Failure;
 use super::files;
 use super::fingerprint::Fingerprint;
+use super::link::{self, Link};
 use super::state::Kind;
 use localsend::util::filename;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 use unicode_security::confusable_detection::skeleton;
-
-/// How many addresses are kept for a device: home, work, and its other card.
-const MOST_ADDRESSES: usize = 4;
 
 /// How old the date of the last meeting may be before it is written again. A
 /// device that is around is seen all the time.
@@ -29,8 +26,16 @@ pub struct KnownDevice {
     pub since: SystemTime,
     pub last_seen: SystemTime,
     /// The most recent one that worked first.
-    pub addresses: Vec<Address>,
+    #[serde(rename = "addresses")]
+    pub links: Vec<Link>,
     pub accept: Accept,
+    /// The user typed its address, and nothing was exchanged yet: it stays on
+    /// the radar, and it is not trusted.
+    #[serde(default)]
+    pub typed: bool,
+    /// Its place on the radar, so that the hand finds it again.
+    #[serde(default)]
+    pub seat: Option<u8>,
 }
 
 /// What happens when a known device sends files.
@@ -55,7 +60,7 @@ impl Known {
     /// without a word would make every device a stranger, and so would writing
     /// over it.
     pub fn open(path: PathBuf) -> (Self, Option<Failure>) {
-        let (devices, failure) = match files::load(&path) {
+        let (mut devices, failure) = match files::load::<Vec<KnownDevice>>(&path) {
             Ok(devices) => (devices.unwrap_or_default(), None),
             Err(error) => {
                 let failure = match files::set_aside(&path, "damaged") {
@@ -65,6 +70,16 @@ impl Known {
                 (Vec::new(), Some(failure))
             }
         };
+        // Version 0.1.0 kept no date for an address: the first one is where the
+        // device was last seen.
+        for device in &mut devices {
+            if device.links.iter().all(|link| link.answered.is_none())
+                && let Some(first) = device.links.first_mut()
+                && first.called.is_none()
+            {
+                first.answered = Some(device.last_seen);
+            }
+        }
         (Self { path, devices }, failure)
     }
 
@@ -78,11 +93,16 @@ impl Known {
             .find(|device| device.fingerprint == *fingerprint)
     }
 
+    /// A device the user has exchanged with, not only typed the address of.
+    pub fn trusted(&self, fingerprint: &Fingerprint) -> Option<&KnownDevice> {
+        self.get(fingerprint).filter(|device| !device.typed)
+    }
+
     /// Whether `name` belongs to a known device and this is another one: a
     /// stranger, or a known device that had another name until now.
     pub fn is_imitation(&self, fingerprint: &Fingerprint, name: &str) -> bool {
         let is_its_own = self
-            .get(fingerprint)
+            .trusted(fingerprint)
             .is_some_and(|device| look_alike(&device.name, name));
         !is_its_own
             && self
@@ -98,10 +118,22 @@ impl Known {
             Some(at) => {
                 self.devices[at].accept = device.accept;
                 self.devices[at].name = device.name;
+                self.devices[at].typed = device.typed;
             }
             None => self.devices.push(device),
         }
         self.save()
+    }
+
+    /// Notes the place of a device on the radar.
+    pub fn sit(&mut self, fingerprint: &Fingerprint, seat: u8) -> Result<(), Failure> {
+        match self.position(fingerprint) {
+            Some(at) if self.devices[at].seat != Some(seat) => {
+                self.devices[at].seat = Some(seat);
+                self.save()
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn forget(&mut self, fingerprint: &Fingerprint) -> Result<(), Failure> {
@@ -110,14 +142,14 @@ impl Known {
         self.save()
     }
 
-    /// Notes what a known device now says about itself, and an address where it
-    /// has answered. Nothing for a stranger.
+    /// Notes what a known device now says about itself, and what was learnt of
+    /// the ways to it. Nothing for a stranger.
     pub fn seen(
         &mut self,
         fingerprint: &Fingerprint,
         name: &str,
         kind: Kind,
-        address: Option<Address>,
+        links: &[Link],
         now: SystemTime,
     ) -> Result<(), Failure> {
         let Some(at) = self.position(fingerprint) else {
@@ -131,15 +163,14 @@ impl Known {
             device.name = name.to_string();
         }
         device.kind = kind;
-        if let Some(address) = address {
-            put_first(&mut device.addresses, address);
+        for link in links {
+            // One that never worked is not a way to it.
+            if link.answered.is_some() || link.called.is_some() {
+                link::learn(&mut device.links, link.clone());
+            }
         }
-        let stale = now
-            .duration_since(device.last_seen)
-            .is_ok_and(|age| age > FRESH);
-        let changed = *device != before;
-        if stale || changed {
-            device.last_seen = now;
+        device.last_seen = device.last_seen.max(now);
+        if is_news(&before, device) {
             self.save()?;
         }
         Ok(())
@@ -156,11 +187,22 @@ impl Known {
     }
 }
 
-/// Notes the address that worked last, which may be on the list already.
-pub fn put_first(addresses: &mut Vec<Address>, address: Address) {
-    addresses.retain(|other| *other != address);
-    addresses.insert(0, address);
-    addresses.truncate(MOST_ADDRESSES);
+/// Whether the change is worth a write. The dates of a device that is around
+/// move all the time.
+fn is_news(before: &KnownDevice, now: &KnownDevice) -> bool {
+    let is_old = |before: Option<SystemTime>, now: Option<SystemTime>| match (before, now) {
+        (Some(before), Some(now)) => now.duration_since(before).is_ok_and(|age| age > FRESH),
+        (before, now) => before != now,
+    };
+    let same_ways = before.links.len() == now.links.len()
+        && before.links.iter().zip(&now.links).all(|(before, now)| {
+            before.address == now.address
+                && !is_old(before.answered, now.answered)
+                && !is_old(before.called, now.called)
+        });
+    (&before.name, before.kind) != (&now.name, now.kind)
+        || is_old(Some(before.last_seen), Some(now.last_seen))
+        || !same_ways
 }
 
 /// Whether two names look the same to someone in a hurry: without their case,
@@ -182,9 +224,17 @@ fn look_alike(one: &str, other: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::address::Address;
 
     fn fingerprint(digit: char) -> Fingerprint {
         Fingerprint::parse(&digit.to_string().repeat(64)).unwrap()
+    }
+
+    fn address(end: u8) -> Address {
+        Address {
+            host: format!("192.168.1.{end}"),
+            port: 53317,
+        }
     }
 
     fn device(digit: char, name: &str) -> KnownDevice {
@@ -194,8 +244,10 @@ mod tests {
             kind: Kind::Phone,
             since: SystemTime::UNIX_EPOCH,
             last_seen: SystemTime::UNIX_EPOCH,
-            addresses: Vec::new(),
+            links: Vec::new(),
             accept: Accept::Always,
+            typed: false,
+            seat: None,
         }
     }
 
@@ -228,7 +280,7 @@ mod tests {
         let now = SystemTime::now();
         let says = |known: &mut Known, digit, name| {
             known
-                .seen(&fingerprint(digit), name, Kind::Phone, None, now)
+                .seen(&fingerprint(digit), name, Kind::Phone, &[], now)
                 .unwrap();
             known.is_imitation(&fingerprint(digit), name)
         };
@@ -258,22 +310,16 @@ mod tests {
 
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         for end in 1..=6 {
-            let address = Address {
-                host: format!("192.168.1.{end}"),
-                port: 53317,
+            let link = Link {
+                answered: Some(now),
+                ..Link::to(address(end))
             };
             known
-                .seen(
-                    &fingerprint('A'),
-                    "New name",
-                    Kind::Tablet,
-                    Some(address),
-                    now,
-                )
+                .seen(&fingerprint('A'), "New name", Kind::Tablet, &[link], now)
                 .unwrap();
         }
         known
-            .seen(&fingerprint('B'), "Stranger", Kind::Phone, None, now)
+            .seen(&fingerprint('B'), "Stranger", Kind::Phone, &[], now)
             .unwrap();
 
         let (known, _) = Known::open(path);
@@ -286,8 +332,86 @@ mod tests {
         );
         assert_eq!(device.last_seen, now);
         assert_eq!(device.accept, Accept::Always);
-        assert_eq!(device.addresses.len(), MOST_ADDRESSES);
-        assert_eq!(device.addresses[0].host, "192.168.1.6");
+        assert_eq!(device.links.len(), link::MOST);
+        assert_eq!(device.links[0].address, address(6));
+    }
+
+    #[test]
+    fn a_device_whose_address_was_typed_stays_and_is_not_trusted() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("known.json");
+        let (mut known, _) = Known::open(path.clone());
+        let typed = KnownDevice {
+            typed: true,
+            ..device('A', "Phone")
+        };
+        known.remember(typed).unwrap();
+        known.sit(&fingerprint('A'), 3).unwrap();
+        assert!(known.trusted(&fingerprint('A')).is_none());
+        assert!(!known.is_imitation(&fingerprint('A'), "Phone"));
+        // Someone else at the same address, under the same name.
+        assert!(known.is_imitation(&fingerprint('B'), "Phone"));
+        // Another device already has the name it was found under.
+        known.remember(device('C', "phone")).unwrap();
+        assert!(known.is_imitation(&fingerprint('A'), "Phone"));
+        assert!(!known.is_imitation(&fingerprint('C'), "phone"));
+
+        // An exchange makes it known, at the same place.
+        known.remember(device('A', "Phone")).unwrap();
+        let (known, _) = Known::open(path);
+        let device = known.trusted(&fingerprint('A')).unwrap();
+        assert_eq!(device.seat, Some(3));
+    }
+
+    #[test]
+    fn the_list_of_the_first_version_keeps_everything() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("known.json");
+        let old = r#"[{
+            "fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "name": "Phone",
+            "kind": "phone",
+            "since": {"secs_since_epoch": 1000, "nanos_since_epoch": 0},
+            "last_seen": {"secs_since_epoch": 2000, "nanos_since_epoch": 0},
+            "addresses": [{"host": "192.168.1.1", "port": 53317}, {"host": "10.0.0.2", "port": 4000}],
+            "accept": "always"
+        }]"#;
+        std::fs::write(&path, old).unwrap();
+
+        let (known, failure) = Known::open(path);
+        assert_eq!(failure, None);
+        let device = known.trusted(&fingerprint('A')).unwrap();
+        assert_eq!((&*device.name, device.accept), ("Phone", Accept::Always));
+        assert_eq!(device.seat, None);
+        assert_eq!(device.links[0].address, address(1));
+        assert_eq!(device.links[0].answered, Some(device.last_seen));
+        assert_eq!(
+            device.links[1],
+            Link::to(Address {
+                host: "10.0.0.2".into(),
+                port: 4000
+            })
+        );
+    }
+
+    #[test]
+    fn a_device_that_is_around_is_not_written_all_the_time() {
+        let at = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let link = |answered, called| Link {
+            answered: Some(at(answered)),
+            called,
+            ..Link::to(address(1))
+        };
+        let seen = |links: Vec<Link>, last| KnownDevice {
+            links,
+            last_seen: at(last),
+            ..device('A', "Phone")
+        };
+        let before = seen(vec![link(100, None)], 100);
+        assert!(!is_news(&before, &seen(vec![link(150, None)], 150)));
+        assert!(is_news(&before, &seen(vec![link(161, None)], 161)));
+        assert!(is_news(&before, &seen(vec![link(150, Some(at(150)))], 150)));
+        assert!(is_news(&before, &seen(Vec::new(), 150)));
     }
 
     #[test]

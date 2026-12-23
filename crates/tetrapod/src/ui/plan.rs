@@ -14,6 +14,8 @@ pub const ARM: f32 = 86.0;
 /// The ring of a transfer around a device.
 pub const PROGRESS: f32 = 54.0;
 pub const PROGRESS_WIDTH: f32 = 7.0;
+/// The circle that adds a device.
+pub const PLUS: f32 = 15.0;
 /// Between a device and its name.
 pub const NAME_GAP: f32 = 9.0;
 /// The room for the name of a device, in the size of the text.
@@ -37,6 +39,12 @@ const SEATS: [(f32, f32); 8] = [
     (420.0, -24.0),
     (0.0, -206.0),
     (420.0, -188.0),
+];
+
+/// Where the circle that adds a device can be on the outer ring, in degrees
+/// clockwise from the right. The first one is between two devices of the design.
+const PLUS_ANGLES: [f32; 12] = [
+    -56.0, -124.0, 90.0, 0.0, 180.0, 56.0, 124.0, -90.0, 30.0, 150.0, -30.0, -150.0,
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -228,8 +236,39 @@ impl Plan {
         rest.seats_at_rest().into_iter().map(moved).collect()
     }
 
-    fn seats_at_rest(&self) -> Vec<Point> {
-        let window = Rectangle::with_size(self.window);
+    /// The place of the circle that adds a device: on the outer ring, away from
+    /// every seat. `None` in a window that is full.
+    pub fn plus(&self) -> Option<Point> {
+        let mut rest = *self;
+        rest.centre.x += self.shift;
+        let mut taken = rest.reserved();
+        taken.extend(
+            rest.seats_at_rest()
+                .into_iter()
+                .map(|seat| rest.taken(seat)),
+        );
+        let radius = rest.target(PLUS) + 4.0;
+        PLUS_ANGLES
+            .into_iter()
+            .map(|angle| {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                rest.at(cos * RINGS[2], sin * RINGS[2])
+            })
+            .find(|at| {
+                let corner = Point::new(at.x - radius, at.y - radius);
+                let box_ = Rectangle::new(corner, Size::new(2.0 * radius, 2.0 * radius));
+                let is_inside = box_.x >= EDGE
+                    && box_.y >= EDGE
+                    && box_.x + box_.width <= self.window.width - EDGE
+                    && box_.y + box_.height <= self.window.height - EDGE;
+                is_inside && !taken.iter().any(|other| other.intersects(&box_))
+            })
+            .map(|at| Point::new(at.x - self.shift, at.y))
+    }
+
+    /// The places that no device can take: the texts, the centre, the links and
+    /// the card of a request.
+    fn reserved(&self) -> Vec<Rectangle> {
         let centre = self.px(RINGS[0] + 6.0);
         let mut taken = vec![
             Rectangle::new(
@@ -262,6 +301,12 @@ impl Plan {
                 size,
             ));
         }
+        taken
+    }
+
+    fn seats_at_rest(&self) -> Vec<Point> {
+        let window = Rectangle::with_size(self.window);
+        let mut taken = self.reserved();
         let around = [1.0, 1.2, 1.4, 1.7, 2.2, 2.8].into_iter().flat_map(|part| {
             (0..24u8).map(move |step| {
                 // Right first, then one side and the other.
@@ -334,6 +379,35 @@ mod tests {
                     assert!(taken.x + taken.width <= card, "{width} by {height}");
                     assert!(taken.x >= 0.0);
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn the_circle_that_adds_a_device_is_in_nobody_s_way() {
+        with_globals(|| {
+            let circle = plan(1160.0, 560.0).plus().unwrap();
+            assert!((circle.x - 720.9).abs() < 0.1 && (circle.y - 77.1).abs() < 0.1);
+            for (width, height) in [
+                (1920.0, 1080.0),
+                (3440.0, 1440.0),
+                (900.0, 560.0),
+                (640.0, 700.0),
+                (400.0, 700.0),
+                (760.0, 1200.0),
+            ] {
+                let plan = plan(width, height);
+                let radius = plan.target(PLUS);
+                let Some(at) = plan.plus() else {
+                    assert!(plan.narrow, "{width} by {height}");
+                    continue;
+                };
+                for seat in plan.seats() {
+                    let device = plan.taken(seat).expand(radius);
+                    assert!(!device.contains(at), "{width} by {height}");
+                }
+                let aside = plan.making_room(1.0).plus().unwrap();
+                assert_eq!(aside.y, at.y, "it moves with the radar");
             }
         });
     }

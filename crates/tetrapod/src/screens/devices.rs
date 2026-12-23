@@ -7,7 +7,7 @@ use crate::i18n::{t, t_with};
 use crate::ui::controls::{bold, line, one_line, title, words};
 use crate::ui::fit::measure;
 use crate::ui::look::mix;
-use crate::ui::plan::{CENTRE, NAME_GAP};
+use crate::ui::plan::{CENTRE, NAME_GAP, PLUS};
 use crate::ui::press::{Disc, Press};
 use crate::ui::shapes::{self, Edge, Portrait, Ring, SHEET};
 use crate::ui::sky::{Sky, Travel, Trip};
@@ -22,6 +22,9 @@ use std::time::Duration;
 /// The name of the centre for the keyboard.
 const HERE: &str = "here";
 
+/// The name of the circle that adds a device.
+pub const ADD: &str = "add";
+
 /// Who is on the radar, with the number of the seat.
 pub fn seated(app: &App) -> Vec<(usize, Spot)> {
     let look = Look::current(app.size);
@@ -33,7 +36,8 @@ pub fn sky(app: &App, look: &Look, plan: &Plan) -> Sky {
     Sky {
         look: *look,
         plan: *plan,
-        searching: app.state.search != Default::default(),
+        // Without a network there is nothing to look at.
+        searching: app.state.search != Default::default() && !app.state.me.addresses.is_empty(),
         trips: trips(app, plan),
     }
 }
@@ -71,7 +75,65 @@ pub fn controls<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, M
     for (seat, spot) in app.seated(seats.len()) {
         controls.extend(place(app, look, plan, seats[seat], &spot));
     }
+    controls.extend(add(app, look, plan));
     controls
+}
+
+/// The way to a device that is not found, by its address. Its name shows while
+/// the radar is empty, then under the pointer.
+fn add<'a>(app: &App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
+    let look = *look;
+    let at = plan.plus()?;
+    let radius = plan.target(PLUS);
+    // Room for the ring of the keyboard.
+    let half = radius + 6.0;
+    let name = t("address");
+    let size = look.px(12.0).round();
+    let words_width = measure(name, look.typo.regular, size, f32::MAX)
+        .width
+        .ceil()
+        + 8.0;
+    let is_named = app.state.devices.is_empty() && app.state.unencrypted.is_empty();
+    let width = 2.0 * half + words_width;
+    // On the side where the window has room for it.
+    let is_right = at.x + half + words_width <= plan.window.width;
+    let x = if is_right {
+        at.x - half
+    } else {
+        at.x + half - width
+    };
+    let color = if is_named { look.muted } else { look.text };
+    let label = words(&look, name, 12.0, color).wrapping(iced::widget::text::Wrapping::None);
+    let from_middle = at.x - (x + width / 2.0);
+    let press = Press::new(label, move |frame, status| {
+        frame.with_save(|frame| {
+            frame.translate(Vector::new(from_middle, 0.0));
+            shapes::plus(frame, &look, radius, status);
+        });
+    })
+    .id(ADD)
+    .shy(!is_named)
+    .disc(Disc {
+        centre: Point::new(at.x - x, half),
+        radius: half,
+    })
+    .on_press(Message::Open(Panel::Address))
+    .align(
+        if is_right {
+            Horizontal::Left
+        } else {
+            Horizontal::Right
+        },
+        Vertical::Center,
+    )
+    .padding(if is_right {
+        Padding::ZERO.left(2.0 * half + 2.0)
+    } else {
+        Padding::ZERO.right(2.0 * half + 2.0)
+    })
+    .width(width)
+    .height(2.0 * half);
+    Some(pin(press).x(x).y(at.y - half).into())
 }
 
 fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
@@ -445,17 +507,12 @@ pub fn caption(app: &App, device: &Device) -> Caption {
 }
 
 pub fn seen(app: &App, device: &Device) -> String {
-    let since = app.now.and_then(|now| {
-        // Never seen by this version of the list.
-        let is_dated = device.last_seen > std::time::UNIX_EPOCH;
-        now.duration_since(device.last_seen)
-            .ok()
-            .filter(|_| is_dated)
-    });
-    match since {
-        Some(since) => t_with("seen", &[("when", &wording::ago(since))]),
-        None => t("caption_away").to_string(),
+    // Never seen by this version of the list.
+    if device.last_seen == std::time::UNIX_EPOCH {
+        return t("caption_away").to_string();
     }
+    let when = wording::since(app.now, device.last_seen);
+    t_with("seen", &[("when", &when)])
 }
 
 /// How far a transfer is, in a few words. `None` when there is nothing left to

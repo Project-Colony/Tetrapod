@@ -39,6 +39,7 @@ struct Desk<'a> {
     width: f32,
     /// The most a list can take.
     list: f32,
+    plan: Plan,
 }
 
 /// Whether the card has a list or a long text.
@@ -77,6 +78,7 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         look: look.over(look.body),
         width: width - 2.0 * look.px(SIDE),
         list: room.min(app.size.height * 0.45).max(look.px(60.0)),
+        plan: *plan,
     };
     let sheet = match first {
         Card::Request(request) => request::view(&desk, request),
@@ -92,6 +94,7 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
             Panel::Address => reach::address(&desk),
             Panel::Firewall => reach::firewall(&desk),
             Panel::Guide => reach::guide(&desk),
+            Panel::Report => reach::report(&desk),
             Panel::Identity => reach::identity(&desk),
             Panel::Quit => quit(&desk),
         },

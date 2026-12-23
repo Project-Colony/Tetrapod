@@ -58,8 +58,8 @@ impl<'a, Message> Reach<'a, Message> {
                 continue;
             }
             // A slanted line of points, close enough to fall between two
-            // buttons of a column.
-            let count = (inner.height / 3.0).ceil().max(2.0);
+            // buttons of a column, or of a row.
+            let count = (inner.height.max(inner.width) / 3.0).ceil().max(2.0);
             let is_whole = |bounds: Rectangle| {
                 (0..=count as u16).all(|step| {
                     let part = f32::from(step) / count;

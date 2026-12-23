@@ -33,8 +33,9 @@ A phone and a computer that both have the
 [LocalSend](https://localsend.org) app can already exchange files. Tetrapod
 replaces the computer's side only, and differs on these points:
 
-- It looks for firewalld, a firewall common on Linux, and says when it probably
-  hides the computer. LocalSend 1.19 does not say it
+- When a device is not found or cannot send, one sentence says why, and what to
+  do: no network, the port taken by another program, firewalld, a VPN, or a phone
+  with its encryption off. LocalSend 1.19 does not mention the firewall
   ([open request](https://github.com/localsend/localsend/issues/3172)).
 - A stranger that takes the name of a device you know is shown in red, because
   devices are told apart by their certificate.
@@ -47,9 +48,21 @@ replaces the computer's side only, and differs on these points:
   has a full outline, an unknown one a dashed outline and the first four
   characters of its certificate. Click a known device and the files leave. The
   ring around it is the progress. An unknown device first shows its card.
-- Finds devices by multicast, at the addresses of known devices, at the 254
-  neighbouring addresses on request, and at an address you type. While the
-  window is open, it looks again every two and a half minutes.
+- Finds devices in stages. It calls out by multicast and asks at the addresses of
+  the known devices. When nobody has answered after 5 seconds, it tries the
+  addresses of your network one by one, 253 on most home networks. This last stage
+  goes out, so it works behind a firewall that lets nothing in. It runs only with
+  the window open, on private networks, once for each network and each time you
+  press F5. A `/16` network is not tried whole: only the 253 addresses around
+  this computer.
+- Adds a device by its address, with the circle marked + on the outer ring: an
+  IPv4 or IPv6 address, a host name, a Tailscale address, or `#24` as LocalSend
+  writes it. The device stays on the radar, tied to the certificate it showed.
+- Keeps each known device at the same place. One that is away is faded, with the
+  time it was last seen. When there are more devices than places (8 in the default
+  window), the unknown ones share a circle with their number.
+- Searches again by itself within 5 seconds when the computer wakes up or changes
+  network, and every two and a half minutes while the window is open.
 - Sends files, whole folders or a text, with speed, time left and cancel. Asks
   for the PIN when the other device has one. Add files with the file picker, with
   Ctrl+V after a copy in the file manager, or with `tetrapod send FILE...`.
@@ -61,11 +74,15 @@ replaces the computer's side only, and differs on these points:
   a known one is shown in red, and is always asked about, even if it is a known
   device itself. Names that look the same because they use letters of another
   alphabet count as the same name.
-- Shows, when nobody is found, what to check and three other ways to search.
+- Shows on the card of a device its whole fingerprint, and for each of its
+  addresses when it last answered and when it last reached this computer.
+- Writes a report to paste in a request for help. It holds versions, kinds of
+  network cards and devices, dates and the last events. Names, addresses and
+  fingerprints are left out, and you read it before you copy it.
 - On Linux, keeps receiving when the window is closed, with an icon beside the
   clock, and can start with the session (Preferences, General).
 
-![No device found: a warning about the firewall, what to do on the phone, and links to search again, add an address or search further](assets/screenshots/nobody.png)
+![No device found: what to do on the phone, a word about the firewall, and links to search again, to add an address and to write a report](assets/screenshots/nobody.png)
 
 A click on the program's name opens Preferences: who can send, the folder and the
 size limit, the known devices, the port, the start with the session, the Colony
@@ -84,6 +101,13 @@ To receive, other devices must reach port 53317 in TCP and UDP. With firewalld,
 Tetrapod shows the commands that open it for your local network only, and those
 that undo them. It does not run them. They cover IPv4. For another firewall, open
 the port by hand.
+
+Tetrapod cannot see whether the port is open: asking firewalld opens a password
+window. It says "probably" when firewalld runs, a device answers this computer and
+none has ever reached it on this network. The warning goes away when one does.
+
+When another program such as LocalSend already has the port, Tetrapod takes it as
+soon as it is free, or listens on another one if you ask.
 
 ### Limits
 
@@ -183,10 +207,11 @@ refuses a device that has encryption switched off.
 | Files you receive | stored on this computer | the download folder, or the one you choose |
 | Texts you receive | in memory only | gone when Tetrapod closes |
 | The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
-| Known devices: name, certificate fingerprint, last addresses and dates | stored on this computer | `known.json` in the data folder, readable by you only |
+| Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, and when each one worked | stored on this computer | `known.json` in the data folder, readable by you only |
 | Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
 | Files or text in the clipboard | read on this computer | only when you press Ctrl+V or Paste |
 | An entry to start with the session | stored on this computer | `~/.config/autostart/tetrapod.desktop`, only while you ask for it in Preferences |
+| The report for a request for help | copied when you press its button | nothing is sent, and the clipboard is the only copy |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | Log | stored on this computer | `tetrapod.log` in the data folder: the version, then warnings and errors, which can hold local addresses. Never a PIN or a text. Each launch starts the file over |
 

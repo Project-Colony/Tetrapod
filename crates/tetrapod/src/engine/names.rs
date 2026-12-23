@@ -20,6 +20,8 @@ pub fn is_in_repository(parts: &[String]) -> bool {
     parts.iter().any(|part| {
         // Some disks of Apple do not see the two joiners.
         let seen: String = part.chars().filter(|c| !clean::is_joiner(*c)).collect();
+        // A USB stick, and Windows, leave out what is at the end.
+        let seen = seen.trim_end_matches(['.', ' ']);
         // The second is the short name that Windows gives to the first.
         seen.eq_ignore_ascii_case(REPOSITORY) || seen.eq_ignore_ascii_case("git~1")
     })
@@ -148,6 +150,10 @@ mod tests {
             "a/.g\u{200C}it/x",
             "a/.g\u{200B}it/x",
             "a/GIT~1/x",
+            "a/.git./hooks/x",
+            "a/.git. ./x",
+            "a/.git.\u{200C}./x",
+            "git~1./x",
         ] {
             assert!(is_in_repository(&parts(sent)), "{sent:?}");
         }

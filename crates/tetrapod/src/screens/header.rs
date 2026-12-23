@@ -5,6 +5,7 @@ use crate::app::{App, Card, Edit, Message, Panel};
 use crate::engine::Door;
 use crate::engine::state::{Phase, Reception, Request, Search, Standing};
 use crate::i18n::{t, t_with};
+use crate::screens::cards::needs_room;
 use crate::ui::controls::{link, words};
 use crate::ui::{Look, Plan};
 use crate::wording;
@@ -156,8 +157,12 @@ pub fn nobody(app: &App) -> &'static str {
     }
 }
 
-/// Something worth a second line.
+/// Something worth a second line, when the first one leaves room for it above
+/// the devices.
 fn aside(app: &App) -> Option<Line> {
+    if waiting(app).is_some() || trouble(app).is_some() {
+        return None;
+    }
     let state = &app.state;
     match app.prefs.transfers.door {
         Door::Nobody => {
@@ -175,7 +180,7 @@ fn aside(app: &App) -> Option<Line> {
     }
     // Said before the first try, which would do nothing.
     let is_idle = state.parcel.items.is_empty() && state.transfers.is_empty();
-    (!app.can_drop && is_idle).then(|| Line::new(Tone::Plain, t("no_drop")))
+    (!app.can_drop && is_idle && !needs_room(app)).then(|| Line::new(Tone::Plain, t("no_drop")))
 }
 
 /// One sentence for the icon beside the clock.
@@ -308,4 +313,26 @@ pub fn footer<'a>(app: &App, look: &Look, plan: &Plan) -> Option<Element<'a, Mes
 /// The place of the network in Preferences, for the cards.
 pub fn network() -> Message {
     Message::Edit(Edit::Category(NETWORK))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::demo::{app, calm, with_globals};
+    use crate::engine::firewall;
+
+    #[test]
+    fn what_is_wrong_stands_alone_above_the_devices() {
+        with_globals(|| {
+            let mut state = calm();
+            assert!(aside(&app(state.clone())).is_some_and(|line| line.text == t("no_drop")));
+
+            state.firewall = Some(firewall::help("public", "192.168.1.0/24", 53317));
+            state.reached = false;
+            assert!(aside(&app(state.clone())).is_some_and(|line| line.tone == Tone::Warning));
+
+            state.reception = Reception::PortTaken { port: 53317 };
+            assert!(aside(&app(state)).is_none());
+        });
+    }
 }

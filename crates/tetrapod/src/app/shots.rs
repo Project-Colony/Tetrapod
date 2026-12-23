@@ -10,7 +10,7 @@ use crate::engine::address::Address;
 use crate::engine::link::Link;
 use crate::engine::state::{
     Count, Direction, Kind, LeftOut, Offer, Peer, Phase, Reception, Request, Search, Standing,
-    State, Transfer, Unencrypted, WhyLeftOut,
+    State, Transfer, Tunnel, Unencrypted, WhyLeftOut,
 };
 use crate::engine::{Event, Failure, Update, firewall};
 use crate::i18n::{Locale, set_locale};
@@ -120,13 +120,18 @@ fn asked(request: Request) -> State {
     }
 }
 
+fn everyone_away() -> State {
+    let mut away = demo::calm();
+    for device in &mut away.devices {
+        device.here = false;
+        device.last_seen = demo::now() - Duration::from_secs(7_300);
+    }
+    away
+}
+
 fn behind_a_firewall(state: State) -> State {
-    let opening = firewall::Opening {
-        zone: "public".to_string(),
-        network: "192.168.1.0/24".to_string(),
-    };
     State {
-        firewall: Some(firewall::help(&[opening], 53317, 53317)),
+        firewall: Some(demo::firewall()),
         reached: false,
         ..state
     }
@@ -236,12 +241,7 @@ fn shots_of_finding() {
         save(&mut driver, "first-search");
         shot(app(demo::alone()), "nobody");
         shot(app(behind_a_firewall(demo::alone())), "nobody-firewall");
-        let mut away = demo::calm();
-        for device in &mut away.devices {
-            device.here = false;
-            device.last_seen = demo::now() - Duration::from_secs(7_300);
-        }
-        shot(app(away), "everyone-away");
+        shot(app(everyone_away()), "everyone-away");
         shot(app(behind_a_firewall(demo::calm())), "firewall-probably");
         shot(app(demo::calm()), "calm");
         let neighbours = State {
@@ -253,6 +253,10 @@ fn shots_of_finding() {
         let mut no_network = demo::alone();
         no_network.me.addresses.clear();
         shot(app(no_network), "no-network");
+        let mut through_vpn = demo::calm();
+        through_vpn.me.addresses.clear();
+        through_vpn.tunnel = Some(Tunnel::Tailscale);
+        shot(app(through_vpn), "only-through-tailscale");
         let taken = State {
             reception: Reception::PortTaken {
                 port: 53317,
@@ -270,10 +274,13 @@ fn shots_of_finding() {
         driver.focus(crate::screens::devices::ADD);
         save(&mut driver, "nobody-focus-add");
         let tunnel = State {
-            tunnel: Some("wg0".to_string()),
+            tunnel: Some(Tunnel::Other),
             ..anywhere.clone()
         };
         shot(app(tunnel), "nobody-tunnel");
+        let mut tailscale = everyone_away();
+        tailscale.tunnel = Some(Tunnel::Tailscale);
+        shot(app(behind_a_firewall(tailscale)), "nobody-tailscale");
         let plain = Unencrypted {
             name: "Vieux téléphone".to_string(),
             kind: Kind::Phone,
@@ -393,6 +400,20 @@ fn shots_of_the_cards() {
         shot(opened(firewall.clone(), Panel::Firewall), "card-firewall");
         let undo = with(opened(firewall.clone(), Panel::Firewall), [Message::Undo]);
         shot(undo, "card-firewall-undo");
+        let another_port = State {
+            firewall: Some(firewall::help(
+                &firewall::rules(&[demo::home()], 53318, 53317),
+                &firewall::rules(&[demo::home()], 53317, 53317),
+            )),
+            ..firewall.clone()
+        };
+        let undo = with(opened(another_port, Panel::Firewall), [Message::Undo]);
+        shot(undo, "card-firewall-undo-older");
+        let added = Event::Added {
+            peer: demo::peer(LAPTOP),
+            standing: Standing::Impostor { known_as: None },
+        };
+        shot(told(demo::calm(), added), "message-impostor");
         let before = State {
             reached_before: Some(demo::now() - Duration::from_secs(300_000)),
             ..firewall.clone()

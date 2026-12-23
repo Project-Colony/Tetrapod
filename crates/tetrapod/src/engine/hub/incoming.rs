@@ -78,7 +78,7 @@ impl Hub {
             // This computer asked at one of its own addresses.
             ServerEventV2::Register { info, .. } if self.is_me(&info.fingerprint) => {}
             ServerEventV2::Register { ip, info } => {
-                self.was_reached();
+                self.was_reached(ip.ip);
                 self.radar.reached_us(ip, &info).await;
             }
             ServerEventV2::PrepareUpload {
@@ -93,7 +93,7 @@ impl Hub {
                 match proven {
                     // The sender may have left while this waited in the queue.
                     Some(from) if !decision_tx.is_closed() && !self.is_me(from.as_str()) => {
-                        self.was_reached();
+                        self.was_reached(ip.ip);
                         self.radar.reached_us(ip, &info).await;
                         self.asked(from, session_id, ip, &info, files, decision_tx);
                     }
@@ -251,6 +251,7 @@ impl Hub {
             Ok(_) => {
                 let link = Link {
                     called: Some(SystemTime::now()),
+                    called_port: self.port(),
                     ..Link::to(address)
                 };
                 self.remember(&peer, always.then_some(Accept::Always), Some(link));

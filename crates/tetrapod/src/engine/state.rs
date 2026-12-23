@@ -32,18 +32,34 @@ pub struct State {
     pub transfers: Vec<Transfer>,
     /// What to type to receive files, when firewalld runs.
     pub firewall: Option<FirewallHelp>,
-    /// Whether any device reached this computer on this network since Tetrapod
-    /// started. With a firewall and devices that answer, never being reached
-    /// means that the port is probably closed. It proves nothing.
+    /// Whether a device of the local network reached this computer on this
+    /// network and this port since Tetrapod started. With a firewall and devices
+    /// that answer, never being reached means that the port is probably closed.
+    /// It proves nothing.
     pub reached: bool,
-    /// When a known device reached this computer on this network, today or
-    /// another day.
+    /// When a known device reached this computer on this network and this port,
+    /// today or another day.
     pub reached_before: Option<SystemTime>,
-    /// The card of a VPN that is on.
-    pub tunnel: Option<String>,
+    /// A VPN is on.
+    pub tunnel: Option<Tunnel>,
     /// How many addresses of this network were tried one by one. 0 until they
     /// were.
     pub knocked: u16,
+}
+
+impl State {
+    /// A device came through on this network and this port, now or before.
+    pub fn was_ever_reached(&self) -> bool {
+        self.reached || self.reached_before.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tunnel {
+    /// It leaves the local network alone, unless everything goes through another
+    /// computer.
+    Tailscale,
+    Other,
 }
 
 /// This computer.
@@ -83,7 +99,7 @@ pub enum Search {
     Idle,
     /// Calling out, and trying the addresses of the known devices.
     Calling,
-    /// Trying so many addresses of the network, one by one.
+    /// Trying so many addresses of the network.
     Neighbours(u16),
 }
 
@@ -101,6 +117,8 @@ pub struct Device {
     pub last_seen: SystemTime,
     /// The address tried first, then the others.
     pub links: Vec<Link>,
+    /// It answers on the local network, and not only through a VPN.
+    pub near: bool,
     /// It stays on the radar when it leaves: it is known, or the user typed its
     /// address.
     pub kept: bool,
@@ -366,8 +384,9 @@ pub enum Event {
     Text { from: Peer, text: Arc<str> },
     /// Something chosen could not be added to the parcel.
     NotAdded { path: PathBuf, why: Failure },
-    /// An address typed by hand gave this device.
-    Added(Peer),
+    /// An address typed by hand gave this device. One with the name of another
+    /// is shown and not kept.
+    Added { peer: Peer, standing: Standing },
     /// An address typed by hand gave nothing.
     NotFound { address: String, why: Failure },
     /// Something went wrong on this side, outside a transfer.

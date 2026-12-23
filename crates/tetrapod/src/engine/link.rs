@@ -20,6 +20,10 @@ pub struct Link {
     /// When it last came to this computer from there.
     #[serde(default)]
     pub called: Option<SystemTime>,
+    /// The port of this computer it came to then. A firewall can let that one in
+    /// and no other.
+    #[serde(default)]
+    pub called_port: Option<u16>,
     /// When it last did not answer there, since Tetrapod started.
     #[serde(skip)]
     pub failed: Option<SystemTime>,
@@ -31,6 +35,7 @@ impl Link {
             address,
             answered: None,
             called: None,
+            called_port: None,
             failed: None,
         }
     }
@@ -51,7 +56,10 @@ pub fn learn(links: &mut Vec<Link>, mut new: Link) {
             new.address.port = old.address.port;
         }
         new.answered = new.answered.max(old.answered);
-        new.called = new.called.max(old.called);
+        if new.called <= old.called {
+            new.called = old.called;
+            new.called_port = old.called_port;
+        }
         new.failed = new.failed.max(old.failed);
     }
     links.insert(0, new);
@@ -90,6 +98,7 @@ mod tests {
             &mut links,
             Link {
                 called: at(20),
+                called_port: Some(53318),
                 ..link("a", 2)
             },
         );
@@ -103,6 +112,7 @@ mod tests {
         let expected = Link {
             answered: at(10),
             called: at(20),
+            called_port: Some(53318),
             failed: at(30),
             ..link("a", 1)
         };
@@ -118,6 +128,18 @@ mod tests {
         );
         assert_eq!(links[0].address.port, 2);
         assert!(!links[0].is_silent());
+
+        // An older call says nothing new.
+        let older = Link {
+            called: at(15),
+            called_port: Some(53317),
+            ..link("a", 2)
+        };
+        learn(&mut links, older);
+        assert_eq!(
+            (links[0].called, links[0].called_port),
+            (at(20), Some(53318))
+        );
     }
 
     #[test]

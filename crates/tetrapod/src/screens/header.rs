@@ -4,14 +4,14 @@
 use crate::app::{App, Card, Edit, Message, Panel};
 use crate::engine::Door;
 use crate::engine::cause::{Cause, cause};
-use crate::engine::state::{Phase, Reception, Request, Search, Standing};
+use crate::engine::state::{Phase, Reception, Request, Search, Standing, Tunnel};
 use crate::i18n::{t, t_with};
 use crate::screens::cards::needs_room;
 use crate::ui::controls::{link, words};
 use crate::ui::plan::PROGRESS;
 use crate::ui::{Look, Plan};
 use crate::wording;
-use iced::widget::{Column, column, container, pin};
+use iced::widget::{Column, column, container, pin, row};
 use iced::{Element, Length, Padding};
 
 /// The way to the devices of a window without room for them.
@@ -84,11 +84,14 @@ fn told(app: &App, cause: Cause) -> Line {
             let see = Message::Open(Panel::Unencrypted(address.clone()));
             Line::new(Tone::Warning, text).link("see_solution", see)
         }
-        Cause::Tunnel { card } => {
-            Line::new(Tone::Warning, t_with("tunnel_line", &[("card", &card)]))
+        Cause::Tunnel(tunnel) => {
+            let (tone, key) = match tunnel {
+                Tunnel::Tailscale => (Tone::Plain, "tailscale_line"),
+                Tunnel::Other => (Tone::Warning, "tunnel_line"),
+            };
+            Line::new(tone, t_with(key, &[("nobody", &nobody(app))]))
         }
-        // Devices that are known and away are drawn: they were not lost.
-        Cause::Nobody => Line::new(Tone::Plain, t(nobody(app))),
+        Cause::Nobody => Line::new(Tone::Plain, nobody(app)),
     }
 }
 
@@ -174,12 +177,13 @@ fn hint(app: &App) -> Line {
     })
 }
 
-pub fn nobody(app: &App) -> &'static str {
+pub fn nobody(app: &App) -> String {
+    // Devices that are known and away are drawn: they were not lost.
     let has_any = app.state.devices.iter().any(|device| device.kept);
     match (has_any, app.state.knocked) {
-        (true, _) => "nobody_here",
-        (false, 0) => "nobody_found",
-        (false, _) => "nobody_anywhere",
+        (true, _) => t("nobody_here").to_string(),
+        (false, 0) => t("nobody_found").to_string(),
+        (false, count) => t_with("nobody_anywhere", &[("count", &count.to_string())]),
     }
 }
 
@@ -298,7 +302,6 @@ pub fn is_alone(app: &App) -> bool {
 
 /// What to do when nothing is found, the easiest first.
 pub fn guide<'a>(app: &App, look: &Look, plan: &Plan, width: f32) -> Element<'a, Message> {
-    let say = |text: String| words(look, text, 12.0, look.muted);
     let state = &app.state;
     let knows_anyone = state
         .devices
@@ -306,36 +309,51 @@ pub fn guide<'a>(app: &App, look: &Look, plan: &Plan, width: f32) -> Element<'a,
         .any(|device| matches!(device.standing, Standing::Known(_)));
     // One that is there and has to be changed first says so above.
     let is_found = !state.unencrypted.is_empty();
-    let phone = (!is_found).then(|| say(t("guide_phone").to_string()));
-    let favourite = (!is_found && !knows_anyone)
-        .then(|| say(t_with("guide_favourite", &[("name", &state.me.name)])));
-    let never_reached = !state.reached && state.reached_before.is_none();
-    let firewall = (state.firewall.is_some() && never_reached).then(|| {
+    let mut steps = Vec::new();
+    if !is_found {
+        steps.push(t("guide_phone").to_string());
+        if !knows_anyone {
+            steps.push(t_with("guide_favourite", &[("name", &state.me.name)]));
+        }
+    }
+    let is_numbered = steps.len() > 1;
+    let steps = steps.into_iter().enumerate().map(|(index, step)| {
+        let number = is_numbered.then(|| words(look, format!("{}.", index + 1), 12.0, look.muted));
+        let step = words(look, step, 12.0, look.text).width(Length::Fill);
+        row![].push(number).push(step).spacing(look.px(6.0)).into()
+    });
+    let steps = Column::with_children(steps).spacing(look.px(8.0));
+
+    // Not the reason why nobody is found: lower, and in a quieter colour.
+    let is_closed = state.firewall.is_some() && !state.was_ever_reached();
+    let firewall = is_closed.then(|| {
         column![
-            say(t("guide_firewall").to_string()),
+            words(look, t("guide_firewall"), 12.0, look.muted),
             link(look, t("see_solution"), Message::Open(Panel::Firewall)),
         ]
     });
+    let report = link(look, t("report_open"), Message::Open(Panel::Report));
+    let below = column![].push(firewall).push(report);
     column![
-        phone,
-        favourite,
-        links(look, plan),
-        firewall,
-        link(look, t("report_open"), Message::Open(Panel::Report)),
+        steps,
+        links(look, plan, "search_again"),
+        below
+            .spacing(look.px(6.0))
+            .padding(Padding::ZERO.top(look.px(14.0))),
     ]
-    .spacing(look.px(10.0))
+    .spacing(look.px(8.0))
     .width(width)
     .into()
 }
 
 /// The ways to search again. The circle with a plus is one of them, in a window
 /// that has a place for it.
-fn links<'a>(look: &Look, plan: &Plan) -> Column<'a, Message> {
+fn links<'a>(look: &Look, plan: &Plan, search: &'static str) -> Column<'a, Message> {
     let address = plan
         .plus()
         .is_none()
         .then(|| link(look, t("address"), Message::Open(Panel::Address)));
-    column![link(look, t("search_again"), Message::Search)].push(address)
+    column![link(look, t(search), Message::Search)].push(address)
 }
 
 /// The quiet links at the bottom left, once there are devices.
@@ -346,14 +364,20 @@ pub fn footer<'a>(app: &App, look: &Look, plan: &Plan) -> Option<Element<'a, Mes
     }
     let (_, bottom) = plan.card_margins();
     let y = plan.window.height - bottom - look.px(if plan.plus().is_some() { 24.0 } else { 48.0 });
-    Some(pin(links(look, plan)).x(plan.margin).y(y).into())
+    // The user asks for every address of the network, which the search by itself
+    // can have left out.
+    Some(
+        pin(links(look, plan, "search_others"))
+            .x(plan.margin)
+            .y(y)
+            .into(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::demo::{app, calm, with_globals};
-    use crate::engine::firewall;
+    use crate::app::demo::{app, calm, firewall, with_globals};
 
     #[test]
     fn what_is_wrong_stands_alone_above_the_devices() {
@@ -361,7 +385,7 @@ mod tests {
             let mut state = calm();
             assert!(aside(&app(state.clone())).is_some_and(|line| line.text == t("no_drop")));
 
-            state.firewall = Some(firewall::help(&[], 53317, 53317));
+            state.firewall = Some(firewall());
             state.reached = false;
             assert!(aside(&app(state.clone())).is_some_and(|line| line.tone == Tone::Warning));
 

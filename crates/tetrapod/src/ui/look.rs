@@ -39,6 +39,7 @@ pub struct Look {
     pub accent: Color,
     pub error: Color,
     pub warning: Color,
+    pub success: Color,
 }
 
 impl Look {
@@ -127,6 +128,7 @@ impl Look {
             accent: palette.accent_blue,
             error: shown(palette.error, 4.5, 7.0),
             warning: shown(palette.warning, 4.5, 7.0),
+            success: shown(palette.success, 4.5, 7.0),
         }
     }
 

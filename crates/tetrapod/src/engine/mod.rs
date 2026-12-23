@@ -17,6 +17,8 @@ pub mod fingerprint;
 pub mod firewall;
 mod hub;
 mod identity;
+#[cfg(test)]
+pub mod invented;
 mod journal;
 pub mod known;
 mod landing;
@@ -42,7 +44,7 @@ pub use send::LONGEST_MESSAGE;
 pub use settings::{Door, Settings, USUAL_PORT};
 pub use state::{Event, State};
 
-use computer::{Computer, ThisComputer};
+use computer::Computer;
 use futures_util::Stream;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -71,6 +73,11 @@ impl Places {
 
     fn known(&self) -> PathBuf {
         self.folder.join("known.json")
+    }
+
+    /// The rules of the firewall whose commands were copied.
+    fn copied(&self) -> PathBuf {
+        self.folder.join("firewall.json")
     }
 
     /// The hidden folders of transfers that are not over.
@@ -119,13 +126,13 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(places: Places, settings: Settings) -> Self {
+    pub fn new(places: Places, settings: Settings, computer: Arc<dyn Computer>) -> Self {
         Self {
             places,
             settings,
             patience: Patience::default(),
             others_port: USUAL_PORT,
-            computer: Arc::new(ThisComputer),
+            computer,
         }
     }
 }
@@ -141,6 +148,7 @@ pub(crate) enum Command {
     Watched(bool),
     Sit(Fingerprint, u8),
     Report,
+    RulesCopied,
     AddAddress(String),
     Add(Vec<PathBuf>),
     Remove(u64),
@@ -230,8 +238,9 @@ impl Engine {
     }
 
     /// Says whether someone looks at the radar. It begins with a search, which
-    /// ends with every address of the network when nobody has answered: once for
-    /// each network, and never while nobody looks.
+    /// ends with every address of the network when the call may not have been
+    /// enough: once an hour at most for each network, and never while nobody
+    /// looks.
     pub fn watched(&self, is_watched: bool) {
         self.order(Command::Watched(is_watched));
     }
@@ -244,6 +253,12 @@ impl Engine {
     /// Writes the report for someone who helps. Answered by [`Event::Report`].
     pub fn report(&self) {
         self.order(Command::Report);
+    }
+
+    /// The user copied the commands that open the firewall. What undoes them is
+    /// shown from then on, even once the port or the network is another one.
+    pub fn rules_copied(&self) {
+        self.order(Command::RulesCopied);
     }
 
     /// Looks for a device at an address the user typed. Answered by

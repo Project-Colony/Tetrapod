@@ -7,23 +7,25 @@ mod incoming;
 mod outgoing;
 mod radar;
 
+use super::address::Address;
 use super::computer::Computer;
 use super::failure::Failure;
-use super::firewall::{self, FirewallHelp, Opening};
+use super::firewall::{self, FirewallHelp, Opening, Rule};
 use super::identity::Identity;
 use super::journal::{Journal, Step};
 use super::known::{Accept, Known, KnownDevice};
 use super::link::{self, Link};
-use super::network::{Card, CardKind};
+use super::network::{self, Card, CardKind};
 use super::parcel::Preparing;
 use super::report::{self, Facts};
 use super::send::{Cargo, News};
 use super::state::{
     Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Search, Standing, State, Transfer,
-    Unencrypted,
+    Tunnel, Unencrypted,
 };
 use super::{
-    Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, clean, landing, sleep,
+    Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, clean, files, landing,
+    sleep,
 };
 use futures_util::StreamExt;
 use incoming::{Pending, Receiving};
@@ -36,7 +38,7 @@ use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType}
 use outgoing::Sending;
 use radar::{Radar, Visit};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -77,18 +79,22 @@ pub enum Note {
         file: String,
         result: Result<PathBuf, Failure>,
     },
-    /// The search that began as this round is over. `plain` are the devices
-    /// without encryption of the one before that are still there.
+    /// The search that began as this round is over. Of the devices without
+    /// encryption that were `asked`, `plain` are still there.
     SearchOver {
         round: u64,
+        asked: Vec<Address>,
         plain: Vec<Unencrypted>,
     },
+    /// So many addresses were tried in each of these neighbourhoods.
     KnockingOver {
         round: u64,
+        tried: Vec<(Ipv4Addr, u16)>,
         plain: Vec<Unencrypted>,
     },
     Zones(Vec<Opening>),
     Typed {
+        round: u64,
         typed: String,
         visit: Visit,
     },
@@ -113,13 +119,16 @@ struct Hub {
     places: Places,
     patience: Patience,
     settings: Settings,
-    /// The port has to be opened again, once nothing is being received.
+    /// The port and the search have to be opened again, once nothing is being
+    /// received: after a sleep or on another network the old sockets can be deaf.
     reopen: bool,
     identity: Arc<Identity>,
     computer: Arc<dyn Computer>,
     cards: Vec<Card>,
     /// The networks of this computer, with their zone. Empty without firewalld.
     openings: Vec<Opening>,
+    /// What the user may have let through the firewall, on every network.
+    copied: Vec<Rule>,
     journal: Journal,
     /// When the clocks were last compared.
     clocks: (SystemTime, std::time::Instant),
@@ -139,7 +148,9 @@ struct Hub {
     /// The tasks that tell a device its transfer is over.
     goodbyes: JoinSet<()>,
     next_id: u64,
-    reached: bool,
+    /// The port a device of the local network came to since this network is
+    /// there: a firewall can let that one in and no other.
+    reached: Option<u16>,
     /// The last thing that could not be written, until it can.
     trouble: Option<Failure>,
     notes: Notes,
@@ -223,6 +234,10 @@ pub async fn run(
     if let Some(why) = damaged {
         let _ = events.send(Event::Trouble(why));
     }
+    let copied = files::load(&places.copied()).unwrap_or_else(|error| {
+        tracing::warn!("cannot read the rules that were copied: {error}");
+        None
+    });
     let mut hub = Hub {
         places,
         patience,
@@ -232,6 +247,7 @@ pub async fn run(
         cards: computer.cards(),
         computer,
         openings: Vec::new(),
+        copied: copied.unwrap_or_default(),
         journal: Journal::default(),
         clocks: (SystemTime::now(), std::time::Instant::now()),
         woke: None,
@@ -247,7 +263,7 @@ pub async fn run(
         cargoes: HashMap::new(),
         goodbyes: JoinSet::new(),
         next_id: 1,
-        reached: false,
+        reached: None,
         trouble: None,
         notes,
         inbox,
@@ -326,6 +342,7 @@ impl Hub {
                 self.report(sat);
             }
             Command::Report => self.write_report(),
+            Command::RulesCopied => self.rules_copied(),
             Command::AddAddress(typed) => self.look_at(typed),
             Command::Add(paths) => self.parcel.add(&paths, &self.notes),
             Command::Remove(item) => self.parcel.remove(item),
@@ -370,10 +387,22 @@ impl Hub {
                 file,
                 result,
             } => self.arrived(transfer, &file, result),
-            Note::SearchOver { round, plain } => self.search_over(round, plain),
-            Note::KnockingOver { round, plain } => self.knocking_over(round, plain),
+            Note::SearchOver {
+                round,
+                asked,
+                plain,
+            } => self.search_over(round, &asked, plain),
+            Note::KnockingOver {
+                round,
+                tried,
+                plain,
+            } => self.knocking_over(round, tried, plain),
             Note::Zones(openings) => self.openings = openings,
-            Note::Typed { typed, visit } => self.typed(typed, visit),
+            Note::Typed {
+                round,
+                typed,
+                visit,
+            } => self.typed(round, typed, visit),
             Note::Woke => self.woke().await,
             Note::Reopen => self.reopen = true,
             Note::SearchAgain => self.search(false).await,
@@ -452,8 +481,8 @@ impl Hub {
             tracing::info!("the network has changed");
             let networks = networks.len();
             self.journal.note(Step::NetworkChanged { networks });
-            self.reached = false;
-            self.start_again();
+            self.reached = None;
+            self.reopen = true;
         }
         has_moved
     }
@@ -464,18 +493,11 @@ impl Hub {
             tracing::info!("the computer woke up, searching again");
             self.woke = Some(std::time::Instant::now());
             self.journal.note(Step::Woke);
-            self.start_again();
+            self.reopen = true;
             if self.is_receiving() {
                 self.search(false).await;
             }
         }
-    }
-
-    /// Opens the port and the search again: the old sockets can be deaf. The
-    /// port waits for what is being received.
-    fn start_again(&mut self) {
-        self.radar.knocked = 0;
-        self.reopen = true;
     }
 
     fn lans(&self) -> impl Iterator<Item = &Card> {
@@ -554,6 +576,14 @@ impl Hub {
         };
     }
 
+    /// The port that is open.
+    fn port(&self) -> Option<u16> {
+        match self.reception {
+            Reception::Open { port } => Some(port),
+            _ => None,
+        }
+    }
+
     /// How this computer introduces itself in its requests.
     fn introduction(&self) -> RegisterDtoV2 {
         RegisterDtoV2 {
@@ -562,10 +592,7 @@ impl Hub {
             device_model: Some(model().to_string()),
             device_type: Some(DeviceType::Desktop),
             fingerprint: self.identity.fingerprint.as_str().to_string(),
-            port: match self.reception {
-                Reception::Open { port } => port,
-                _ => self.settings.port,
-            },
+            port: self.port().unwrap_or(self.settings.port),
             protocol: ProtocolType::Https,
             download: false,
         }
@@ -722,9 +749,7 @@ impl Hub {
         if let Some(chosen) = &self.settings.folder {
             return chosen.clone();
         }
-        let usual = dirs::download_dir()
-            .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
-            .unwrap_or_default();
+        let usual = self.computer.downloads();
         // The usual folder can be missing on a new account. One that was chosen
         // is not made: it may be on a disk that is not there.
         let _ = std::fs::create_dir_all(&usual);
@@ -742,8 +767,6 @@ impl Hub {
     }
 
     fn shown(&self) -> State {
-        let mut tunnels = self.cards.iter();
-        let tunnel = tunnels.find(|card| card.kind == CardKind::Tunnel);
         State {
             me: Me {
                 name: self.name(),
@@ -758,35 +781,74 @@ impl Hub {
             request: self.request.as_ref().map(Pending::shown),
             transfers: self.transfers.clone(),
             firewall: self.firewall_help(),
-            reached: self.reached,
+            reached: self.is_reached(),
             reached_before: self.reached_before(),
-            tunnel: tunnel.map(|card| card.name.clone()),
-            knocked: self.radar.knocked,
+            tunnel: self.tunnel(),
+            knocked: self.knocked(),
         }
+    }
+
+    /// The VPN that is on. The one that can be in the way, when there are two.
+    fn tunnel(&self) -> Option<Tunnel> {
+        let tunnels = self.cards.iter();
+        let tunnels = tunnels.filter(|card| card.kind == CardKind::Tunnel);
+        let kinds = tunnels.map(|card| match card.name.starts_with("tailscale") {
+            true => Tunnel::Tailscale,
+            false => Tunnel::Other,
+        });
+        kinds.max_by_key(|kind| *kind == Tunnel::Other)
+    }
+
+    /// What the firewall has to let in now.
+    fn rules(&self) -> Vec<Rule> {
+        let port = self.port().unwrap_or(self.settings.port);
+        firewall::rules(&self.openings, port, self.radar.others_port())
     }
 
     fn firewall_help(&self) -> Option<FirewallHelp> {
         let is_open = !self.openings.is_empty();
-        is_open
-            .then(|| firewall::help(&self.openings, self.settings.port, self.radar.others_port()))
+        is_open.then(|| firewall::help(&self.rules(), &self.copied))
+    }
+
+    fn rules_copied(&mut self) {
+        let rules = self.rules();
+        firewall::copy(&mut self.copied, rules);
+        let path = self.places.copied();
+        let saved = files::save(&path, &self.copied);
+        self.report(saved.map_err(|error| Failure::storage(&path, &error)));
+    }
+
+    /// Whether something at `host` is another device of the local network.
+    /// Containers and virtual machines are not, nor is what comes through a VPN:
+    /// they say nothing of what the firewall does to a phone. Nor does an IPv6
+    /// address, since the rules to show are for IPv4.
+    fn is_near(&self, host: &str) -> bool {
+        let address = host.parse::<Ipv4Addr>();
+        address.is_ok_and(|address| network::is_near(&self.cards, address))
     }
 
     /// A device came to this computer.
-    fn was_reached(&mut self) {
-        if !std::mem::replace(&mut self.reached, true) {
+    fn was_reached(&mut self, from: IpAddr) {
+        if self.is_near(&from.to_string()) && self.reached != self.port() {
+            self.reached = self.port();
             self.journal.note(Step::Reached);
         }
     }
 
-    /// When a known device last came to this computer on one of the networks it
-    /// is on now.
+    /// Whether a device came to the port that is open now.
+    fn is_reached(&self) -> bool {
+        self.reached.is_some() && self.reached == self.port()
+    }
+
+    /// When a known device last came to this port, on one of the networks this
+    /// computer is on now.
     fn reached_before(&self) -> Option<SystemTime> {
-        let is_here = |link: &&Link| {
-            let host = link.address.host.parse::<Ipv4Addr>();
-            host.is_ok_and(|host| self.lans().any(|lan| lan.contains(host)))
-        };
+        let port = self.port()?;
         let links = self.known.all().iter().flat_map(|device| &device.links);
-        links.filter(is_here).filter_map(|link| link.called).max()
+        links
+            .filter(|link| link.called_port == Some(port) && self.is_near(&link.address.host))
+            .filter_map(|link| link.called)
+            .max()
     }
 
     fn write_report(&self) {

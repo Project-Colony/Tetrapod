@@ -1,12 +1,14 @@
 //! Help to reach the other devices: an address, the firewall, the certificate.
 
 use super::{Desk, Sheet};
-use crate::app::{ADDRESS, CARD, Knock, Message};
+use crate::app::{ADDRESS, App, CARD, Knock, Message};
+use crate::engine::firewall::FirewallHelp;
 use crate::engine::state::Reception;
 use crate::i18n::{t, t_with};
 use crate::screens::header;
-use crate::ui::controls::{field, outline, pill, plain, sample};
+use crate::ui::controls::{bold, field, outline, pill, plain, sample};
 use crate::wording;
+use iced::Element;
 
 pub fn address<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let look = &desk.look;
@@ -50,32 +52,32 @@ pub fn firewall<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .spacing(look.px(7.0))
         .push(desk.head(t("firewall_title"), Message::ClosePanel));
     let Some(help) = &state.firewall else {
-        let key = if state.reached {
-            "firewall_works"
+        let said = if state.reached {
+            works(desk)
         } else {
-            "firewall_none"
+            desk.below(t(no_rules(app)))
         };
         return Sheet {
-            content: content.push(desk.below(t(key))),
+            content: content.push(said),
             warns: false,
         };
     };
 
     let lines = if app.undo { &help.undo } else { &help.open };
-    let copy = Message::Copy(lines.join("\n"));
     let toggle = |key| plain(look, t(key), Some(Message::Undo));
     let content = if app.undo {
         content
-            .push(desk.below(t("firewall_undo_desc")))
+            .push(desk.below(t(undo_desc(help))))
             .push(desk.scrolled(sample(look, lines, 11.0)))
-            .push(desk.actions([pill(look, t("copy"), Some(copy)).id(CARD), toggle("back")]))
-    } else if state.reached {
-        content
-            .push(desk.below(t("firewall_works")))
             .push(desk.actions([
-                pill(look, t("close"), Some(Message::ClosePanel)).id(CARD),
-                toggle("firewall_undo"),
+                pill(look, t("copy"), Some(Message::Copy(lines.join("\n")))).id(CARD),
+                toggle("back"),
             ]))
+    } else if state.reached {
+        content.push(works(desk)).push(desk.actions([
+            pill(look, t("close"), Some(Message::ClosePanel)).id(CARD),
+            toggle("firewall_undo"),
+        ]))
     } else {
         let before = state.reached_before.map(|when| {
             let when = wording::since(app.now, when);
@@ -86,13 +88,36 @@ pub fn firewall<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             .push(desk.scrolled(sample(look, lines, 11.0)))
             .push(before.unwrap_or_else(|| desk.below(t("firewall_after"))))
             .push(desk.actions([
-                pill(look, t("copy"), Some(copy)).id(CARD),
+                pill(look, t("copy"), Some(Message::CopyRules)).id(CARD),
                 toggle("firewall_undo"),
             ]))
     };
     Sheet {
         content,
         warns: false,
+    }
+}
+
+/// What the user waited for.
+fn works<'a>(desk: &Desk<'a>) -> Element<'a, Message> {
+    bold(&desk.look, t("firewall_works"), 14.0, desk.look.success).into()
+}
+
+/// Why there is no command to show.
+pub fn no_rules(app: &App) -> &'static str {
+    if app.state.me.addresses.is_empty() {
+        "no_network"
+    } else {
+        "firewall_none"
+    }
+}
+
+/// The rules of another port or another network are among those to undo.
+pub fn undo_desc(help: &FirewallHelp) -> &'static str {
+    if help.undo.len() > help.open.len() {
+        "firewall_undo_older"
+    } else {
+        "firewall_undo_desc"
     }
 }
 
@@ -120,7 +145,7 @@ pub fn guide<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let content = desk
         .column()
         .spacing(look.px(7.0))
-        .push(desk.head(t(header::nobody(desk.app)), Message::ClosePanel))
+        .push(desk.head(&header::nobody(desk.app), Message::ClosePanel))
         .push(header::guide(desk.app, look, &desk.plan, desk.width));
     Sheet {
         content,

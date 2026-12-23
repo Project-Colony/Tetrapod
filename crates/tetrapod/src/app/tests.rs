@@ -3,7 +3,7 @@
 
 use super::demo::{self, LAPTOP, PHONE, TABLET, app, fingerprint, show, with_globals};
 use super::driver::Driver;
-use super::{App, Card, Edit, Knock, Message, Panel, Spot, control};
+use super::{App, Card, Edit, Knock, LOOK_AROUND, Message, Page, Panel, Spot, TRY_AGAIN, control};
 use crate::desktop::clipboard::Copied;
 use crate::desktop::files::Picked;
 use crate::desktop::{About, Choice, Desk, Order, Said};
@@ -512,6 +512,38 @@ fn a_taken_port_is_left_for_another_in_one_click() {
 }
 
 #[test]
+fn the_card_of_the_firewall_makes_the_devices_try() {
+    with_globals(|| {
+        let closed = || State {
+            firewall: Some(demo::firewall()),
+            reached: false,
+            ..demo::calm()
+        };
+        let mut bench = Bench::new(closed());
+        assert_eq!(bench.app().looks_every(), LOOK_AROUND);
+        bench.update(Message::Open(Panel::Firewall));
+        assert_eq!(bench.app().looks_every(), TRY_AGAIN);
+        // The rules are remembered by the copy, not by a look at them.
+        assert_eq!(bench.asked(), []);
+        bench.update(Message::CopyRules);
+        assert_eq!(bench.asked(), [Command::RulesCopied]);
+
+        bench.state(State {
+            reached: true,
+            ..closed()
+        });
+        assert_eq!(bench.app().looks_every(), LOOK_AROUND);
+        // The commands are in Preferences too.
+        bench.state(closed());
+        bench.update(Message::ClosePanel);
+        bench.update(Message::Edit(Edit::Category(Page::NETWORK)));
+        assert_eq!(bench.app().looks_every(), TRY_AGAIN);
+        bench.update(Message::TogglePreferences);
+        assert_eq!(bench.app().looks_every(), LOOK_AROUND);
+    });
+}
+
+#[test]
 fn a_report_is_read_before_it_is_copied() {
     with_globals(|| {
         let mut bench = Bench::new(demo::alone());
@@ -708,9 +740,21 @@ fn an_address_is_tried_and_its_failure_is_told_where_it_was_typed() {
         });
         assert_eq!(bench.app().address_state, Knock::Failed(why));
         assert!(bench.app().notice.is_none());
-        bench.event(Event::Added(demo::peer(PHONE)));
+        let added = |standing| Event::Added {
+            peer: demo::peer(PHONE),
+            standing,
+        };
+        bench.event(added(Standing::Unknown));
         assert_eq!(bench.app().panel, None);
         assert!(bench.app().address.is_empty());
+        let notice = bench.app().notice.clone().unwrap();
+        assert!(!notice.is_error);
+
+        // One with the name of another does not stay, and is not good news.
+        bench.event(added(Standing::Impostor { known_as: None }));
+        let warning = bench.app().notice.clone().unwrap();
+        assert!(warning.is_error);
+        assert_ne!(warning.text, notice.text);
     });
 }
 

@@ -196,7 +196,7 @@ fn is_news(before: &KnownDevice, now: &KnownDevice) -> bool {
     };
     let same_ways = before.links.len() == now.links.len()
         && before.links.iter().zip(&now.links).all(|(before, now)| {
-            before.address == now.address
+            (&before.address, before.called_port) == (&now.address, now.called_port)
                 && !is_old(before.answered, now.answered)
                 && !is_old(before.called, now.called)
         });

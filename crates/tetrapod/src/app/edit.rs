@@ -33,6 +33,9 @@ pub struct Page {
 }
 
 impl Page {
+    /// The index of the category about the network.
+    pub const NETWORK: usize = 5;
+
     /// The port typed, if it is one that a user can take.
     pub fn valid_port(&self) -> Option<u16> {
         let port = self.port.trim().parse::<u16>().ok()?;

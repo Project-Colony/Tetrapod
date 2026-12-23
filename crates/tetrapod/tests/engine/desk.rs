@@ -43,12 +43,16 @@ pub struct Place {
 }
 
 impl Place {
-    /// On the loopback, as if other computers were there.
+    /// On the loopback, as if 127.0.0.1 were another computer.
     pub fn connect(&self) {
+        self.connect_to(Ipv4Addr::new(127, 0, 0, 2), 8);
+    }
+
+    pub fn connect_to(&self, address: Ipv4Addr, prefix: u8) {
         *self.cards.lock().unwrap() = vec![Card {
             name: "eth0".to_string(),
-            address: Ipv4Addr::LOCALHOST,
-            prefix: 8,
+            address,
+            prefix,
             kind: CardKind::Wired,
         }];
     }
@@ -73,6 +77,10 @@ impl Computer for Place {
             wakes.notified().await;
             Some(((), wakes))
         }))
+    }
+
+    fn downloads(&self) -> PathBuf {
+        unreachable!("the settings of the tests have a folder")
     }
 }
 
@@ -115,14 +123,14 @@ impl Desk {
             port: 0,
             ..Settings::default()
         };
-        let mut setup = Setup::new(Places::inside(&root.path().join("data")), settings);
+        let place = Arc::new(Place::default());
+        let places = Places::inside(&root.path().join("data"));
+        let mut setup = Setup::new(places, settings, place.clone());
         setup.patience.search = Duration::from_millis(100);
         // Each on its own, or the tests would find each other, or a LocalSend
         // that runs on this machine.
         static OTHERS_PORT: AtomicU16 = AtomicU16::new(20_000);
         setup.others_port = OTHERS_PORT.fetch_add(1, Ordering::Relaxed);
-        let place = Arc::new(Place::default());
-        setup.computer = place.clone();
         change(&mut setup);
         let settings = setup.settings.clone();
         let (engine, updates) = Engine::start(setup).unwrap();
@@ -221,7 +229,7 @@ impl Desk {
     pub async fn meet(&mut self, port: u16) -> Peer {
         self.engine.add_address(format!("127.0.0.1:{port}"));
         self.event(|event| match event {
-            Event::Added(peer) => Some(peer.clone()),
+            Event::Added { peer, .. } => Some(peer.clone()),
             Event::NotFound { why, .. } => panic!("not found: {why:?}"),
             _ => None,
         })
@@ -371,6 +379,19 @@ impl Phone {
             protocol: ProtocolType::Https,
             download: false,
         }
+    }
+
+    /// Answers the call of the desk, and says how it can be reached.
+    pub async fn register(&self, protocol: ProtocolType, port: u16) {
+        let info = RegisterDtoV2 {
+            protocol,
+            port,
+            ..self.info()
+        };
+        let answer = self
+            .client
+            .register(ProtocolType::Https, "127.0.0.1", self.port, info);
+        assert!(answer.await.is_ok());
     }
 
     pub async fn offer(&self, files: Vec<FileDto>) -> Result<Option<Session>, u16> {

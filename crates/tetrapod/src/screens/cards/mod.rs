@@ -7,6 +7,7 @@ mod reach;
 mod request;
 mod write;
 
+pub use reach::{no_rules, undo_desc};
 pub use request::{impostor_warning, is_warned};
 
 use crate::app::{App, CARD, Card, Message, Panel};

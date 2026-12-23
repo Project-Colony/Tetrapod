@@ -138,7 +138,7 @@ fn shown(cause: Option<Cause>) -> &'static str {
         Some(Cause::PortTaken { .. }) => "port taken",
         Some(Cause::Firewall) => "probably the firewall",
         Some(Cause::Unencrypted { .. }) => "a device without encryption",
-        Some(Cause::Tunnel { .. }) => "nobody, a VPN is on",
+        Some(Cause::Tunnel(_)) => "nobody, a VPN is on",
         Some(Cause::Nobody) => "nobody",
     }
 }
@@ -213,12 +213,12 @@ fn ago(now: SystemTime, when: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::demo;
     use crate::engine::address::Address;
-    use crate::engine::firewall::{Opening, help};
+    use crate::engine::firewall::{Opening, help, rules};
+    use crate::engine::invented as made;
     use crate::engine::journal::Step;
     use crate::engine::known::Accept;
-    use crate::engine::state::{Me, Unencrypted};
+    use crate::engine::state::{Me, Tunnel, Unencrypted};
     use crate::engine::{Failure, Fingerprint};
     use std::time::Duration;
 
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn nothing_in_it_says_who_or_where() {
-        let now = demo::now();
+        let now = made::now();
         let fingerprint = Fingerprint::parse(&"B7D2".repeat(16)).unwrap();
         let link = |host: &str| Link {
             answered: Some(now - Duration::from_secs(5)),
@@ -251,7 +251,7 @@ mod tests {
             standing: Standing::Impostor {
                 known_as: Some("Ada's tablet".to_string()),
             },
-            ..demo::device(demo::PHONE)
+            ..made::device(made::PHONE)
         };
         let mut known = device.clone();
         known.standing = Standing::Known(Accept::Always);
@@ -273,10 +273,10 @@ mod tests {
                 address: "192.168.7.99".to_string(),
                 port: 53317,
             }],
-            firewall: Some(help(&openings, 41_235, 53317)),
-            tunnel: Some("wg-ada".to_string()),
+            firewall: Some(help(&rules(&openings, 41_235, 53317), &[])),
+            tunnel: Some(Tunnel::Other),
             reached: false,
-            ..demo::alone()
+            ..made::alone()
         };
         let card = |name: &str, address: [u8; 4], kind| Card {
             name: name.to_string(),

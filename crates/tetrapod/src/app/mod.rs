@@ -21,6 +21,7 @@ pub use edit::{Edit, Page};
 pub use keys::control;
 pub use seats::Spot;
 
+use crate::computer::{self, ThisComputer};
 use crate::desktop::clipboard::{self, Copied};
 use crate::desktop::files::{self, Picked};
 use crate::desktop::{About, Desk, Said};
@@ -49,6 +50,9 @@ const SENT: Duration = Duration::from_secs(8);
 const MAKES_ROOM: Duration = Duration::from_millis(220);
 /// How often an open window learns who has come and who has left.
 const LOOK_AROUND: Duration = Duration::from_secs(150);
+/// The same while the user opens the firewall and waits to see it work. Longer
+/// than a search, which would be cut by the next one.
+const TRY_AGAIN: Duration = Duration::from_secs(8);
 /// A request cannot be answered in its first moments: the card may come under a
 /// click or a key that was for something else.
 const TOO_SOON: Duration = Duration::from_millis(800);
@@ -228,6 +232,8 @@ pub enum Message {
     CopyLetter,
     CloseLetter,
     Copy(String),
+    /// Copies the commands that open the firewall.
+    CopyRules,
     ShowFolder(PathBuf),
 }
 
@@ -297,8 +303,9 @@ impl App {
 
     fn start_engine(&mut self) -> Task<Message> {
         let settings = self.prefs.transfers.clone();
-        let started =
-            places::engine().and_then(|places| Engine::start(Setup::new(places, settings)));
+        let computer = Arc::new(ThisComputer);
+        let started = places::engine()
+            .and_then(|places| Engine::start(Setup::new(places, settings, computer)));
         match started {
             Ok((engine, updates)) => {
                 self.engine = Some(engine);
@@ -507,13 +514,22 @@ impl App {
             Message::CloseLetter => {
                 self.letters.pop_front();
             }
-            Message::Copy(text) => {
-                let copy = iced::clipboard::write(text);
-                return Task::batch([copy, self.say(t("copied").to_string())]);
+            Message::Copy(text) => return self.copy(text),
+            Message::CopyRules => {
+                if let Some(help) = &self.state.firewall {
+                    let commands = help.open.join("\n");
+                    self.tell(Engine::rules_copied);
+                    return self.copy(commands);
+                }
             }
             Message::ShowFolder(folder) => self.show_folder(&folder),
         }
         Task::none()
+    }
+
+    fn copy(&mut self, text: String) -> Task<Message> {
+        let copy = iced::clipboard::write(text);
+        Task::batch([copy, self.say(t("copied").to_string())])
     }
 
     /// Gives an order to the engine, if there is one.
@@ -761,11 +777,17 @@ impl App {
                 Task::none()
             }
             Event::Finished(transfer) => self.finished(&transfer),
-            Event::Added(peer) => {
+            Event::Added { peer, standing } => {
                 self.address.clear();
                 self.address_state = Knock::Idle;
                 self.panel.take_if(|panel| *panel == Panel::Address);
-                self.say(t_with("address_added", &[("name", &peer.name)]))
+                let name = [("name", peer.name.as_str())];
+                if matches!(standing, Standing::Impostor { .. }) {
+                    self.fail(t_with("address_impostor", &name));
+                    Task::none()
+                } else {
+                    self.say(t_with("address_added", &name))
+                }
             }
             Event::NotFound { why, .. } => {
                 if self.panel == Some(Panel::Address) {
@@ -856,9 +878,9 @@ impl App {
     }
 
     /// The folder where files arrive.
-    pub fn received_folder(&self) -> Option<PathBuf> {
+    pub fn received_folder(&self) -> PathBuf {
         let chosen = self.prefs.transfers.folder.clone();
-        chosen.or_else(dirs::download_dir).or_else(dirs::home_dir)
+        chosen.unwrap_or_else(computer::downloads)
     }
 
     /// Where the files of a request go if it is accepted now.
@@ -887,13 +909,25 @@ impl App {
         self.last_frame = (self.aside != goal).then_some(now);
     }
 
+    /// How often to look for the devices again. Each time they are called, and
+    /// their answer comes in through the firewall.
+    fn looks_every(&self) -> Duration {
+        let shows_rules = if self.page.open {
+            self.page.category == Page::NETWORK
+        } else {
+            self.panel == Some(Panel::Firewall)
+        };
+        let waits = shows_rules && self.state.firewall.is_some() && !self.state.reached;
+        if waits { TRY_AGAIN } else { LOOK_AROUND }
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let mut all = vec![
             iced::event::listen_raw(windows::event),
             keyboard::listen().map(Message::Key),
         ];
         if self.window.is_some() {
-            all.push(iced::time::every(LOOK_AROUND).map(|_| Message::LookAround));
+            all.push(iced::time::every(self.looks_every()).map(|_| Message::LookAround));
         }
         if self.aside != self.aside_goal() {
             all.push(window::frames().map(Message::Frame));

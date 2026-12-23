@@ -38,9 +38,7 @@ impl App {
                 Task::batch([closed, self.come_forward()])
             }
             Said::OpenReceived => {
-                if let Some(folder) = self.received_folder() {
-                    self.show_folder(&folder);
-                }
+                self.show_folder(&self.received_folder());
                 Task::none()
             }
             Said::Quit | Said::Chosen(_, Choice::Quit) => self.quit(),
@@ -67,10 +65,8 @@ impl App {
                 };
                 let folder = transfer
                     .and_then(|one| one.folder.clone())
-                    .or_else(|| self.received_folder());
-                if let Some(folder) = folder {
-                    self.show_folder(&folder);
-                }
+                    .unwrap_or_else(|| self.received_folder());
+                self.show_folder(&folder);
                 Task::none()
             }
         }
@@ -218,7 +214,7 @@ fn notice(event: &Event) -> Option<Notice> {
         Event::Asked(_)
         | Event::Withdrawn(_)
         | Event::NotAdded { .. }
-        | Event::Added(_)
+        | Event::Added { .. }
         | Event::NotFound { .. }
         | Event::Report(_) => None,
     }

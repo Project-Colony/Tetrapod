@@ -1,7 +1,7 @@
 //! The Preferences page: the categories of the Colony kit, then what comes in,
 //! the known devices and the network.
 
-use super::cards::impostor_warning;
+use super::cards::{impostor_warning, no_rules, undo_desc};
 use super::name;
 use crate::app::{App, Edit, Message, Panel};
 use crate::desktop::startup::{self, OwnFile};
@@ -82,7 +82,7 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         2 => kit.accessibility().into(),
         3 => page.reception(),
         4 => page.devices(),
-        5 => page.network(),
+        crate::app::Page::NETWORK => page.network(),
         _ => page.about(),
     };
     let own = [
@@ -198,8 +198,12 @@ impl<'a> Page<'a> {
 
     /// Lines for a terminal or a file, with a button that copies them.
     fn sample(&self, lines: &[String]) -> Element<'a, Message> {
+        self.sample_with(lines, Message::Copy(lines.join("\n")))
+    }
+
+    fn sample_with(&self, lines: &[String], copy: Message) -> Element<'a, Message> {
         let look = &self.look;
-        let copy = outline(look, t("copy"), Some(Message::Copy(lines.join("\n"))));
+        let copy = outline(look, t("copy"), Some(copy));
         row![
             container(sample(look, lines, 12.0)).width(Length::Fill),
             copy
@@ -308,7 +312,7 @@ impl<'a> Page<'a> {
         });
 
         let change = Some(Message::Edit(Edit::PickFolder));
-        let folder = app.received_folder().map(|it| it.display().to_string());
+        let folder = app.received_folder().display().to_string();
         let usual = settings.folder.is_some().then(|| {
             let usual = Message::Edit(Edit::UsualFolder);
             link(look, t("usual_folder"), usual)
@@ -319,7 +323,7 @@ impl<'a> Page<'a> {
                 "reception_folder_desc",
                 outline(look, t("change"), change),
             ),
-            words(look, folder.unwrap_or_default(), 13.0, look.text),
+            words(look, folder, 13.0, look.text),
         ]
         .push(usual)
         .spacing(4);
@@ -433,13 +437,13 @@ impl<'a> Page<'a> {
         let firewall: Element<'a, Message> = match &app.state.firewall {
             Some(help) => column![
                 self.say(t("firewall_desc")),
-                self.sample(&help.open),
-                self.say(t("firewall_undo_desc")),
+                self.sample_with(&help.open, Message::CopyRules),
+                self.say(t(undo_desc(help))),
                 self.sample(&help.undo),
             ]
             .spacing(8)
             .into(),
-            None => self.say(t("firewall_none")),
+            None => self.say(t(no_rules(app))),
         };
         let reception = column![words(look, reception, 13.0, look.text), self.say(reached)];
         self.heading("preferences_cat_network", "network_desc")

@@ -87,12 +87,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("searching", "Recherche des appareils"),
     (
         "searching_neighbours",
-        "Essai de {count} adresses de votre réseau, une par une",
+        "Essai de {count} adresses de votre réseau",
     ),
     ("nobody_found", "Aucun appareil trouvé"),
     (
         "nobody_anywhere",
-        "Aucun appareil n’a répondu, à aucune adresse du réseau",
+        "Aucun appareil n’a répondu aux {count} adresses essayées",
     ),
     ("nobody_here", "Aucun de vos appareils n’est là"),
     ("what_to_do", "Que faire"),
@@ -120,7 +120,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "tunnel_line",
-        "Aucun appareil trouvé. Un VPN est actif ({card}), et certains cachent le réseau local. Coupez-le, puis cherchez à nouveau.",
+        "{nobody}. Si LocalSend est ouvert sur le téléphone, le VPN de cet ordinateur cache peut-être le réseau local\u{a0}: coupez-le, puis cherchez à nouveau.",
+    ),
+    (
+        "tailscale_line",
+        "{nobody}. Tailscale est actif\u{a0}: il ne cache le réseau local que si tout passe par un autre ordinateur (exit node).",
     ),
     (
         "door_nobody_line",
@@ -140,9 +144,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "guide_firewall",
-        "Un pare-feu tourne sur cet ordinateur. Pour recevoir, il faudra sans doute lui ouvrir un port.",
+        "Pour recevoir\u{a0}: un pare-feu tourne sur cet ordinateur, il faudra sans doute lui ouvrir un port.",
     ),
     ("search_again", "Chercher à nouveau"),
+    ("search_others", "Chercher plus loin"),
     // The cards
     ("close", "Fermer"),
     ("cancel", "Annuler"),
@@ -275,6 +280,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("address_waiting", "Essai de cette adresse"),
     ("address_add", "Ajouter"),
     ("address_added", "{name} est sur le radar et y restera."),
+    (
+        "address_impostor",
+        "{name} a répondu, mais avec un autre certificat que l’appareil connu qui porte ce nom. Il est en rouge sur le radar. Cliquez dessus pour décider.",
+    ),
     ("devices_title", "Appareils"),
     ("device_gone", "Appareil parti"),
     (
@@ -303,11 +312,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Il n’est pas sur le réseau en ce moment. Ouvrez-y LocalSend ou Tetrapod.",
     ),
     ("whole_code", "Empreinte de son certificat"),
-    ("way_out", "Il répond\u{a0}: {when}"),
+    ("way_out", "Dernière réponse\u{a0}: {when}"),
     ("way_out_silent", "Il ne répond plus, vu {when}"),
     ("way_out_never", "Il ne répond pas à cette adresse"),
     ("way_out_untried", "Pas encore essayée"),
-    ("way_in", "Il joint cet ordinateur\u{a0}: {when}"),
+    ("way_in", "Dernier appel reçu\u{a0}: {when}"),
     ("way_in_never", "Il n’a jamais joint cet ordinateur"),
     ("addresses_one", "{count} autre adresse"),
     ("addresses_many", "{count} autres adresses"),
@@ -327,7 +336,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "firewall_after",
-        "Cette carte vous dira quand un autre appareil y arrive.",
+        "Ensuite, gardez LocalSend ouvert sur le téléphone\u{a0}: Tetrapod l’appelle toutes les quelques secondes et dira ici quand ça marche.",
     ),
     (
         "firewall_before",
@@ -339,6 +348,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("firewall_undo", "Comment l’annuler"),
     ("firewall_undo_desc", "Pour l’annuler\u{a0}:"),
+    (
+        "firewall_undo_older",
+        "Pour l’annuler, avec les commandes copiées ici pour un autre port ou un autre réseau. En retirer une que vous n’avez pas lancée ne change rien.",
+    ),
     ("back", "Retour"),
     (
         "firewall_none",
@@ -349,7 +362,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("report_title", "Rapport"),
     (
         "report_desc",
-        "Pour demander de l’aide. Il contient les versions, le type des cartes réseau, celui des appareils, quand chacun a répondu et les derniers événements. Les noms, les adresses et les empreintes n’y sont pas.",
+        "Pour demander de l’aide. Il contient les versions, le système et le bureau, l’état du port, qui peut envoyer, la zone du pare-feu, le type des cartes réseau et des appareils, quand chacun a répondu et les derniers événements. Les noms, les adresses et les empreintes n’y sont pas.",
     ),
     ("report_copy", "Copier le rapport"),
     ("report_see", "Voir"),
@@ -514,11 +527,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("network_open", "Ouvert sur {addresses}, port {port}."),
     (
         "network_reached",
-        "Un appareil a joint cet ordinateur depuis le démarrage de Tetrapod.",
+        "Un appareil du réseau local a joint cet ordinateur sur ce port.",
     ),
     (
         "network_not_reached",
-        "Aucun appareil n’a joint cet ordinateur depuis le démarrage de Tetrapod.",
+        "Aucun appareil du réseau local n’a encore joint cet ordinateur sur ce port.",
     ),
     ("network_port", "Port"),
     (

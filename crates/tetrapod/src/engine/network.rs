@@ -157,6 +157,12 @@ impl Card {
         u32::from(address) & mask(self.prefix) == self.first()
     }
 
+    /// Names the part of its network that [`Card::neighbours`] gives.
+    pub fn neighbourhood(&self) -> Ipv4Addr {
+        let around = mask(self.prefix.max(NEIGHBOURHOOD));
+        Ipv4Addr::from(u32::from(self.address) & around)
+    }
+
     /// The addresses of its own network that end differently, 254 at most.
     /// Nothing outside of a private network, whatever its size.
     pub fn neighbours(&self) -> Vec<Ipv4Addr> {
@@ -171,6 +177,14 @@ impl Card {
             .map(Ipv4Addr::from)
             .collect()
     }
+}
+
+/// Whether another device has `address` on a network of these cards. A program
+/// that calls from this computer goes through no firewall, whatever the address
+/// it uses.
+pub fn is_near(cards: &[Card], address: Ipv4Addr) -> bool {
+    let mut lans = cards.iter().filter(|card| card.is_lan());
+    lans.any(|card| card.contains(address)) && !cards.iter().any(|card| card.address == address)
 }
 
 fn mask(prefix: u8) -> u32 {
@@ -225,6 +239,26 @@ mod tests {
             assert!(neighbours.iter().all(|one| card.contains(*one)));
             assert!(neighbours.iter().all(|one| one.octets()[2] == 1));
             assert!(!neighbours.contains(&card.address));
+        }
+    }
+
+    #[test]
+    fn only_another_device_of_the_local_network_is_near() {
+        let cards = [
+            card("enp6s0", [192, 168, 1, 10], 24),
+            card("waydroid0", [192, 168, 240, 1], 24),
+            card("tailscale0", [100, 101, 1, 1], 10),
+        ];
+        for (address, near) in [
+            ([192, 168, 1, 77], true),
+            // This computer itself.
+            ([192, 168, 1, 10], false),
+            ([127, 0, 0, 1], false),
+            ([192, 168, 240, 112], false),
+            ([100, 101, 1, 2], false),
+            ([192, 168, 2, 77], false),
+        ] {
+            assert_eq!(is_near(&cards, address.into()), near, "{address:?}");
         }
     }
 

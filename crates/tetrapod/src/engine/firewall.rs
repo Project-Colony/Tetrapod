@@ -2,17 +2,21 @@
 //! computer on Fedora and on many Arch installations.
 //!
 //! Tetrapod never changes the firewall and never asks it whether the port is
-//! open: `queryPort`, `getRichRules`, `getServices`, `getZoneSettings2` and the
-//! `firewall-cmd` program each open a password window. The two questions asked
-//! here are free for everyone. So an open port cannot be known, only guessed
-//! from the devices that did or did not reach this computer.
+//! open: that question opens a password window. So an open port cannot be known,
+//! only guessed from the devices that did or did not reach this computer.
+
+use serde::{Deserialize, Serialize};
+
+/// How many rules are remembered: four networks, or as many ports.
+const MOST: usize = 8;
 
 /// The commands to show. Never run by Tetrapod.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirewallHelp {
     /// What the user types to receive files, one command per line.
     pub open: Vec<String>,
-    /// What undoes it.
+    /// What undoes it, and what was copied here for another port or another
+    /// network.
     pub undo: Vec<String>,
 }
 
@@ -24,197 +28,85 @@ pub struct Opening {
     pub network: String,
 }
 
-/// The commands that let the local networks alone reach `port` in TCP, for the
-/// files, and `call_port` in UDP, for the announcements.
-pub fn help(openings: &[Opening], port: u16, call_port: u16) -> FirewallHelp {
-    let commands = |change: &str| {
-        let rule = |opening: &Opening, port: u16, protocol: &str| {
-            let Opening { zone, network } = opening;
-            format!(
-                "sudo firewall-cmd --permanent --zone={zone} --{change}-rich-rule='rule \
-                 family=\"ipv4\" source address=\"{network}\" port port=\"{port}\" \
-                 protocol=\"{protocol}\" accept'"
-            )
+/// A port that is open to one network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    zone: String,
+    network: String,
+    port: u16,
+    protocol: Protocol,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Protocol {
+    Tcp,
+    Udp,
+}
+
+impl Rule {
+    fn command(&self, change: &str) -> String {
+        let Self {
+            zone,
+            network,
+            port,
+            protocol,
+        } = self;
+        let protocol = match protocol {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
         };
-        let mut lines: Vec<String> = Vec::new();
-        for opening in openings {
-            for line in [rule(opening, port, "tcp"), rule(opening, call_port, "udp")] {
-                // A cable and a Wi-Fi card can be on the same network.
-                if !lines.contains(&line) {
-                    lines.push(line);
-                }
+        format!(
+            "sudo firewall-cmd --permanent --zone={zone} --{change}-rich-rule='rule \
+             family=\"ipv4\" source address=\"{network}\" port port=\"{port}\" \
+             protocol=\"{protocol}\" accept'"
+        )
+    }
+}
+
+/// What lets the local networks alone reach `port` in TCP, for the files, and
+/// `call_port` in UDP, for the announcements.
+pub fn rules(openings: &[Opening], port: u16, call_port: u16) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    for Opening { zone, network } in openings {
+        for (port, protocol) in [(port, Protocol::Tcp), (call_port, Protocol::Udp)] {
+            let rule = Rule {
+                zone: zone.clone(),
+                network: network.clone(),
+                port,
+                protocol,
+            };
+            // A cable and a Wi-Fi card can be on the same network.
+            if !rules.contains(&rule) {
+                rules.push(rule);
             }
         }
-        lines.push("sudo firewall-cmd --reload".to_string());
-        lines
+    }
+    rules
+}
+
+/// The commands for the `rules` of now. Those that were `copied` before are only
+/// undone.
+pub fn help(rules: &[Rule], copied: &[Rule]) -> FirewallHelp {
+    let older = copied.iter().filter(|rule| !rules.contains(rule));
+    let commands = |rules: &mut dyn Iterator<Item = &Rule>, change| {
+        let reload = "sudo firewall-cmd --reload".to_string();
+        let lines = rules.map(|rule| rule.command(change));
+        lines.chain([reload]).collect()
     };
     FirewallHelp {
-        open: commands("add"),
-        undo: commands("remove"),
+        open: commands(&mut rules.iter(), "add"),
+        undo: commands(&mut rules.iter().chain(older), "remove"),
     }
 }
 
-/// The zone firewalld puts `card` in. `None` when firewalld does not run.
-#[cfg(target_os = "linux")]
-pub async fn zone_of(card: &str) -> Option<String> {
-    let ask = async {
-        let system = zbus::Connection::system().await?;
-        // Asked of the bus itself: a call to firewalld would start it.
-        let bus = "org.freedesktop.DBus";
-        let runs: bool = system
-            .call_method(
-                Some(bus),
-                "/org/freedesktop/DBus",
-                Some(bus),
-                "NameHasOwner",
-                &(firewalld::NAME,),
-            )
-            .await?
-            .body()
-            .deserialize()?;
-        if !runs {
-            return Ok(None);
-        }
-        firewalld::zone_of(&system, card).await.map(Some)
-    };
-    match tokio::time::timeout(std::time::Duration::from_secs(3), ask).await {
-        Ok(Ok(zone)) => zone,
-        Ok(Err(error)) => {
-            tracing::info!("cannot ask firewalld: {error}");
-            None
-        }
-        Err(_) => None,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub async fn zone_of(_card: &str) -> Option<String> {
-    None
-}
-
-#[cfg(target_os = "linux")]
-mod firewalld {
-    use zbus::Connection;
-
-    pub const NAME: &str = "org.fedoraproject.FirewallD1";
-    const PATH: &str = "/org/fedoraproject/FirewallD1";
-    const ZONES: &str = "org.fedoraproject.FirewallD1.zone";
-
-    pub async fn zone_of(bus: &Connection, card: &str) -> zbus::Result<String> {
-        let zone: String = bus
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some(ZONES),
-                "getZoneOfInterface",
-                &(card,),
-            )
-            .await?
-            .body()
-            .deserialize()?;
-        if is_zone(&zone) {
-            return Ok(zone);
-        }
-        // A card in no zone is in the default one.
-        let zone: String = bus
-            .call_method(Some(NAME), PATH, Some(NAME), "getDefaultZone", &())
-            .await?
-            .body()
-            .deserialize()?;
-        if is_zone(&zone) {
-            Ok(zone)
-        } else {
-            Err(zbus::Error::InvalidReply)
-        }
-    }
-
-    /// The name goes into a command the user pastes in a terminal.
-    fn is_zone(name: &str) -> bool {
-        !name.is_empty()
-            && !name.starts_with('-')
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::os::unix::net::UnixStream;
-        use std::sync::{Arc, Mutex};
-
-        /// firewalld as it answers someone without the password. A method that
-        /// is not here is an error, and is one of those that would open the
-        /// password window.
-        #[derive(Clone)]
-        struct Firewalld {
-            card_zone: &'static str,
-            default: &'static str,
-            asked: Arc<Mutex<Vec<&'static str>>>,
-        }
-
-        struct Main(Firewalld);
-        struct Zones(Firewalld);
-
-        #[zbus::interface(name = "org.fedoraproject.FirewallD1")]
-        impl Main {
-            #[zbus(name = "getDefaultZone")]
-            fn default_zone(&self) -> String {
-                self.0.asked.lock().unwrap().push("getDefaultZone");
-                self.0.default.to_string()
-            }
-        }
-
-        #[zbus::interface(name = "org.fedoraproject.FirewallD1.zone")]
-        impl Zones {
-            #[zbus(name = "getZoneOfInterface")]
-            fn zone_of_interface(&self, card: String) -> String {
-                assert_eq!(card, "enp6s0");
-                self.0.asked.lock().unwrap().push("getZoneOfInterface");
-                self.0.card_zone.to_string()
-            }
-        }
-
-        async fn asked(
-            card_zone: &'static str,
-            default: &'static str,
-        ) -> (Option<String>, Vec<&'static str>) {
-            let fake = Firewalld {
-                card_zone,
-                default,
-                asked: Arc::default(),
-            };
-            let (ours, theirs) = UnixStream::pair().unwrap();
-            let server = zbus::connection::Builder::unix_stream(theirs)
-                .server(zbus::Guid::generate())
-                .p2p()
-                .serve_at(PATH, Main(fake.clone()))
-                .serve_at(PATH, Zones(fake.clone()))
-                .build();
-            let client = zbus::connection::Builder::unix_stream(ours).p2p().build();
-            let (_server, client) = tokio::try_join!(server, client).unwrap();
-            let zone = zone_of(&client, "enp6s0").await.ok();
-            let asked = fake.asked.lock().unwrap().clone();
-            (zone, asked)
-        }
-
-        #[tokio::test]
-        async fn the_zone_of_the_card_is_found_with_free_questions_only() {
-            let (zone, questions) = asked("home", "public").await;
-            assert_eq!(zone.as_deref(), Some("home"));
-            assert_eq!(questions, ["getZoneOfInterface"]);
-
-            let (zone, questions) = asked("", "public").await;
-            assert_eq!(zone.as_deref(), Some("public"), "in no zone by name");
-            assert_eq!(questions, ["getZoneOfInterface", "getDefaultZone"]);
-        }
-
-        #[tokio::test]
-        async fn a_zone_that_is_not_a_name_never_reaches_the_command() {
-            let (zone, _) = asked("x; rm -rf ~", "'").await;
-            assert_eq!(zone, None);
-        }
-    }
+/// Adds the `rules` that were just copied to those `copied` before. Nobody can
+/// say whether the user ran them, and undoing one that is not there is harmless,
+/// so they are only forgotten when there are too many.
+pub fn copy(copied: &mut Vec<Rule>, rules: Vec<Rule>) {
+    copied.retain(|rule| !rules.contains(rule));
+    copied.extend(rules);
+    copied.drain(..copied.len().saturating_sub(MOST));
 }
 
 #[cfg(test)]
@@ -231,7 +123,10 @@ mod tests {
 
     #[test]
     fn the_commands_open_the_port_to_the_local_network_alone() {
-        let help = help(&[opening("public", "192.168.1.0/24")], 53317, 53317);
+        let help = help(
+            &rules(&[opening("public", "192.168.1.0/24")], 53317, 53317),
+            &[],
+        );
         assert_eq!(
             help.open,
             [
@@ -256,13 +151,41 @@ mod tests {
             opening("home", "172.16.0.0/16"),
             opening("public", "10.0.0.0/8"),
         ];
-        let help = help(&openings, 53318, 53317);
+        let help = help(&rules(&openings, 53318, 53317), &[]);
         assert_eq!(help.open.len(), 2 + 2 + 1, "{:#?}", help.open);
         assert!(help.open[0].contains("--zone=home "));
         assert!(help.open[0].contains("port=\"53318\" protocol=\"tcp\""));
         assert!(help.open[1].contains("port=\"53317\" protocol=\"udp\""));
         assert!(help.open[2].contains("--zone=public "));
         assert!(help.open[2].contains("\"10.0.0.0/8\""));
+    }
+
+    #[test]
+    fn what_was_opened_for_another_port_can_still_be_undone() {
+        let home = [opening("home", "192.168.1.0/24")];
+        let before = rules(&home, 53317, 53317);
+        let mut copied = Vec::new();
+        copy(&mut copied, before.clone());
+        copy(&mut copied, before.clone());
+        assert_eq!(copied, before);
+
+        let now = rules(&home, 53318, 53317);
+        let help = help(&now, &copied);
+        assert_eq!(help.open.len(), 3);
+        // The announcements still use the same rule.
+        assert_eq!(help.undo.len(), 4, "{:#?}", help.undo);
+        assert!(help.undo[0].contains("port=\"53318\" protocol=\"tcp\""));
+        assert!(help.undo[2].contains("--remove-rich-rule"));
+        assert!(help.undo[2].contains("port=\"53317\" protocol=\"tcp\""));
+        assert!(help.undo[3].ends_with("--reload"));
+
+        for port in 1..=20 {
+            copy(&mut copied, rules(&home, port, 53317));
+        }
+        assert_eq!(copied.len(), MOST);
+        assert!(copied.contains(&rules(&home, 20, 53317)[0]));
+        let written = serde_json::to_string(&copied).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Rule>>(&written).unwrap(), copied);
     }
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -293,7 +216,7 @@ mod tests {
             let code = std::fs::read_to_string(&path).unwrap();
             // The tests come last in each file, and may name what is forbidden.
             let code = code.split("#[cfg(test)]").next().unwrap();
-            let is_here = path.ends_with("firewall.rs");
+            let is_here = path.ends_with("computer/firewalld.rs");
             assert!(is_here || !code.contains(&service), "{}", path.display());
             assert!(
                 !code.contains("Command::new(\"firewall") && !code.contains("Command::new(\"sudo"),
@@ -317,5 +240,33 @@ mod tests {
             }
         }
         assert_eq!(asked, 2, "both questions were seen");
+    }
+
+    /// The engine also has to run where there is no desktop.
+    #[test]
+    fn the_engine_knows_nothing_of_the_desktop() {
+        let mut files = Vec::new();
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine");
+        sources(&engine, &mut files);
+        assert!(files.len() > 20, "the sources are read");
+        let crates = [
+            "arboard",
+            "colony_ui",
+            "dirs",
+            "iced",
+            "ksni",
+            "rfd",
+            "zbus",
+        ];
+        let modules = ["app", "computer", "desktop"];
+        let mut outside = crates.map(|name| format!("{name}::")).to_vec();
+        outside.extend(modules.map(|name| format!("crate::{name}")));
+        for path in files {
+            let code = std::fs::read_to_string(&path).unwrap();
+            for line in code.lines().filter(|line| !line.trim().starts_with("//")) {
+                let used = outside.iter().find(|name| line.contains(*name));
+                assert_eq!(used, None, "{}: {line}", path.display());
+            }
+        }
     }
 }

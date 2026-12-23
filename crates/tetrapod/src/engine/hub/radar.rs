@@ -14,7 +14,7 @@ use crate::engine::journal::Step;
 use crate::engine::known::Accept;
 use crate::engine::link::{self, Link};
 use crate::engine::network::Card;
-use crate::engine::state::{Device, Event, Kind, Peer, Reception, Search, Standing, Unencrypted};
+use crate::engine::state::{Device, Event, Kind, Peer, Search, Standing, Unencrypted};
 use crate::engine::{Failure, clean};
 use futures_util::{StreamExt, stream};
 use localsend::discovery::{
@@ -49,6 +49,11 @@ const TRIES: usize = 3;
 /// How many addresses are tried at once.
 const AT_ONCE: usize = 50;
 
+/// For how long the addresses of a network are not tried again by themselves. A
+/// Wi-Fi that comes and goes is the same network; an hour later it can be
+/// another one with the same addresses, or another phone can be there.
+const TRIED: Duration = Duration::from_secs(3_600);
+
 pub(super) struct Radar {
     /// The port where the other devices are looked for.
     others_port: u16,
@@ -59,13 +64,14 @@ pub(super) struct Radar {
     by_hand: bool,
     /// Someone looks at the radar.
     pub(super) watched: bool,
-    /// How many addresses of this network were tried, 0 until they were.
-    pub(super) knocked: u16,
+    /// How many addresses were tried in each neighbourhood, and when.
+    knocked: HashMap<Ipv4Addr, (u16, SystemTime)>,
     running: Option<Running>,
     /// What the search before this one had found. Shown until this one is over,
     /// so that the devices do not blink.
     before: Vec<Seen>,
-    /// The devices without encryption that were found by their address.
+    /// The devices without encryption that were found by their address or by the
+    /// search before this one.
     plain: Vec<Unencrypted>,
     /// The ways to each device, for as long as Tetrapod runs: the core forgets
     /// them with each search.
@@ -80,6 +86,8 @@ struct Running {
     /// The known addresses it tries, and since when.
     asked: Vec<(Fingerprint, Address)>,
     since: SystemTime,
+    /// The port of this computer that is open meanwhile.
+    port: Option<u16>,
 }
 
 /// Who is at an address.
@@ -105,7 +113,9 @@ struct Seen {
 impl Seen {
     /// `Err` for a device that cannot be reached with encryption: who it is
     /// was never proven.
-    fn of(device: &StatefulDevice) -> Result<Self, Option<Unencrypted>> {
+    ///
+    /// `port` is the one of this computer that it can have called.
+    fn of(device: &StatefulDevice, port: Option<u16>) -> Result<Self, Option<Unencrypted>> {
         let model = clean::name(device.device.device_model.as_deref().unwrap_or_default());
         let kind = Kind::of(device.device.device_type.as_ref(), &model);
         let name = clean::name(&device.device.alias);
@@ -163,6 +173,7 @@ impl Seen {
                         },
                         answered,
                         called: state.inbound,
+                        called_port: state.inbound.and(port),
                         failed,
                     }
                 })
@@ -192,7 +203,7 @@ impl Radar {
             round: 0,
             by_hand: false,
             watched,
-            knocked: 0,
+            knocked: HashMap::new(),
             running: None,
             before: Vec::new(),
             plain: Vec::new(),
@@ -217,21 +228,20 @@ impl Radar {
         }
     }
 
-    fn found(&self) -> Vec<StatefulDevice> {
-        self.running
-            .as_ref()
-            .map(|running| running.handle.devices())
-            .unwrap_or_default()
+    fn found(&self) -> Vec<Result<Seen, Option<Unencrypted>>> {
+        let Some(running) = &self.running else {
+            return Vec::new();
+        };
+        let devices = running.handle.devices().into_iter();
+        devices
+            .map(|device| Seen::of(&device, running.port))
+            .collect()
     }
 
     /// Every device seen by this search, and by the one before while this one
     /// runs.
     fn seen(&self) -> Vec<Seen> {
-        let now: Vec<Seen> = self
-            .found()
-            .iter()
-            .filter_map(|device| Seen::of(device).ok())
-            .collect();
+        let now: Vec<Seen> = self.found().into_iter().filter_map(Result::ok).collect();
         let is_now = |old: &&Seen| {
             now.iter()
                 .any(|seen| seen.peer.fingerprint == old.peer.fingerprint)
@@ -250,7 +260,7 @@ impl Radar {
         running
             .handle
             .device_by_fingerprint(fingerprint.as_str())
-            .and_then(|device| Seen::of(&device).ok())
+            .and_then(|device| Seen::of(&device, running.port).ok())
             .or_else(|| {
                 let mut before = self.before.iter();
                 before
@@ -260,10 +270,8 @@ impl Radar {
     }
 
     pub(super) fn unencrypted(&self) -> Vec<Unencrypted> {
-        let found = self.found();
-        let called = found
-            .iter()
-            .filter_map(|device| Seen::of(device).err().flatten());
+        let found = self.found().into_iter();
+        let called = found.filter_map(|device| device.err().flatten());
         let mut all: Vec<Unencrypted> = Vec::new();
         for device in called.chain(self.plain.iter().cloned()) {
             if !all.iter().any(|other| other.address == device.address) {
@@ -393,7 +401,7 @@ impl Hub {
             .collect();
 
         // Only the answer can come to a port that is open.
-        let is_open = matches!(self.reception, Reception::Open { .. });
+        let is_open = self.port().is_some();
         let me = self.introduction();
         let (stop, stopped) = oneshot::channel();
         let (event_tx, events) = mpsc::channel(256);
@@ -430,17 +438,24 @@ impl Hub {
 
         let handle = Arc::new(handle);
         self.radar.before = self.radar.seen();
+        // Those that this search heard of itself go with its handle.
+        self.radar.plain = self.radar.unencrypted();
         self.radar.running = Some(Running {
             handle: handle.clone(),
             _stop: stop,
             events,
             asked,
             since: SystemTime::now(),
+            port: self.port(),
         });
         self.radar.round += 1;
         let round = self.radar.round;
         let end = Instant::now() + self.patience.search;
-        let plain = self.radar.plain.clone();
+        let plain = self.radar.plain.iter().map(|device| Address {
+            host: device.address.clone(),
+            port: device.port,
+        });
+        let plain: Vec<Address> = plain.collect();
         let notes = self.notes.clone();
         tokio::spawn(async move {
             let call = async {
@@ -448,27 +463,29 @@ impl Hub {
                     handle.announce().await;
                 }
             };
-            let again = plain.into_iter().map(|device| Address {
-                host: device.address,
-                port: device.port,
-            });
-            let ((), plain, ()) = tokio::join!(
+            let ((), found, ()) = tokio::join!(
                 ask(&handle, targets, end),
-                visit_all(&handle, again.collect()),
+                ask_plain(&handle, plain.clone(), end),
                 call
             );
             sleep_until(end).await;
-            let _ = notes.send(Note::SearchOver { round, plain });
+            let _ = notes.send(Note::SearchOver {
+                round,
+                asked: plain,
+                plain: found,
+            });
         });
     }
 
     /// Nobody else will answer the call. Every address of the network is next,
     /// when it is worth it.
-    pub(super) fn search_over(&mut self, round: u64, plain: Vec<Unencrypted>) {
+    pub(super) fn search_over(&mut self, round: u64, asked: &[Address], plain: Vec<Unencrypted>) {
         if round != self.radar.round {
             return;
         }
-        self.radar.plain = plain;
+        let was_asked = |device: &Unencrypted| asked.iter().any(|one| one.host == device.address);
+        self.radar.plain.retain(|device| !was_asked(device));
+        self.radar.heard_plain(plain);
         self.radar.before.clear();
         self.radar.note_silence();
         if self.radar.search != Search::Calling {
@@ -477,15 +494,31 @@ impl Hub {
         self.radar.search = Search::Idle;
         let (here, plain) = self.count();
         self.journal.note(Step::SearchOver { here, plain });
-        let radar = &self.radar;
-        if is_worth_knocking(radar.watched, radar.by_hand, radar.knocked > 0, here > 0) {
+        let was_heard = here > 0 && !self.is_probably_closed();
+        if is_worth_knocking(self.radar.watched, self.radar.by_hand, was_heard) {
             self.knock();
         }
     }
 
-    pub(super) fn knocking_over(&mut self, round: u64, plain: Vec<Unencrypted>) {
+    /// Whether the firewall may keep out the devices that answer the call. The
+    /// ones that are here were then only found where they were before.
+    fn is_probably_closed(&self) -> bool {
+        !self.openings.is_empty() && !self.is_reached() && self.reached_before().is_none()
+    }
+
+    pub(super) fn knocking_over(
+        &mut self,
+        round: u64,
+        tried: Vec<(Ipv4Addr, u16)>,
+        plain: Vec<Unencrypted>,
+    ) {
         if round == self.radar.round && matches!(self.radar.search, Search::Neighbours(_)) {
             self.radar.search = Search::Idle;
+            let now = SystemTime::now();
+            let tried = tried
+                .into_iter()
+                .map(|(place, count)| (place, (count, now)));
+            self.radar.knocked.extend(tried);
             self.radar.heard_plain(plain);
             let (here, plain) = self.count();
             self.journal.note(Step::KnockingOver { here, plain });
@@ -517,21 +550,45 @@ impl Hub {
         });
     }
 
-    /// Tries every address of the private networks, one by one. This goes out,
-    /// so it works where a firewall keeps the answers to the call from coming
-    /// in.
+    /// How many addresses of the networks of now were tried, 0 until they were.
+    pub(super) fn knocked(&self) -> u16 {
+        let places: HashSet<Ipv4Addr> = self.lans().map(Card::neighbourhood).collect();
+        let tried = places
+            .iter()
+            .filter_map(|place| self.radar.knocked.get(place));
+        tried.map(|(count, _)| count).sum()
+    }
+
+    /// Tries every address of the private networks. This goes out, so it works
+    /// where a firewall keeps the answers to the call from coming in. By itself
+    /// it leaves out the networks that were tried lately.
     fn knock(&mut self) {
-        let mut doors: Vec<Ipv4Addr> = self.lans().flat_map(Card::neighbours).collect();
-        doors.retain(|door| !self.cards.iter().any(|card| card.address == *door));
-        let mut once = HashSet::new();
-        doors.retain(|door| once.insert(*door));
-        let (Some(running), false) = (&self.radar.running, doors.is_empty()) else {
+        let mut places: HashMap<Ipv4Addr, HashSet<Ipv4Addr>> = HashMap::new();
+        for lan in self.lans() {
+            let tried = self.radar.knocked.get(&lan.neighbourhood());
+            if self.radar.by_hand || !tried.is_some_and(|(_, when)| is_lately(*when)) {
+                let doors = places.entry(lan.neighbourhood()).or_default();
+                doors.extend(lan.neighbours());
+            }
+        }
+        for card in &self.cards {
+            for doors in places.values_mut() {
+                doors.remove(&card.address);
+            }
+        }
+        places.retain(|_, doors| !doors.is_empty());
+        let (Some(running), false) = (&self.radar.running, places.is_empty()) else {
             return;
         };
+        let tried = places.iter().map(|(place, doors)| {
+            // 253 at most.
+            (*place, doors.len() as u16)
+        });
+        let tried: Vec<(Ipv4Addr, u16)> = tried.collect();
+        let doors: Vec<Ipv4Addr> = places.into_values().flatten().collect();
         let handle = running.handle.clone();
         let count = u16::try_from(doors.len()).unwrap_or(u16::MAX);
         self.radar.search = Search::Neighbours(count);
-        self.radar.knocked = count;
         self.journal.note(Step::Knocking { doors: doors.len() });
         let (round, port) = (self.radar.round, self.radar.others_port);
         let notes = self.notes.clone();
@@ -541,7 +598,11 @@ impl Hub {
                 port,
             });
             let plain = visit_all(&handle, doors.collect()).await;
-            let _ = notes.send(Note::KnockingOver { round, plain });
+            let _ = notes.send(Note::KnockingOver {
+                round,
+                tried,
+                plain,
+            });
         });
     }
 
@@ -550,6 +611,7 @@ impl Hub {
         let own = self.lans().next().map(|lan| lan.address);
         let address = Address::read(&typed, own, self.radar.others_port);
         let handle = self.radar.running.as_ref().map(|one| one.handle.clone());
+        let round = self.radar.round;
         let notes = self.notes.clone();
         tokio::spawn(async move {
             let visit = match (address, handle) {
@@ -557,13 +619,25 @@ impl Hub {
                 (Err(why), _) => Visit::Nobody(why),
                 (_, None) => Visit::Nobody(Failure::Unreachable),
             };
-            let _ = notes.send(Note::Typed { typed, visit });
+            let _ = notes.send(Note::Typed {
+                round,
+                typed,
+                visit,
+            });
         });
     }
 
     /// The device stays on the radar from now on, under the certificate it just
     /// showed: another one at the same address is another device.
-    pub(super) fn typed(&mut self, typed: String, visit: Visit) {
+    pub(super) fn typed(&mut self, round: u64, typed: String, visit: Visit) {
+        // It answered a search that was replaced meanwhile, and that alone knows
+        // it.
+        if round != self.radar.round
+            && let Visit::Device(fingerprint) = &visit
+            && self.peer(fingerprint).is_none()
+        {
+            return self.look_at(typed);
+        }
         let found = match visit {
             Visit::Device(fingerprint) => self.peer(&fingerprint).ok_or(Failure::Unreachable),
             Visit::Plain(device) => {
@@ -578,12 +652,13 @@ impl Hub {
         let event = match found {
             Ok(peer) => {
                 let is_new = self.known.get(&peer.fingerprint).is_none();
+                let standing = self.standing(&peer.fingerprint, &peer.name);
                 // One that takes the name of another is only shown.
-                if is_new && self.standing(&peer.fingerprint, &peer.name) == Standing::Unknown {
+                if is_new && standing == Standing::Unknown {
                     let links = self.links(&peer.fingerprint);
                     self.keep(&peer, Accept::Ask, links, true);
                 }
-                Event::Added(peer)
+                Event::Added { peer, standing }
             }
             Err(why) => Event::NotFound {
                 address: clean::name(&typed),
@@ -642,9 +717,13 @@ impl Hub {
 
     fn device(&self, seen: Seen) -> Device {
         let kept = self.known.get(&seen.peer.fingerprint);
+        let links = self.links(&seen.peer.fingerprint);
+        let answers = |link: &&Link| link.answered.is_some() && !link.is_silent();
+        let mut answering = links.iter().filter(answers);
         Device {
             standing: self.standing(&seen.peer.fingerprint, &seen.peer.name),
-            links: self.links(&seen.peer.fingerprint),
+            near: answering.any(|link| self.is_near(&link.address.host)),
+            links,
             kept: kept.is_some(),
             seat: kept.and_then(|device| device.seat),
             fingerprint: seen.peer.fingerprint,
@@ -686,11 +765,15 @@ impl Hub {
     }
 }
 
-/// Whether every address of the network is to be tried after the call: nobody
-/// has answered it, or the user asked. A firewall can keep the answers to the
-/// call out, so a device that is found does not prove that the others are.
-fn is_worth_knocking(watched: bool, by_hand: bool, is_done: bool, anyone: bool) -> bool {
-    watched && (by_hand || (!is_done && !anyone))
+/// Whether the addresses of the network are to be tried after the call: it was
+/// not `heard`, or the user asked.
+fn is_worth_knocking(watched: bool, by_hand: bool, was_heard: bool) -> bool {
+    watched && (by_hand || !was_heard)
+}
+
+fn is_lately(when: SystemTime) -> bool {
+    // A clock that was set back says nothing.
+    when.elapsed().is_ok_and(|age| age < TRIED)
 }
 
 fn channel(address: Address) -> HttpChannel {
@@ -715,6 +798,25 @@ async fn ask(handle: &DiscoveryHandle, addresses: Vec<Address>, end: Instant) {
         }
         if Instant::now() + PAUSE >= end {
             return;
+        }
+        sleep(PAUSE).await;
+    }
+}
+
+/// Asks in the same way the devices without encryption, and gives those that are
+/// still there.
+async fn ask_plain(
+    handle: &DiscoveryHandle,
+    mut silent: Vec<Address>,
+    end: Instant,
+) -> Vec<Unencrypted> {
+    let mut found = Vec::new();
+    loop {
+        let answers = visit_all(handle, silent.clone()).await;
+        silent.retain(|address| !answers.iter().any(|one| one.address == address.host));
+        found.extend(answers);
+        if silent.is_empty() || Instant::now() + PAUSE >= end {
+            return found;
         }
         sleep(PAUSE).await;
     }
@@ -779,23 +881,25 @@ mod tests {
 
     #[test]
     fn every_address_is_tried_only_for_someone_who_looks() {
-        for (watched, by_hand, is_done, anyone, worth) in [
-            (true, false, false, false, true),
-            // Once for each network.
-            (true, false, true, false, false),
+        for (watched, by_hand, was_heard, worth) in [
+            (true, false, false, true),
             // The call was enough.
-            (true, false, false, true, false),
+            (true, false, true, false),
             // F5.
-            (true, true, true, true, true),
+            (true, true, true, true),
             // In the background.
-            (false, false, false, false, false),
-            (false, true, false, false, false),
+            (false, false, false, false),
+            (false, true, false, false),
         ] {
             assert_eq!(
-                is_worth_knocking(watched, by_hand, is_done, anyone),
+                is_worth_knocking(watched, by_hand, was_heard),
                 worth,
-                "watched {watched}, by hand {by_hand}, done {is_done}, anyone {anyone}"
+                "watched {watched}, by hand {by_hand}, heard {was_heard}"
             );
         }
+        let ago = |seconds| SystemTime::now() - Duration::from_secs(seconds);
+        assert!(is_lately(ago(60)));
+        assert!(!is_lately(ago(4_000)));
+        assert!(!is_lately(SystemTime::now() + Duration::from_secs(60)));
     }
 }

@@ -76,12 +76,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("searching", "Looking for devices"),
     (
         "searching_neighbours",
-        "Trying {count} addresses of your network, one by one",
+        "Trying {count} addresses of your network",
     ),
     ("nobody_found", "No device found"),
     (
         "nobody_anywhere",
-        "No device answered, at any address of the network",
+        "No device answered at the {count} addresses tried",
     ),
     ("nobody_here", "None of your devices is here"),
     ("what_to_do", "What to do"),
@@ -109,7 +109,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "tunnel_line",
-        "No device found. A VPN is on ({card}), and some of them hide the local network. Turn it off, then search again.",
+        "{nobody}. If LocalSend is open on the phone, the VPN of this computer may hide the local network: turn it off, then search again.",
+    ),
+    (
+        "tailscale_line",
+        "{nobody}. Tailscale is on: it hides the local network only when everything goes through another computer (exit node).",
     ),
     ("door_nobody_line", "Nobody can send you files"),
     ("see_solution", "See what to do"),
@@ -118,7 +122,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // When nothing is found
     (
         "guide_phone",
-        "On the phone, open the LocalSend app, on the same Wi-Fi as this computer. It has to stay on screen.",
+        "On the phone, open the LocalSend app, on the same Wi-\u{2060}Fi as this computer. It has to stay on screen.",
     ),
     (
         "guide_favourite",
@@ -126,9 +130,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "guide_firewall",
-        "A firewall runs on this computer. To receive, you will probably have to open a port in it.",
+        "To receive: a firewall runs on this computer, and probably needs an open port.",
     ),
     ("search_again", "Search again"),
+    ("search_others", "Search further"),
     // The cards
     ("close", "Close"),
     ("cancel", "Cancel"),
@@ -252,6 +257,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("address_waiting", "Trying this address"),
     ("address_add", "Add"),
     ("address_added", "{name} is on the radar and stays there."),
+    (
+        "address_impostor",
+        "{name} answered with another certificate than the device you know by this name. It is in red on the radar. Click it to decide.",
+    ),
     ("devices_title", "Devices"),
     ("device_gone", "Device gone"),
     (
@@ -280,11 +289,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "It is not on the network now. Open LocalSend or Tetrapod on it.",
     ),
     ("whole_code", "Fingerprint of its certificate"),
-    ("way_out", "It answers: {when}"),
+    ("way_out", "Last answer: {when}"),
     ("way_out_silent", "It no longer answers, seen {when}"),
     ("way_out_never", "It does not answer at this address"),
     ("way_out_untried", "Not tried yet"),
-    ("way_in", "It reaches this computer: {when}"),
+    ("way_in", "Last call received: {when}"),
     ("way_in_never", "It never reached this computer"),
     ("addresses_one", "{count} more address"),
     ("addresses_many", "{count} more addresses"),
@@ -304,7 +313,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "firewall_after",
-        "This card says when another device gets through.",
+        "Then keep LocalSend open on the phone: Tetrapod calls it every few seconds and says here when it works.",
     ),
     (
         "firewall_before",
@@ -316,6 +325,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("firewall_undo", "How to undo it"),
     ("firewall_undo_desc", "To undo it:"),
+    (
+        "firewall_undo_older",
+        "To undo it, with the commands copied here for another port or another network. Removing one that you did not run changes nothing.",
+    ),
     ("back", "Back"),
     (
         "firewall_none",
@@ -326,7 +339,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("report_title", "Report"),
     (
         "report_desc",
-        "To ask for help. It holds the versions, the kind of the network cards, that of the devices, when each one answered and the last events. The names, the addresses and the fingerprints are not in it.",
+        "To ask for help. It holds the versions, the system and the desktop, the state of the port, who can send, the zone of the firewall, the kinds of network cards and devices, when each one answered and the last events. The names, the addresses and the fingerprints are not in it.",
     ),
     ("report_copy", "Copy the report"),
     ("report_see", "See it"),
@@ -485,11 +498,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("network_open", "Open on {addresses}, port {port}."),
     (
         "network_reached",
-        "A device has reached this computer since Tetrapod started.",
+        "A device of the local network has reached this computer on this port.",
     ),
     (
         "network_not_reached",
-        "No device has reached this computer since Tetrapod started.",
+        "No device of the local network has reached this computer on this port yet.",
     ),
     ("network_port", "Port"),
     (

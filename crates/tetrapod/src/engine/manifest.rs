@@ -19,6 +19,8 @@ pub struct Manifest {
     pub unread: Vec<(String, Failure)>,
     /// The names of those that changed since the last list.
     pub renewed: Vec<String>,
+    /// The names of the keys and passwords among those that still have to leave.
+    pub secrets: Vec<String>,
 }
 
 impl Manifest {
@@ -47,24 +49,31 @@ pub fn list(chosen: &[Chosen], before: Vec<Listed>, settled: &Settled, stop: &St
     };
     let mut seen = vec![false; manifest.files.len()];
     let mut taken = HashSet::new();
-    for Chosen { path, .. } in chosen {
+    for Chosen { path, without, .. } in chosen {
         let own = parcel::name_of(path);
         let name = (0..)
             .map(|number| names::numbered(&own, number))
             .find(|name| !taken.contains(name))
             .expect("the numbers do not run out");
         taken.insert(name.clone());
-        let listed = parcel::list(path, |mut now| {
-            if let Some(place) = known.get(&now.path).copied() {
+        let listed = parcel::list(path, without, |mut now, bulk| {
+            let place = known.get(&now.path).copied();
+            let has_left = place.is_some_and(|place| settled.has(place));
+            let is_secret = !has_left && parcel::keeps_secret(&now, bulk);
+            let sent_as = if let Some(place) = place {
                 seen[place] = true;
                 let file = &mut manifest.files[place];
                 if !settled.has(place) && (file.bytes, file.modified) != (now.bytes, now.modified) {
                     manifest.renewed.push(file.sent_as.clone());
                     (file.bytes, file.modified) = (now.bytes, now.modified);
                 }
+                &file.sent_as
             } else {
                 now.sent_as.replace_range(..own.len(), &name);
-                manifest.files.push(now);
+                &manifest.files.push_mut(now).sent_as
+            };
+            if is_secret {
+                manifest.secrets.push(sent_as.clone());
             }
             stop.why().is_none()
         });
@@ -97,6 +106,7 @@ mod tests {
         let paths = paths.iter().map(|path| Chosen {
             item: None,
             path: path.to_path_buf(),
+            without: Vec::new(),
         });
         paths.collect()
     }

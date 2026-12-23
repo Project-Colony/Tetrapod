@@ -5,11 +5,13 @@ mod answer;
 mod cards;
 #[cfg(test)]
 pub mod demo;
+mod drag;
 #[cfg(test)]
 mod driver;
 mod edit;
 mod keys;
 mod outside;
+mod past;
 mod seats;
 mod several;
 #[cfg(test)]
@@ -20,14 +22,20 @@ mod windows;
 
 pub use answer::{Answer, Taken, Trust};
 pub use cards::{Card, Letter, Missed, Panel};
+pub use drag::{Dragged, DropsOn};
 pub use edit::{Edit, Page};
 pub use keys::control;
+pub use past::{Act, Past};
 pub use seats::Spot;
 
 use crate::computer::{self, ThisComputer};
 use crate::desktop::clipboard::{self, Copied};
+#[cfg(target_os = "linux")]
+use crate::desktop::drops;
 use crate::desktop::files::{self, Picked};
+use crate::desktop::given::Given;
 use crate::desktop::{About, Desk, Said};
+use crate::engine::bulk::Bulk;
 use crate::engine::state::{Fate, Offer, Phase, Reception, Request, Standing, Transfer, Wait};
 use crate::engine::weblink::WebLink;
 use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Settings, Setup, State, Update};
@@ -49,9 +57,11 @@ use std::time::{Duration, SystemTime};
 
 /// How long a message that needs no answer stays.
 const NOTICE: Duration = Duration::from_secs(6);
+/// The same for one that can be taken back.
+const TAKE_BACK: Duration = Duration::from_secs(12);
 /// How long "sent" stays under a device.
 const SENT: Duration = Duration::from_secs(8);
-/// How long the radar takes to make room for a card.
+/// How long the radar takes to make room for a card, or for an open parcel.
 const MAKES_ROOM: Duration = Duration::from_millis(220);
 /// How often an open window learns who has come and who has left.
 const LOOK_AROUND: Duration = Duration::from_secs(150);
@@ -90,10 +100,15 @@ pub struct App {
     window: Option<window::Id>,
     pub size: Size,
     focused: bool,
-    /// The window hears of files dropped on it. iced does not on Wayland.
-    pub can_drop: bool,
-    /// Files are held over the window.
-    pub dragging: bool,
+    /// Whether the desktop tells of files that are dropped, and where.
+    pub drops_on: DropsOn,
+    /// Files are held over the window, on the desktops that do not say where.
+    dragging: bool,
+    drags: drag::Drags,
+    /// The size of the card in the corner, which files can be held over.
+    pub card_size: Option<Size>,
+    /// Dropped on a device that is not known, until the user has answered.
+    pub held: Vec<PathBuf>,
     desk: Desk,
     /// The desktop shows the icon, so the window can be closed.
     pub has_icon: bool,
@@ -111,7 +126,13 @@ pub struct App {
     shift: bool,
     /// How far the radar has moved to make room for a wide card, from 0 to 1.
     pub aside: f32,
-    /// The last frame of that movement.
+    /// How far the parcel is open around the centre, from 0 to 1.
+    pub bloom: f32,
+    /// The item of the open parcel under the pointer or the keyboard.
+    pub pointed_item: Option<u64>,
+    /// The card of the parcel shows the list of its items.
+    pub is_listed: bool,
+    /// The last frame of these movements.
     last_frame: Option<Instant>,
     pub panel: Option<Panel>,
     /// The panel was opened over a request, which waits behind it.
@@ -133,6 +154,7 @@ pub struct App {
     pub report: Option<Arc<str>>,
     /// The device that the next press on "forget" forgets.
     pub about_to_forget: Option<Fingerprint>,
+    pub past: Past,
     pub notice: Option<Notice>,
     /// What terminals asked for.
     errands: Errands,
@@ -168,7 +190,19 @@ pub struct Notice {
     pub text: String,
     /// Stays until it is read.
     pub is_error: bool,
+    pub undo: Option<Undo>,
     number: u64,
+}
+
+/// What a message lets the user take back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undo {
+    /// What was taken out of the parcel.
+    Parcel,
+    /// The exchanges with a device that were erased.
+    Exchanges,
+    /// A text was the path of a file, and was added as that file.
+    Path { path: PathBuf, text: String },
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +244,14 @@ pub enum Message {
     Pasted(Copied),
     RemoveItem(u64),
     EmptyParcel,
+    TakeBack(Undo),
+    /// The pointer or the keyboard is on an item of the open parcel.
+    PointItem(u64, bool),
+    ToggleList,
+    LeaveOut(Bulk, bool),
+    /// Something is dragged over the window, or was dropped on it.
+    Dragged(Dragged),
+    CardSize(Size),
 
     // The radar
     Point(Spot, bool),
@@ -226,6 +268,15 @@ pub enum Message {
     SendToAll,
 
     // One device
+    /// What was dropped on it goes, although it is not known.
+    SendHeld(Fingerprint),
+    /// The signs on both screens are the same, or not.
+    Compared(Fingerprint, bool),
+    OpenExchanges(Fingerprint),
+    ChooseExchange(Fingerprint, u64),
+    ExchangeSeen(u64, bool),
+    Exchange(Act),
+    ClearExchanges(Fingerprint),
     Send(Fingerprint),
     Accept(Fingerprint, Accept),
     /// Asks where its files go from now on.
@@ -243,6 +294,8 @@ pub enum Message {
     Hurry(u64),
     /// It waits for another week.
     Keep(u64),
+    /// Its keys and passwords leave with the rest.
+    LetSecretsGo(u64),
     Pin(String),
     SendPin(u64),
     Write(text_editor::Action),
@@ -336,7 +389,12 @@ impl App {
             prefs_path,
             desk,
             size: crate::ui::look::DRAWN_FOR,
-            can_drop: !windows::is_wayland(),
+            // Wayland says it once there is a window.
+            drops_on: if windows::is_wayland() {
+                DropsOn::Nothing
+            } else {
+                DropsOn::Window
+            },
             now: Some(SystemTime::now()),
             ..Self::default()
         };
@@ -345,7 +403,10 @@ impl App {
             app.fail(t_with("preferences_load_failed", &[("error", &error)]));
         }
         app.page.starts_with_session = edit::repair_startup();
+        app.page.has_script = edit::repair_script();
         let mut tasks = vec![Task::run(said, Message::Desk), app.start_engine()];
+        #[cfg(target_os = "linux")]
+        tasks.push(Task::run(drops::stream(), Message::Dragged));
         if let Some((order, orders)) = start {
             tasks.push(app.obey(order));
             tasks.push(Task::run(orders.stream(), Message::Order));
@@ -424,6 +485,7 @@ impl App {
         }
         if !colony_ui::effects_enabled() {
             self.aside = self.aside_goal();
+            self.bloom = self.bloom_goal();
         }
         self.wear_face();
         task
@@ -499,10 +561,38 @@ impl App {
             Message::Picked(Picked::NoPicker) | Message::FolderPicked(_, Picked::NoPicker) => {
                 self.fail(t("no_picker").to_string());
             }
-            Message::Paste => return Task::perform(clipboard::read(), Message::Pasted),
+            Message::Paste => {
+                let folder = places::engine().map(|places| places.pasted());
+                let read = clipboard::read(folder, t("capture").to_string());
+                return Task::perform(read, Message::Pasted);
+            }
             Message::Pasted(copied) => return self.paste(copied),
-            Message::RemoveItem(item) => self.tell(|engine| engine.remove(item)),
-            Message::EmptyParcel => self.tell(Engine::clear),
+            Message::RemoveItem(item) => return self.remove(item),
+            Message::EmptyParcel => {
+                self.tell(Engine::clear);
+                return self.offer(t("parcel_cleared").to_string(), Undo::Parcel);
+            }
+            Message::TakeBack(undo) => return self.take_back_action(undo),
+            Message::PointItem(item, true) => {
+                self.about_to_forget = about_to_forget;
+                self.pointed_item = Some(item);
+            }
+            Message::PointItem(item, false) => {
+                self.about_to_forget = about_to_forget;
+                self.pointed_item.take_if(|pointed| *pointed == item);
+            }
+            Message::ToggleList => self.is_listed = !self.is_listed,
+            Message::LeaveOut(bulk, is_left) => {
+                self.tell(|engine| engine.leave_out(bulk, is_left));
+            }
+            Message::Dragged(dragged) => {
+                self.about_to_forget = about_to_forget;
+                return self.dragged(dragged);
+            }
+            Message::CardSize(size) => {
+                self.about_to_forget = about_to_forget;
+                self.card_size = Some(size);
+            }
 
             Message::Point(spot, true) => {
                 self.about_to_forget = about_to_forget;
@@ -535,6 +625,22 @@ impl App {
 
             Message::SendToAll => self.send_to_all(),
 
+            Message::SendHeld(device) => self.send_held(device),
+            Message::Compared(device, is_same) => return self.compared(device, is_same),
+            Message::OpenExchanges(device) => {
+                let task = self.open(Panel::Device(device));
+                self.past.is_open = true;
+                return task;
+            }
+            Message::ChooseExchange(device, id) => return self.choose_exchange(device, id),
+            Message::ExchangeSeen(id, is_there) => {
+                self.about_to_forget = about_to_forget;
+                if self.past.chosen == Some(id) {
+                    self.past.is_there = Some(is_there);
+                }
+            }
+            Message::Exchange(act) => return self.act_on_exchange(act),
+            Message::ClearExchanges(device) => return self.clear_exchanges(device),
             Message::Send(device) => self.send(device),
             Message::Accept(device, accept) => {
                 let known = self.device(&device);
@@ -576,6 +682,7 @@ impl App {
             Message::SendAgain(id) => self.tell(|engine| engine.send_again(id)),
             Message::Hurry(id) => self.tell(|engine| engine.hurry(id)),
             Message::Keep(id) => self.tell(|engine| engine.keep(id)),
+            Message::LetSecretsGo(id) => self.tell(|engine| engine.let_secrets_go(id)),
             Message::Pin(pin) => self.pin = pin,
             Message::SendPin(id) => {
                 let pin = std::mem::take(&mut self.pin).trim().to_string();
@@ -736,19 +843,76 @@ impl App {
 
     fn paste(&mut self, copied: Copied) -> Task<Message> {
         match copied {
-            Copied::Files(paths) => {
+            Copied::Given(Given::Files { paths, left }) => {
                 self.add(paths);
-                Task::none()
+                self.tell_left(left)
             }
-            Copied::Text(text) => {
-                self.draft
-                    .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                let text = text_editor::Edit::Paste(text.into());
-                self.draft.perform(text_editor::Action::Edit(text));
+            Copied::Picture(path) => {
+                let name = [("file", &*wording::file_name(&path))];
+                let text = t_with("picture_pasted", &name);
+                self.add(vec![path]);
+                self.say(text)
+            }
+            // More likely the file than its name, and one press says otherwise.
+            Copied::Given(Given::Path { path, text }) => {
+                let name = [("file", &*wording::file_name(&path))];
+                let told = t_with("path_pasted", &name);
+                self.add(vec![path.clone()]);
+                self.offer(told, Undo::Path { path, text })
+            }
+            Copied::Given(Given::Text(text)) => {
+                self.write_down(text);
                 self.open(Panel::Write(None))
             }
-            Copied::Nothing => self.say(t("nothing_copied").to_string()),
+            Copied::Given(Given::Nothing(why)) => self.nothing_given(why),
         }
+    }
+
+    /// Takes one item out of the parcel, and says how to have it back.
+    fn remove(&mut self, id: u64) -> Task<Message> {
+        let mut items = self.state.parcel.items.iter();
+        let Some(item) = items.find(|item| item.id == id) else {
+            return Task::none();
+        };
+        let text = t_with("item_removed", &[("file", &item.name)]);
+        self.tell(|engine| engine.remove(id));
+        self.offer(text, Undo::Parcel)
+    }
+
+    fn take_back_action(&mut self, undo: Undo) -> Task<Message> {
+        self.notice = None;
+        match undo {
+            Undo::Parcel => self.tell(Engine::put_back),
+            Undo::Exchanges => self.tell(Engine::put_exchanges_back),
+            Undo::Path { path, text } => {
+                let mut items = self.state.parcel.items.iter();
+                if let Some(item) = items.find(|item| item.path == path).map(|item| item.id) {
+                    self.tell(|engine| engine.remove(item));
+                }
+                self.write_down(text);
+                return self.open(Panel::Write(None));
+            }
+        }
+        Task::none()
+    }
+
+    /// The user has compared the signs on both screens.
+    fn compared(&mut self, device: Fingerprint, is_same: bool) -> Task<Message> {
+        let Some(found) = self.device(&device) else {
+            return Task::none();
+        };
+        let name = [("name", &*found.name.clone())];
+        let is_known = self.is_known(&device);
+        self.panel = Some(Panel::Device(device.clone()));
+        if !is_same {
+            self.fail(t_with("compare_is_other", &name));
+            return Task::none();
+        }
+        if is_known {
+            return self.say(t_with("compare_is_same", &name));
+        }
+        self.tell(|engine| engine.set_accept(device, Accept::Ask));
+        self.say(t_with("compare_is_kept", &name))
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {
@@ -767,6 +931,8 @@ impl App {
         };
         self.undo = false;
         self.all_links = false;
+        self.is_listed = false;
+        self.past = Past::default();
         self.page.open = false;
         self.panel = Some(panel);
         self.request_behind = self.state.request.is_some();
@@ -942,6 +1108,21 @@ impl App {
             }
         }
 
+        let asks_secrets = |state: &State, id| {
+            let mut transfers = state.transfers.iter();
+            transfers.any(|one| one.id == id && one.wait() == Some(Wait::Secrets))
+        };
+        let asked: Vec<Transfer> = self
+            .state
+            .transfers
+            .iter()
+            .filter(|one| asks_secrets(&self.state, one.id) && !asks_secrets(&before, one.id))
+            .cloned()
+            .collect();
+        for transfer in asked {
+            self.announce_secrets(&transfer);
+        }
+
         let asks_pin = |state: &State| {
             let mut transfers = state.transfers.iter();
             transfers.any(|transfer| matches!(transfer.phase, Phase::Pin { .. }))
@@ -1106,6 +1287,15 @@ impl App {
         after(NOTICE, Message::NoticeExpired(self.number))
     }
 
+    /// Says what was done, with a way to take it back.
+    fn offer(&mut self, text: String, undo: Undo) -> Task<Message> {
+        self.put_notice(text, false);
+        if let Some(notice) = &mut self.notice {
+            notice.undo = Some(undo);
+        }
+        after(TAKE_BACK, Message::NoticeExpired(self.number))
+    }
+
     /// Says that something went wrong, until it is read.
     fn fail(&mut self, text: String) {
         self.put_notice(text, true);
@@ -1116,6 +1306,7 @@ impl App {
         self.notice = Some(Notice {
             text,
             is_error,
+            undo: None,
             number: self.number,
         });
     }
@@ -1191,16 +1382,29 @@ impl App {
         f32::from(u8::from(screens::cards::needs_room(self)))
     }
 
+    /// The items of the parcel are around the centre.
+    pub fn is_open(&self) -> bool {
+        self.panel == Some(Panel::Parcel) && !self.state.parcel.items.is_empty()
+    }
+
+    fn bloom_goal(&self) -> f32 {
+        let look = Look::current(self.size);
+        let plan = crate::ui::Plan::new(self.size, &look);
+        let has_room = self.is_open() && screens::devices::petals(self, &plan).is_some();
+        f32::from(u8::from(has_room))
+    }
+
     /// Moves the radar a little more, `now`.
     fn move_aside(&mut self, now: Instant) {
-        let goal = self.aside_goal();
+        let (goal, open) = (self.aside_goal(), self.bloom_goal());
         let elapsed = self.last_frame.map_or(Duration::ZERO, |last| {
             now.saturating_duration_since(last)
                 .min(Duration::from_millis(50))
         });
         let step = elapsed.as_secs_f32() / MAKES_ROOM.as_secs_f32();
         self.aside += (goal - self.aside).clamp(-step, step);
-        self.last_frame = (self.aside != goal).then_some(now);
+        self.bloom += (open - self.bloom).clamp(-step, step);
+        self.last_frame = (self.aside != goal || self.bloom != open).then_some(now);
     }
 
     /// How often to look for the devices again. Each time they are called, and
@@ -1232,7 +1436,7 @@ impl App {
         if self.state.request.is_some() {
             all.push(iced::time::every(COUNTS).map(|_| Message::Passed));
         }
-        if self.aside != self.aside_goal() {
+        if self.aside != self.aside_goal() || self.bloom != self.bloom_goal() {
             all.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(all)

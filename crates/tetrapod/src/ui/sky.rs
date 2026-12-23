@@ -100,7 +100,7 @@ impl Sky {
         let way = trip.device - self.plan.centre;
         let length = way.x.hypot(way.y).max(1.0);
         let (x, y) = (way.x / length, way.y / length);
-        let from = self.plan.px(RINGS[0]);
+        let from = self.plan.inner();
         let ring = self.plan.target(PROGRESS + PROGRESS_WIDTH / 2.0) + 2.0 * scale;
         let to = (length - ring).max(from);
         let at = |distance: f32| {
@@ -218,9 +218,14 @@ impl<Message> Program<Message> for Sky {
         let look = &self.look;
         let centre = self.plan.centre;
         let width = if look.strong { 2.0 } else { 1.5 } * self.plan.scale.clamp(0.8, 1.4);
-        frame.fill(&Path::circle(centre, self.plan.px(RINGS[0])), look.disc);
-        for ring in RINGS {
-            let ring = Path::circle(centre, self.plan.px(ring));
+        frame.fill(&Path::circle(centre, self.plan.inner()), look.disc);
+        let rings = [
+            self.plan.inner(),
+            self.plan.px(RINGS[1]),
+            self.plan.px(RINGS[2]),
+        ];
+        for ring in rings {
+            let ring = Path::circle(centre, ring);
             frame.stroke(&ring, shapes::line(look.line, width));
         }
         self.draw_sweep(&mut frame, motion);

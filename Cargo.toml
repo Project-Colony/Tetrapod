@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/tetrapod", "crates/tetrapod-localsend"]
+# Linux only, so not built with the others on every system.
+exclude = ["crates/smithay-clipboard"]
 
 [workspace.package]
 version = "0.1.0" # x-release-please-version
@@ -8,6 +10,11 @@ edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Project-Colony/Tetrapod"
+
+# Files dropped on the window under Wayland, which iced 0.14 does not report. See
+# crates/smithay-clipboard/UPSTREAM.md.
+[patch.crates-io]
+smithay-clipboard = { path = "crates/smithay-clipboard" }
 
 # The pictures of the tests take minutes without it.
 [profile.dev.package.tiny-skia]

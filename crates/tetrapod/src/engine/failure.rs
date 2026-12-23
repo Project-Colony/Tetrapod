@@ -63,6 +63,8 @@ pub enum Failure {
     // Sending.
     /// No file in what was chosen.
     NothingToSend,
+    /// There are keys or passwords in it, and the user was not asked.
+    HasSecrets,
 
     // Receiving.
     /// More files than [`super::MOST_FILES`].

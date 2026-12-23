@@ -9,7 +9,7 @@ pub use alone::{Printer, run};
 
 use crate::engine::clean::is_deceptive;
 use crate::engine::state::{Phase, Reception, Standing, State, Transfer, Wait};
-use crate::engine::{Engine, Failure, Fingerprint};
+use crate::engine::{Engine, Failure, Fingerprint, Post};
 use crate::i18n::{t, t_with};
 use crate::instance::{Asked, Line, Order};
 use crate::{screens, wording};
@@ -117,11 +117,22 @@ impl Errands {
             {
                 line.end(End::Failed, wording::explain(why));
             }
-            Order::Send { to, files, later } => match find(&to, state) {
+            Order::Send {
+                to,
+                files,
+                later,
+                with_secrets,
+            } => match find(&to, state) {
                 Ok(device) => {
                     self.last += 1;
-                    let files = files.into_iter().map(PathBuf::from).collect();
-                    engine.post(self.last, device, files, later);
+                    let post = Post {
+                        paths: files.into_iter().map(PathBuf::from).collect(),
+                        ticket: Some(self.last),
+                        later,
+                        with_secrets,
+                        ..Post::default()
+                    };
+                    engine.post(device, post);
                     let goal = Goal::Ticket(self.last);
                     self.all.push(errand(goal, later, false, line));
                 }
@@ -215,6 +226,17 @@ impl Errand {
             self.line.end(end, text);
             false
         };
+        // The answer is an option of the command: nobody may be at the window.
+        if transfer.wait() == Some(Wait::Secrets) {
+            let names = transfer.secrets.names.iter().map(|name| shown(name));
+            let mut lines: Vec<String> = names.take(MOST_FAILURES).collect();
+            let others = transfer.secrets.count.saturating_sub(lines.len() as u64);
+            if others > 0 {
+                lines.push(format!("  {}", wording::others(others)));
+            }
+            let text = t_with("terminal_secrets", &[("files", &lines.join("\n"))]);
+            return give_up(End::Failed, text);
+        }
         if self.later {
             if let Some(why) = &transfer.unkept {
                 let vars = [name[0], ("why", &wording::explain(why))];
@@ -294,6 +316,12 @@ fn find(typed: &str, state: &State) -> Result<Fingerprint, (End, String)> {
     }
 }
 
+/// A line of a list. A name of a file can hold what a terminal obeys.
+fn shown(line: &str) -> String {
+    let line: String = line.chars().filter(|c| !is_deceptive(*c)).collect();
+    format!("  {line}")
+}
+
 /// What came of a transfer, for a terminal.
 fn outcome(transfer: &Transfer) -> (End, String) {
     let has_part = transfer.files.done > 0;
@@ -315,10 +343,9 @@ fn outcome(transfer: &Transfer) -> (End, String) {
         _ => vec![t_with("sent", &vars)],
     };
     let failures = transfer.failures.iter().take(MOST_FAILURES);
-    // A name of a file can hold what a terminal obeys.
     lines.extend(failures.map(|file| {
-        let name: String = file.name.chars().filter(|c| !is_deceptive(*c)).collect();
-        format!("  {}", wording::about(&name, &wording::explain(&file.why)))
+        let text = wording::explain(&file.why);
+        shown(&wording::about(&file.name, &text))
     }));
     let others = transfer.failures.len().saturating_sub(MOST_FAILURES) as u64;
     if others > 0 {
@@ -423,14 +450,16 @@ mod tests {
                     to: "PC portable".to_string(),
                     files: vec!["/a".into()],
                     later,
+                    with_secrets: false,
                 };
                 errands.take(Asked { order, line }, &demo::calm(), &engine);
-                let posted = Command::Post {
-                    ticket: errands.last,
-                    to: demo::fingerprint(LAPTOP),
+                let post = Post {
                     paths: vec!["/a".into()],
+                    ticket: Some(errands.last),
                     later,
+                    ..Post::default()
                 };
+                let posted = Command::Post(demo::fingerprint(LAPTOP), post);
                 let mut asked: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
                 assert_eq!(asked.pop(), Some(posted));
                 (replies, asked)
@@ -547,6 +576,25 @@ mod tests {
     }
 
     #[test]
+    fn keys_stop_a_command_that_does_not_name_them() {
+        with_globals(|| {
+            let (engine, mut commands) = Engine::recorded();
+            for later in [false, true] {
+                let (mut errands, mut replies) = errand(later);
+                let mut state = during(Phase::Waiting(Wait::Secrets));
+                state.transfers[0].secrets.add("site/.env");
+                errands.follow(&state, &engine, true);
+                let Ok(Reply::End { code: 1, text }) = replies.try_recv() else {
+                    panic!("it goes on");
+                };
+                assert!(text.contains("\n  site/.env\n") && text.contains("--yes-secrets"));
+                let id = state.transfers[0].id;
+                assert_eq!(commands.try_recv(), Ok(Command::Cancel(id)));
+            }
+        });
+    }
+
+    #[test]
     fn what_is_asked_before_the_engine_is_there_waits_for_it() {
         with_globals(|| {
             let (engine, mut commands) = Engine::recorded();
@@ -556,6 +604,7 @@ mod tests {
                 to: "Téléphone".to_string(),
                 files: vec!["/a".into()],
                 later: false,
+                with_secrets: false,
             };
             let starting = State::default();
             errands.take(Asked { order, line }, &starting, &engine);

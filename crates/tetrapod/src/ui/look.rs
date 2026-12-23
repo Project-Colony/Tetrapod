@@ -98,6 +98,14 @@ impl Look {
         }
     }
 
+    /// The colours of what lies on the innermost ring, whose own is drawn first.
+    pub fn on_disc(self) -> Self {
+        Self {
+            ground: self.disc,
+            ..self
+        }
+    }
+
     /// The same colours with texts of another size.
     pub fn with_text(self, typo: Typography) -> Self {
         Self { typo, ..self }

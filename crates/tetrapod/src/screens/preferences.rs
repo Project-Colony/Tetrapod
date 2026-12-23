@@ -4,6 +4,7 @@
 use super::cards::{forget_label, impostor_warning, no_rules, trust, undo_desc};
 use super::name;
 use crate::app::{App, Edit, Message, Panel, Trust};
+use crate::desktop::script;
 use crate::desktop::startup::{self, OwnFile};
 use crate::engine::state::{Device, Reception, Standing};
 use crate::engine::{Accept, Door};
@@ -29,7 +30,7 @@ const FIELD: [f32; 2] = [4.0, 10.0];
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const SHORTCUTS: [(&str, &str); 16] = [
+const SHORTCUTS: [(&str, &str); 17] = [
     ("keys_tab", "shortcut_tab"),
     ("keys_enter", "shortcut_enter"),
     ("keys_digits", "shortcut_digits"),
@@ -37,6 +38,7 @@ const SHORTCUTS: [(&str, &str); 16] = [
     ("keys_files", "shortcut_files"),
     ("keys_folder", "shortcut_folder"),
     ("keys_paste", "shortcut_paste"),
+    ("keys_undo", "shortcut_undo"),
     ("keys_text", "shortcut_text"),
     ("keys_send_text", "shortcut_send_text"),
     ("keys_list", "shortcut_list"),
@@ -88,6 +90,7 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         0 => kit
             .general()
             .push(page.startup())
+            .push(page.file_manager())
             .push(page.language())
             .push(page.shortcuts())
             .into(),
@@ -264,6 +267,22 @@ impl<'a> Page<'a> {
         self.section("startup", "preferences_section_startup", content)
     }
 
+    /// The entry in the menu of Nautilus.
+    fn file_manager(&self) -> Option<Element<'a, Message>> {
+        script::folder()?;
+        let look = &self.look;
+        let has_script = self.app.page.has_script;
+        let change = Message::Edit(Edit::Script(!has_script));
+        let mut content = Column::new()
+            .spacing(8)
+            .push(tick(look, t("script_switch"), has_script, change))
+            .push(self.say(t_with("script_desc", &[("entry", t("script_name"))])));
+        if !script::has_nautilus() {
+            content = content.push(self.say(t("script_no_nautilus")));
+        }
+        Some(self.section("files", "preferences_section_files", content))
+    }
+
     fn language(&self) -> Element<'a, Message> {
         let options = Language::ALL.map(|choice| (choice, t(choice.label_key()).to_string()));
         let chosen = &self.app.prefs.language;
@@ -427,7 +446,17 @@ impl<'a> Page<'a> {
             _ => None,
         });
         let known: Vec<_> = known.collect();
-        let page = self.heading("preferences_cat_devices", "devices_desc");
+        let remembers = self.app.prefs.transfers.remembers;
+        let change = Message::Edit(Edit::Remembers(!remembers));
+        let memory = column![
+            tick(&self.look, t("remembers"), remembers, change),
+            self.say(t("remembers_desc")),
+        ]
+        .spacing(3);
+        let page = self
+            .heading("preferences_cat_devices", "devices_desc")
+            .spacing(16)
+            .push(memory);
         if known.is_empty() {
             page.push(self.say(t("devices_none"))).into()
         } else {

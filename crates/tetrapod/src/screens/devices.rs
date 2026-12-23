@@ -1,15 +1,15 @@
 //! The radar: this computer with its four arms, and the devices around it.
 
 use crate::app::{App, Message, OnPress, Panel, Spot, control};
-use crate::engine::state::{Device, Direction, Fate, Kind, Phase, Standing, Transfer, Wait};
+use crate::engine::state::{Device, Direction, Fate, Item, Kind, Phase, Standing, Transfer, Wait};
 use crate::engine::{Failure, Fingerprint};
 use crate::i18n::{t, t_with};
 use crate::ui::controls::{bold, line, one_line, title, words};
 use crate::ui::fit::measure;
 use crate::ui::look::mix;
-use crate::ui::plan::{CENTRE, NAME_GAP, PLUS};
+use crate::ui::plan::{CENTRE, NAME_GAP, PLUS, Petals};
 use crate::ui::press::{Disc, Press};
-use crate::ui::shapes::{self, Edge, Portrait, Ring, RingState, SHEET};
+use crate::ui::shapes::{self, Edge, Held, Portrait, Ring, RingState, SHEET};
 use crate::ui::sky::{Sky, Travel, Trip};
 use crate::ui::{Look, Plan};
 use crate::wording;
@@ -29,6 +29,52 @@ pub const ADD: &str = "add";
 pub fn seated(app: &App) -> Vec<(usize, Spot)> {
     let look = Look::current(app.size);
     app.seated(Plan::new(app.size, &look).seats().len())
+}
+
+/// What files are held over, or were dropped on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Under {
+    Spot(Spot),
+    /// The centre, a card, or nothing: they join the parcel.
+    Nothing,
+}
+
+/// What is at `at`. A device with its name and all the room around it: files are
+/// heavier than a pointer.
+pub fn under(app: &App, at: Point) -> Under {
+    let look = Look::current(app.size);
+    let plan = super::plan(app, &look);
+    if app.page.open || super::cards::place(app, &plan).is_some_and(|card| card.contains(at)) {
+        return Under::Nothing;
+    }
+    let seats = plan.seats();
+    let seated = app.seated(seats.len());
+    let taken: Vec<Point> = seated.iter().map(|(seat, _)| seats[*seat]).collect();
+    let found = seated.into_iter().find(|(seat, spot)| {
+        // What waits for it is a part of it.
+        let has_parcel = matches!(spot, Spot::Device(device) if waits(app, device));
+        let parked = has_parcel.then(|| plan.parking(seats[*seat], &taken));
+        let is_near = |parked: Point| parked.distance(at) <= plan.target(24.0);
+        plan.taken(seats[*seat]).contains(at) || parked.is_some_and(is_near)
+    });
+    found.map_or(Under::Nothing, |(_, spot)| Under::Spot(spot))
+}
+
+/// Whether a parcel for this device is drawn on the middle ring.
+fn waits(app: &App, device: &Fingerprint) -> bool {
+    app.trip_with(device).is_none() && !app.waiting_for(device).is_empty()
+}
+
+/// The items drawn around the centre when the parcel is open.
+const MOST_ITEMS: usize = 200;
+
+/// Where these items go, in a window that has room for them.
+pub fn petals(app: &App, plan: &Plan) -> Option<Petals> {
+    let seats = plan.seats();
+    let seated = app.seated(seats.len()).into_iter();
+    let taken: Vec<Point> = seated.map(|(seat, _)| seats[seat]).collect();
+    plan.petals(app.state.parcel.items.len().min(MOST_ITEMS), &taken)
+        .filter(|petals| !petals.places.is_empty())
 }
 
 /// What lies under the devices.
@@ -75,6 +121,7 @@ fn trips(app: &App, plan: &Plan) -> Vec<Trip> {
 /// Everything on the radar that can be pressed, in the order of the keyboard.
 pub fn controls<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, Message>> {
     let mut controls = vec![centre(app, look, plan)];
+    controls.extend(items(app, look, plan));
     controls.extend(arms(app, look, plan));
     let seats = plan.seats();
     let seated = app.seated(seats.len());
@@ -86,6 +133,56 @@ pub fn controls<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, M
     }
     controls.extend(add(app, look, plan));
     controls
+}
+
+/// The items of the open parcel. A press on one takes it out.
+fn items<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, Message>> {
+    let there = plan.bloom();
+    if there == 0.0 {
+        return Vec::new();
+    }
+    let Some(petals) = petals(app, plan) else {
+        return Vec::new();
+    };
+    let on_disc = look.over(look.disc);
+    let side = petals.side();
+    let scale = petals.scale;
+    let items = app.state.parcel.items.iter().zip(&petals.places);
+    let item = |(item, place): (&'a Item, &Point)| {
+        // They come out of the centre.
+        let at = plan.centre + (*place - plan.centre) * (0.6 + 0.4 * there);
+        let look = *look;
+        let is_folder = item.folder;
+        let name = petals.name_width.map(|width| {
+            let name = one_line(&on_disc, &item.name, 11.0, on_disc.text, width);
+            container(name).center_x(width)
+        });
+        let width = petals.name_width.unwrap_or(side);
+        let press = Press::new(column![].push(name), move |frame, status| {
+            let at = Point::new(width / 2.0, side / 2.0);
+            shapes::petal(frame, &look, at, scale, is_folder, there, status);
+        })
+        .id(petal(item.id))
+        .on_press_maybe(app.is_open().then_some(Message::RemoveItem(item.id)))
+        .on_point(
+            Message::PointItem(item.id, true),
+            Message::PointItem(item.id, false),
+        )
+        .padding(Padding::ZERO.top(side))
+        .width(width);
+        let press = match petals.name_width {
+            Some(_) => press,
+            None => press.height(side),
+        };
+        let x = at.x - width / 2.0;
+        pin(press).x(x).y(at.y - side / 2.0).into()
+    };
+    items.map(item).collect()
+}
+
+/// The name of an item of the parcel for the keyboard.
+pub fn petal(item: u64) -> String {
+    format!("item-{item}")
 }
 
 /// What waits for a device, on the middle ring. A press on it says why.
@@ -190,8 +287,17 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
     let radius = plan.px(CENTRE);
     let parcel = &app.state.parcel;
     let count = parcel.files();
+    let pointed = app
+        .pointed_item
+        .filter(|_| app.is_open())
+        .and_then(|id| parcel.items.iter().find(|item| item.id == id));
+    let is_adding = app.is_dragging() && !matches!(app.held_over(), Some(Under::Spot(_)));
     // The longest that fits is shown.
-    let details = if app.is_writing() {
+    let details = if let Some(item) = pointed {
+        vec![wording::size(item.bytes)]
+    } else if is_adding && !app.holds_text() {
+        vec![t("drop_add").to_string(), t("drop_add_short").to_string()]
+    } else if app.is_writing() || is_adding {
         vec![t("a_text").to_string()]
     } else if parcel.items.is_empty() {
         vec![t("nothing_ready").to_string()]
@@ -205,7 +311,7 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
             }
         }
     };
-    let is_link = !parcel.items.is_empty();
+    let is_link = !parcel.items.is_empty() && pointed.is_none() && !is_adding;
     let over = look.over(look.surface);
     let name = t("this_computer");
     let fits = |text: &str, size: f32, font, width: f32| {
@@ -213,8 +319,18 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
     };
     // The words are on two lines near the middle: the circle is a little
     // narrower there.
-    let name = fits(name, 17.0, look.typo.bold, 1.8 * radius)
-        .then(|| bold(&over, name, 17.0, over.heading));
+    let name = match pointed {
+        Some(item) => Some(title(
+            &over,
+            &item.name,
+            13.0,
+            over.heading,
+            1.8 * radius,
+            2,
+        )),
+        None => fits(name, 17.0, look.typo.bold, 1.8 * radius)
+            .then(|| bold(&over, name, 17.0, over.heading)),
+    };
     let mut details = details.into_iter();
     let detail = details.find(|text| fits(text, 12.0, look.typo.regular, 1.72 * radius));
     // The outline is half outside of the circle.
@@ -244,7 +360,7 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
         .push(detail)
         .spacing(look.px(4.0))
         .align_x(Horizontal::Center);
-    let awake = app.dragging;
+    let awake = is_adding;
     let scale = plan.scale;
     let press = Press::new(content, move |frame, status| {
         shapes::centre(frame, &look, scale, status, awake);
@@ -260,7 +376,11 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
         centre: Point::new(half, half),
         radius,
     })
-    .on_press(Message::Open(Panel::Parcel))
+    .on_press(if app.is_open() {
+        Message::ClosePanel
+    } else {
+        Message::Open(Panel::Parcel)
+    })
     .width(2.0 * half)
     .height(2.0 * half);
     pin(press)
@@ -276,7 +396,7 @@ fn arms<'a>(app: &App, look: &Look, plan: &Plan) -> impl Iterator<Item = Element
     let plan = *plan;
     let trips = trips(app, &plan);
     // What only waits hides the names that its road crosses, no others.
-    let is_calm = trips.iter().all(|trip| trip.is_parked());
+    let is_calm = trips.iter().all(|trip| trip.is_parked()) && plan.bloom() == 0.0;
     let seats = plan.seats();
     let devices: Vec<Rectangle> = app
         .seated(seats.len())
@@ -418,18 +538,28 @@ fn place<'a>(
     spot: &Spot,
 ) -> [Element<'a, Message>; 2] {
     let look = *look;
+    let held = app.is_dragging().then(|| match app.held_over() {
+        Some(Under::Spot(under)) if under == *spot => Held::Here,
+        _ => Held::Elsewhere,
+    });
+    let is_here = held == Some(Held::Here);
     let (portrait, name, caption, panel) = match spot {
         Spot::Device(fingerprint) => {
             let Some(device) = app.device(fingerprint) else {
                 return [space().into(), space().into()];
             };
-            let caption = if app.pointed.as_ref() == Some(spot) {
+            let caption = if is_here {
+                on_drop(app, device)
+            } else if app.pointed.as_ref() == Some(spot) {
                 on_press(app, fingerprint)
             } else {
                 caption(app, device)
             };
             let panel = Panel::Device(fingerprint.clone());
-            let portrait = portrait(app, device);
+            let portrait = Portrait {
+                held,
+                ..portrait(app, device)
+            };
             (Some(portrait), device.name.clone(), caption, panel)
         }
         Spot::Unencrypted(address) => {
@@ -443,6 +573,7 @@ fn place<'a>(
                 away: true,
                 ring: None,
                 picked: false,
+                held,
             };
             let caption = Caption::new(Tone::Plain, t("not_encrypted"));
             let panel = Panel::Unencrypted(address.clone());
@@ -458,8 +589,8 @@ fn place<'a>(
 
     let scale = plan.target(1.0);
     let reach = portrait.map_or(34.0, |portrait| portrait.reach()) * scale;
-    // Room for the ring of the keyboard.
-    let radius = reach + 7.0;
+    // Room for the ring of the keyboard, and to grow.
+    let radius = portrait.map_or(reach, |portrait| portrait.most() * scale) + 7.0;
     let content: Element<'a, Message> = match (portrait, spot) {
         (None, Spot::Others(count)) => bold(
             &look,
@@ -475,6 +606,7 @@ fn place<'a>(
         None => shapes::crowd(frame, &look, scale, status),
     })
     .id(control(spot))
+    .called(is_here)
     .disc(Disc {
         centre: Point::new(radius, radius),
         radius: reach,
@@ -540,6 +672,23 @@ pub fn portrait(app: &App, device: &Device) -> Portrait {
         away: !device.here && !is_moving,
         ring,
         picked: app.picked.contains(&device.fingerprint),
+        held: None,
+    }
+}
+
+/// What a drop on the device does.
+fn on_drop(app: &App, device: &Device) -> Caption {
+    let id = &device.fingerprint;
+    let action = |key| Caption::new(Tone::Action, t(key));
+    match app.on_drop(id) {
+        OnPress::Look if matches!(device.standing, Standing::Impostor { .. }) => {
+            Caption::new(Tone::Alarm, t("caption_impostor"))
+        }
+        OnPress::Look => action("drop_ask"),
+        _ if !device.here => action("press_park"),
+        _ if app.trip_with(id).is_some() => action("drop_next"),
+        OnPress::SendText => action("press_text"),
+        _ => action("drop_send").or(t("press_send_short")),
     }
 }
 
@@ -617,6 +766,7 @@ pub fn progress(transfer: &Transfer) -> Option<Caption> {
         Phase::Waiting(wait) => match wait {
             Wait::Turn => plain(t("wait_turn").to_string()),
             Wait::Outdated => plain(t("wait_outdated").to_string()),
+            Wait::Secrets => plain(t("wait_secrets").to_string()),
             _ if transfer.part_done() > 0.0 && !wait.is_refusal() => {
                 plain(t_with("wait_cut", &[("percent", &percent)]))
             }

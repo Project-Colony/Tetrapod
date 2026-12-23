@@ -20,6 +20,7 @@ use super::journal::{Journal, Step};
 use super::known::{Accept, Known, KnownDevice};
 use super::link::{self, Link};
 use super::made::Folders;
+use super::memory::Memory;
 use super::network::{self, Card, CardKind};
 use super::offer::Look;
 use super::outbox::Outbox;
@@ -29,8 +30,8 @@ use super::report::{self, Facts};
 use super::send::News;
 use super::shelf::Shelf;
 use super::state::{
-    Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Search, Standing, State, Transfer,
-    Tunnel, Unencrypted,
+    Direction, Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Search, Standing, State,
+    Transfer, Tunnel, Unencrypted,
 };
 use super::{
     Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, begun, clean, files,
@@ -92,6 +93,8 @@ pub enum Note {
     Listed {
         id: u64,
         files: Vec<Listed>,
+        /// The names of the keys and passwords among them.
+        secrets: Vec<String>,
     },
     Awake(Option<Awake>),
     /// Whether a device heard that the rest of a transfer will not come.
@@ -182,6 +185,7 @@ struct Hub {
     again: HashMap<Fingerprint, Instant>,
     /// Those who are not heard for a while.
     quiet: Quiet,
+    memory: Memory,
     transfers: Vec<Transfer>,
     /// The other half of each transfer of the list that goes out.
     trips: Vec<Trip>,
@@ -285,6 +289,8 @@ pub async fn run(
         None
     });
     let made = Folders::open(places.folders());
+    let devices = known.all().iter().map(|device| &device.fingerprint);
+    let memory = Memory::open(places.exchanges(), devices);
     let mut hub = Hub {
         shelf: Shelf::new(places.outbox()),
         outbox: Outbox::new(patience.outbox),
@@ -311,6 +317,7 @@ pub async fn run(
         made: Arc::new(Mutex::new(made)),
         again: HashMap::new(),
         quiet: Quiet::default(),
+        memory,
         transfers: Vec::new(),
         trips: Vec::new(),
         unclosed: Vec::new(),
@@ -388,7 +395,12 @@ impl Hub {
         match command {
             Command::Configure(settings) => {
                 let before = (self.name(), self.settings.port);
+                let forgets = self.settings.remembers && !settings.remembers;
                 self.settings = settings;
+                if forgets {
+                    let forgotten = self.memory.forget_all();
+                    self.report_exchanges(forgotten);
+                }
                 let closed = !matches!(self.reception, Reception::Open { .. });
                 self.reopen |= before != (self.name(), self.settings.port) || closed;
             }
@@ -414,16 +426,14 @@ impl Hub {
             Command::Add(paths) => self.parcel.add(&paths, &self.notes),
             Command::Remove(item) => self.parcel.remove(item),
             Command::Clear => self.parcel.clear(),
+            Command::PutBack => self.parcel.put_back(),
+            Command::LeaveOut(bulk, is_left) => self.parcel.leave_out(bulk, is_left),
             Command::Send(to) => self.send_parcel(to),
-            Command::Post {
-                ticket,
-                to,
-                paths,
-                later,
-            } => self.post(ticket, to, paths, later),
+            Command::Post(to, post) => self.post(to, post),
             Command::SendAgain(id) => self.send_again(id),
             Command::Hurry(id) => self.hurry(id),
             Command::Keep(id) => self.keep_waiting(id),
+            Command::LetSecretsGo(id) => self.let_secrets_go(id),
             Command::SendText(to, text) => self.send_text(to, text),
             Command::Pin(id, pin) => self.pin(id, pin),
             Command::Cancel(id) => {
@@ -453,6 +463,16 @@ impl Hub {
                 let forgotten = self.known.forget(&device);
                 self.report(forgotten);
                 self.forget_received(&device);
+                let forgotten = self.memory.forget(&device);
+                self.report_exchanges(forgotten);
+            }
+            Command::ClearExchanges(device) => {
+                let cleared = self.memory.clear(&device);
+                self.report_exchanges(cleared);
+            }
+            Command::PutExchangesBack => {
+                let kept = self.memory.put_back();
+                self.report_exchanges(kept);
             }
         }
     }
@@ -469,7 +489,7 @@ impl Hub {
                 }
             }
             Note::Sending { id, news } => self.sending_news(id, news),
-            Note::Listed { id, files } => self.listed(id, files),
+            Note::Listed { id, files, secrets } => self.listed(id, files, secrets),
             Note::Awake(lock) => self.awake(lock),
             Note::Goodbye { session, was_heard } => self.goodbye_said(&session, was_heard),
             Note::Looked { request, look } => self.looked(request, look),
@@ -766,14 +786,36 @@ impl Hub {
             (Ok(()), Some(first)) if transfer.files.done == 0 => Phase::Stopped(first.why.clone()),
             (Ok(()), _) => Phase::Done,
         };
-        let event = Event::Finished(transfer.clone());
-        self.tell(event);
+        let transfer = transfer.clone();
+        self.remember_exchange(&transfer);
+        self.tell(Event::Finished(transfer));
         let over = self.transfers.iter().filter(|transfer| transfer.is_over());
         if over.count() > MOST_FINISHED
             && let Some(oldest) = self.transfers.iter().find(|one| one.is_over())
         {
             self.dismiss(oldest.id);
         }
+    }
+
+    /// Notes an exchange with a known device. Never a text, and nothing about a
+    /// guest.
+    fn remember_exchange(&mut self, transfer: &Transfer) {
+        let is_known = self.known.trusted(&transfer.peer.fingerprint).is_some();
+        // The rest of it leaves another day.
+        let goes_on = transfer.phase == Phase::Stopped(Failure::Closed)
+            && transfer.direction == Direction::Sending;
+        if !self.settings.remembers || !is_known || transfer.text.is_some() || goes_on {
+            return;
+        }
+        let (chosen, without) = self.chosen_for(transfer.id);
+        let now = SystemTime::now();
+        let noted = self.memory.note(transfer, chosen, without, now);
+        self.report_exchanges(noted);
+    }
+
+    fn report_exchanges(&mut self, result: std::io::Result<()>) {
+        let folder = self.places.exchanges();
+        self.report(result.map_err(|error| Failure::storage(&folder, &error)));
     }
 
     /// Takes a finished transfer off the list.

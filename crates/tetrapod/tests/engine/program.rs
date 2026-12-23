@@ -146,6 +146,20 @@ async fn each_end_of_a_send_has_its_code() {
     assert_eq!(code, 5, "{said}");
     assert_eq!(said.lines().count(), 3, "with the code of each: {said}");
 
+    // Passwords leave only when the command says so.
+    let env = home.file(".env", "KEY=1");
+    for flags in [&["--to", "Bob"][..], &["--to", "Bob", "--later"]] {
+        let (code, said) = home.run(&[&["send"], flags].concat(), &[&env]).await;
+        assert_eq!(code, 1, "{said}");
+        assert!(said.contains("\n  .env\n"), "{said}");
+        assert_eq!(home.outbox(), [""; 0], "it does not leave after all");
+    }
+    let sending = home.start(&["send", "--yes-secrets", "--to", "Bob"], &[&env]);
+    let request = bob.request().await;
+    bob.engine.accept(request.id, Yes::default());
+    let (code, said) = end_of(sending).await;
+    assert_eq!(code, 0, "{said}");
+
     // Its user takes one file of the two.
     let sending = home.start(&["send", "--to", "Phone"], &[&a, &b]);
     let (files, answer) = phone.offer().await;

@@ -10,6 +10,7 @@
 pub mod address;
 mod admit;
 mod begun;
+pub mod bulk;
 pub mod cause;
 pub mod clean;
 pub mod computer;
@@ -30,16 +31,19 @@ mod ledger;
 pub mod link;
 mod made;
 mod manifest;
+pub mod memory;
 mod names;
 pub mod network;
 mod offer;
 pub mod outbox;
 mod parcel;
+mod pasted;
 mod progress;
 mod quiet;
 mod receive;
 mod report;
 mod rest;
+mod secrets;
 mod send;
 pub mod settings;
 mod shelf;
@@ -58,6 +62,7 @@ pub use settings::{Door, Rule, Settings, USUAL_PORT};
 pub use shelf::TakeUp;
 pub use state::{Event, State};
 
+use bulk::Bulk;
 use computer::Computer;
 use futures_util::Stream;
 use outbox::Rhythm;
@@ -108,6 +113,17 @@ impl Places {
     /// The folders that came from the devices.
     fn folders(&self) -> PathBuf {
         self.folder.join("folders.json")
+    }
+
+    /// What was exchanged with each device.
+    fn exchanges(&self) -> PathBuf {
+        self.folder.join("exchanges")
+    }
+
+    /// Where a pasted picture becomes a file. The old ones are removed at the
+    /// start.
+    pub fn pasted(&self) -> PathBuf {
+        self.folder.join("pasted")
     }
 
     /// The hidden folders of transfers that are not over.
@@ -194,6 +210,22 @@ pub struct Yes {
     pub habit: Option<bool>,
 }
 
+/// Files to send, whatever the parcel holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Post {
+    pub paths: Vec<PathBuf>,
+    /// A number that the caller chooses, to find the transfer by.
+    pub ticket: Option<u64>,
+    /// They are in the outbox before anybody is asked, even for a device that is
+    /// there: when the transfer is listed, [`state::Transfer::unkept`] says
+    /// whether that worked.
+    pub later: bool,
+    /// What stays here.
+    pub without: Vec<Bulk>,
+    /// The user has agreed to the keys and passwords in them.
+    pub with_secrets: bool,
+}
+
 /// What the window asks of the engine.
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -210,16 +242,14 @@ pub(crate) enum Command {
     Add(Vec<PathBuf>),
     Remove(u64),
     Clear,
+    PutBack,
+    LeaveOut(Bulk, bool),
     Send(Fingerprint),
-    Post {
-        ticket: u64,
-        to: Fingerprint,
-        paths: Vec<PathBuf>,
-        later: bool,
-    },
+    Post(Fingerprint, Post),
     SendAgain(u64),
     Hurry(u64),
     Keep(u64),
+    LetSecretsGo(u64),
     SendText(Fingerprint, String),
     Pin(u64, String),
     Cancel(u64),
@@ -233,6 +263,8 @@ pub(crate) enum Command {
     Refuse(u64),
     SetAccept(Fingerprint, Accept),
     Forget(Fingerprint),
+    ClearExchanges(Fingerprint),
+    PutExchangesBack,
 }
 
 /// The running engine. Dropped, it ends the transfers, tells the other devices,
@@ -348,6 +380,16 @@ impl Engine {
         self.order(Command::Clear);
     }
 
+    /// Puts what was taken out of the parcel last, or all of it, where it was.
+    pub fn put_back(&self) {
+        self.order(Command::PutBack);
+    }
+
+    /// Leaves the folders of this kind here when the parcel leaves, or no longer.
+    pub fn leave_out(&self, bulk: Bulk, is_left: bool) {
+        self.order(Command::LeaveOut(bulk, is_left));
+    }
+
     /// Sends the parcel as it is now, without what is on its way to this device
     /// already. It stays there, for another device. When a known device is away,
     /// it waits for it on the disk.
@@ -355,17 +397,15 @@ impl Engine {
         self.order(Command::Send(to));
     }
 
-    /// Sends these files, whatever the parcel holds. Their transfer has the
-    /// number `ticket`, which the caller chooses. With `later`, they are in the
-    /// outbox before anybody is asked, even for a device that is there: when it
-    /// is listed, [`state::Transfer::unkept`] says whether that worked.
-    pub fn post(&self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>, later: bool) {
-        self.order(Command::Post {
-            ticket,
-            to,
-            paths,
-            later,
-        });
+    /// Sends files that are not the parcel.
+    pub fn post(&self, to: Fingerprint, post: Post) {
+        self.order(Command::Post(to, post));
+    }
+
+    /// Answers [`state::Wait::Secrets`]: the user has read the names, and the
+    /// parcel leaves with these files. [`Engine::cancel`] is the other answer.
+    pub fn let_secrets_go(&self, transfer: u64) {
+        self.order(Command::LetSecretsGo(transfer));
     }
 
     /// Sends what is left of a finished transfer: all of it when nothing had
@@ -455,6 +495,16 @@ impl Engine {
 
     pub fn forget(&self, device: Fingerprint) {
         self.order(Command::Forget(device));
+    }
+
+    /// Erases the last exchanges with a device.
+    pub fn clear_exchanges(&self, device: Fingerprint) {
+        self.order(Command::ClearExchanges(device));
+    }
+
+    /// Takes the last [`Engine::clear_exchanges`] back.
+    pub fn put_exchanges_back(&self) {
+        self.order(Command::PutExchangesBack);
     }
 
     fn order(&self, command: Command) {

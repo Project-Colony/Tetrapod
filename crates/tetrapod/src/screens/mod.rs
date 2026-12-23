@@ -7,7 +7,7 @@ pub mod header;
 pub mod preferences;
 
 use crate::NAME;
-use crate::app::{App, Message, Notice};
+use crate::app::{App, Message, Notice, Undo};
 use crate::ui::controls::{self, words};
 use crate::ui::{Look, Plan};
 use iced::alignment::Vertical;
@@ -51,10 +51,17 @@ fn name<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     controls::name(look, NAME, app.page.open, Message::TogglePreferences).into()
 }
 
-fn radar<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+/// Where everything on the radar is now.
+pub fn plan(app: &App, look: &Look) -> Plan {
     // Quick at the end, as things that stop by themselves are.
-    let part = 1.0 - (1.0 - app.aside).powi(3);
-    let plan = Plan::new(app.size, look).making_room(part);
+    let eased = |part: f32| 1.0 - (1.0 - part).powi(3);
+    Plan::new(app.size, look)
+        .making_room(eased(app.aside))
+        .blooming(eased(app.bloom))
+}
+
+fn radar<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+    let plan = plan(app, look);
     let sky = canvas(devices::sky(app, look, &plan))
         .width(Length::Fill)
         .height(Length::Fill);
@@ -92,14 +99,21 @@ fn message<'a>(look: &Look, notice: &Notice, width: f32) -> Element<'a, Message>
         look.accent
     };
     let most = width.min(look.px(560.0));
-    let room = most - look.px(18.0 + 12.0 + 12.0 + 24.0);
+    let undo = if notice.undo.is_some() { 150.0 } else { 0.0 };
+    let room = most - look.px(18.0 + 12.0 + 12.0 + 24.0 + undo);
     let text = words(&over, notice.text.clone(), 13.0, over.heading);
-    let line = row![
-        container(text).max_width(room),
-        controls::cross(&over, Message::DismissNotice),
-    ]
-    .spacing(look.px(12.0))
-    .align_y(Vertical::Center);
+    let undo = notice.undo.clone().map(|undo| {
+        let label = match undo {
+            Undo::Path { .. } => "send_as_text",
+            Undo::Parcel | Undo::Exchanges => "undo",
+        };
+        controls::link(&over, crate::i18n::t(label), Message::TakeBack(undo))
+    });
+    let line = row![container(text).max_width(room),]
+        .push(undo)
+        .push(controls::cross(&over, Message::DismissNotice))
+        .spacing(look.px(12.0))
+        .align_y(Vertical::Center);
     container(line)
         .padding(Padding::from([look.px(9.0), look.px(12.0)]).left(look.px(18.0)))
         .style(move |_theme| container::Style {

@@ -1,12 +1,11 @@
 //! The lines under the name: what to do, or the one thing that is wrong. And
 //! the help for a radar that stays empty.
 
-use crate::app::{App, Card, Edit, Message, Panel};
+use crate::app::{App, Card, DropsOn, Edit, Message, Panel};
 use crate::engine::Door;
 use crate::engine::cause::{Cause, cause};
 use crate::engine::state::{Fate, Phase, Reception, Request, Search, Standing, Tunnel, Wait};
 use crate::i18n::{t, t_with};
-use crate::screens::cards::needs_room;
 use crate::ui::controls::{link, words};
 use crate::ui::plan::PROGRESS;
 use crate::ui::{Look, Plan};
@@ -133,6 +132,11 @@ pub fn behind_page<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
             let name = [("name", letter.from.name.as_str())];
             Some((Line::new(Tone::Plain, t_with("text_from", &name)), "read"))
         }
+        Card::Secrets(transfer) => {
+            let name = [("name", transfer.peer.name.as_str())];
+            let text = Line::new(Tone::Warning, t_with("secrets_asked", &name));
+            Some((text, "read"))
+        }
         Card::Panel(_) | Card::Result(_) | Card::Outdated(_) | Card::Missed(_) => None,
     })?;
     let shown = text.link(key, Message::TogglePreferences);
@@ -180,8 +184,11 @@ fn stuck(app: &App) -> Option<Line> {
 fn hint(app: &App) -> Line {
     let state = &app.state;
     let plain = |key| Line::new(Tone::Plain, t(key));
-    if app.dragging {
-        return plain("hint_let_go");
+    if app.is_dragging() {
+        return plain(match app.drops_on {
+            DropsOn::Devices => "hint_let_go_on",
+            _ => "hint_let_go",
+        });
     }
     if state.reception == Reception::Starting {
         return plain("starting");
@@ -216,11 +223,18 @@ fn hint(app: &App) -> Line {
         let name = [("name", parcel.peer.name.as_str())];
         return Line::new(Tone::Plain, t_with(key, &name));
     }
-    plain(if app.can_drop {
-        "hint_drop"
-    } else {
-        "hint_add"
+    // Promised only where the desktop tells of it.
+    plain(match app.drops_on {
+        DropsOn::Devices => "hint_drop_on",
+        DropsOn::Window => "hint_drop",
+        DropsOn::Nothing => "hint_add",
     })
+}
+
+/// The first line, for the tests of the window.
+#[cfg(test)]
+pub fn told_now(app: &App) -> String {
+    hint(app).text
 }
 
 pub fn nobody(app: &App) -> String {
@@ -263,13 +277,8 @@ fn aside(app: &App) -> Option<Line> {
     let known = state.devices.iter();
     let known = known.filter(|device| matches!(device.standing, Standing::Known(_)));
     let can_pick = app.has_something() && app.picked.is_empty() && known.count() > 1;
-    if can_pick && app.panel.is_none() && state.transfers.is_empty() {
-        return Some(Line::new(Tone::Plain, t("hint_several")));
-    }
-    // Said before the first try, which would do nothing.
-    let is_idle = state.parcel.items.is_empty() && state.transfers.is_empty();
-    let is_idle = is_idle && app.picked.is_empty();
-    (!app.can_drop && is_idle && !needs_room(app)).then(|| Line::new(Tone::Plain, t("no_drop")))
+    let is_calm = app.panel.is_none() && state.transfers.is_empty() && !app.is_dragging();
+    (can_pick && is_calm).then(|| Line::new(Tone::Plain, t("hint_several")))
 }
 
 /// One sentence for the icon beside the clock.
@@ -451,8 +460,6 @@ mod tests {
     fn what_is_wrong_stands_alone_above_the_devices() {
         with_globals(|| {
             let mut state = calm();
-            assert!(aside(&app(state.clone())).is_some_and(|line| line.text == t("no_drop")));
-
             state.firewall = Some(firewall());
             state.reached = false;
             assert!(aside(&app(state.clone())).is_some_and(|line| line.tone == Tone::Warning));

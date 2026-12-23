@@ -5,8 +5,11 @@
 
 use super::demo::{self, LAPTOP, PHONE, TABLET, app, with_globals};
 use super::driver::Driver;
-use super::{App, Edit, Knock, Message, Panel};
+use super::{App, Dragged, Edit, Knock, Message, Panel};
+use crate::desktop::clipboard::Copied;
+use crate::desktop::given::{Given, Why};
 use crate::engine::address::Address;
+use crate::engine::bulk::{Bulk, Weight};
 use crate::engine::link::Link;
 use crate::engine::state::{
     Because, Count, Direction, Fate, Here, Kind, LeftOut, Odd, Offer, OfferedFile, Peer, Phase,
@@ -16,8 +19,8 @@ use crate::engine::{Accept, Door, Event, Failure, Rule, Update, firewall};
 use crate::i18n::{Locale, set_locale};
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, TextSize, set_reduced_motion};
-use iced::Size;
 use iced::widget::text_editor;
+use iced::{Point, Size};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -584,6 +587,269 @@ fn shots_of_the_transfers() {
         let mut several = during(partly);
         several.transfers.push(demo::received());
         shot(app(several), "received-partly");
+    });
+}
+
+/// Holds something over the window, at `at`.
+fn holding(app: App, given: Given, at: Point) -> Driver {
+    let dragged = [
+        Dragged::Able(true),
+        Dragged::Over(1),
+        Dragged::Holds(1, given),
+        Dragged::At(1, at),
+    ];
+    Driver::new(with(app, dragged.map(Message::Dragged)))
+}
+
+#[test]
+fn shots_of_dropping() {
+    with_globals(|| {
+        let files = || Given::Files {
+            paths: vec!["/home/ada/Vacances".into(), "/home/ada/a.pdf".into()],
+            left: 0,
+        };
+        let phone = Point::new(846.0, 154.0);
+        let laptop = Point::new(356.0, 178.0);
+        let tablet = Point::new(396.0, 440.0);
+        let centre = Point::new(580.0, 286.0);
+        let mut away = demo::calm();
+        away.devices[1].here = false;
+        away.devices[1].last_seen = demo::now() - Duration::from_secs(7_300);
+        let mut impostor = demo::calm();
+        impostor.devices[2].standing = Standing::Impostor { known_as: None };
+        for (state, at, name) in [
+            (demo::calm(), phone, "drop-known"),
+            (away, laptop, "drop-away"),
+            (demo::calm(), tablet, "drop-unknown"),
+            (impostor.clone(), tablet, "drop-impostor"),
+            (demo::calm(), centre, "drop-centre"),
+            (loaded(), Point::new(1080.0, 420.0), "drop-elsewhere"),
+            (during(demo::sending()), phone, "drop-busy"),
+        ] {
+            save(&mut holding(app(state), files(), at), name);
+        }
+        let text = Given::Text("https://example.org".to_string());
+        save(&mut holding(app(demo::calm()), text, phone), "drop-text");
+        let mut ready = Driver::new(with(
+            app(demo::calm()),
+            [Message::Dragged(Dragged::Able(true))],
+        ));
+        save(&mut ready, "drop-ready");
+        let small = sized(app(demo::calm()), 640.0, 700.0);
+        let seat = {
+            let look = crate::ui::Look::current(small.size);
+            crate::ui::Plan::new(small.size, &look).seats()[0]
+        };
+        save(&mut holding(small, files(), seat), "drop-640x700");
+        theme("parchment", "light");
+        let light = app(demo::calm());
+        save(&mut holding(light, files(), phone), "drop-parchment");
+        theme("stellar_blade", "kaya");
+        set_reduced_motion(true);
+        let still = app(demo::calm());
+        save(&mut holding(still, files(), phone), "drop-still");
+
+        let dropped = |state: State| {
+            let mut app = app(state);
+            app.held = vec!["/home/ada/Vacances".into(), "/home/ada/a.pdf".into()];
+            let tablet = demo::fingerprint(TABLET);
+            with(app, [Message::Open(Panel::Confirm(tablet))])
+        };
+        shot(dropped(demo::calm()), "card-stranger");
+        shot(dropped(impostor), "card-stranger-impostor");
+        let refused = with(
+            app(demo::calm()),
+            [
+                Message::Dragged(Dragged::Able(true)),
+                Message::Dragged(Dragged::Over(1)),
+            ],
+        );
+        let nothing = [
+            Dragged::Holds(1, Given::Nothing(Why::Elsewhere)),
+            Dragged::Dropped(1),
+        ];
+        shot(
+            with(refused, nothing.map(Message::Dragged)),
+            "message-elsewhere",
+        );
+    });
+}
+
+/// A parcel of `count` files and folders.
+fn parcel_of(count: u64) -> State {
+    let mut state = demo::calm();
+    state.parcel.items = (1..=count)
+        .map(|id| match id % 5 {
+            1 => demo::item(id, &format!("Dossier {id}"), 12, 40_000_000),
+            _ => demo::item(id, &format!("IMG_{:04}.jpg", 300 + id), 1, 3_100_000),
+        })
+        .collect();
+    state
+}
+
+#[test]
+fn shots_of_the_open_parcel() {
+    with_globals(|| {
+        let open = |state: State| opened(state, Panel::Parcel);
+        let mut parcel = Driver::new(open(loaded()));
+        parcel.wait(0.5);
+        save(&mut parcel, "parcel-open");
+        let item = parcel.bounds(&crate::screens::devices::petal(3)).unwrap();
+        parcel.point_at(item.center_x(), item.center_y());
+        parcel.wait(0.2);
+        save(&mut parcel, "parcel-open-hover");
+        let mut parcel = Driver::new(open(loaded()));
+        parcel.wait(0.5);
+        parcel.focus(&crate::screens::devices::petal(2));
+        parcel.wait(0.1);
+        save(&mut parcel, "parcel-open-focus");
+        let taken_out = with(open(loaded()), [Message::RemoveItem(3)]);
+        shot(taken_out, "parcel-taken-out");
+        for count in [1, 2, 8, 9, 40, 200] {
+            shot(open(parcel_of(count)), &format!("parcel-{count}"));
+        }
+        let mut hover = Driver::new(open(parcel_of(200)));
+        hover.wait(0.5);
+        let item = hover.bounds(&crate::screens::devices::petal(100)).unwrap();
+        hover.point_at(item.center_x(), item.center_y());
+        hover.wait(0.2);
+        save(&mut hover, "parcel-200-hover");
+        shot(
+            with(open(parcel_of(40)), [Message::ToggleList]),
+            "parcel-list",
+        );
+
+        // A project with what it builds, and a key.
+        let mut heavy = loaded();
+        let item = &mut heavy.parcel.items[0];
+        item.name = "tetrapod".to_string();
+        item.files = 9_412;
+        item.bytes = 12_400_000_000;
+        item.bulk = [
+            Weight {
+                bulk: Bulk::Target,
+                files: 9_000,
+                bytes: 11_800_000_000,
+            },
+            Weight {
+                bulk: Bulk::Git,
+                files: 300,
+                bytes: 210_000_000,
+            },
+        ]
+        .into();
+        item.secrets.add("tetrapod/.env");
+        item.secrets.add("tetrapod/tests/id_ed25519");
+        shot(open(heavy.clone()), "parcel-heavy");
+        heavy.parcel.without = vec![Bulk::Target];
+        heavy.parcel.items[0].bytes -= 11_800_000_000;
+        heavy.parcel.items[0].files -= 9_000;
+        shot(open(heavy), "parcel-heavy-left");
+        let waiting = opened(waiting(Wait::Away, 0, true), Panel::Parcel);
+        shot(waiting, "parcel-open-parked");
+        shot(open(during(demo::sending())), "parcel-open-sending");
+        for (width, height) in [
+            (1920.0, 1080.0),
+            (640.0, 700.0),
+            (400.0, 700.0),
+            (360.0, 320.0),
+        ] {
+            let app = sized(open(loaded()), width, height);
+            shot(app, &format!("parcel-{width}x{height}"));
+        }
+        theme("parchment", "light");
+        shot(open(parcel_of(9)), "parcel-parchment");
+        theme("stellar_blade", "kaya");
+        shot(
+            with(
+                open(loaded()),
+                [Message::Edit(Edit::Standard(Change::HighContrast(true)))],
+            ),
+            "parcel-high-contrast",
+        );
+        let _ = with(
+            app(demo::calm()),
+            [Message::Edit(Edit::Standard(Change::HighContrast(false)))],
+        );
+
+        let mut secret = waiting_for_an_answer();
+        secret.now = Some(demo::now());
+        shot(secret, "card-secrets");
+        let picture = Copied::Picture("/data/Image 2026-12-22 18.42.png".into());
+        shot(
+            with(app(loaded()), [Message::Pasted(picture)]),
+            "message-picture",
+        );
+        let path = Given::Path {
+            path: "/home/ada/Documents/plan.pdf".into(),
+            text: "~/Documents/plan.pdf".to_string(),
+        };
+        let pasted = [Message::Pasted(Copied::Given(path))];
+        shot(with(app(loaded()), pasted), "message-path");
+    });
+}
+
+fn waiting_for_an_answer() -> App {
+    let mut state = waiting(Wait::Secrets, 0, false);
+    for name in ["site/.env", "site/deploy/id_ed25519", "coffre.kdbx"] {
+        state.transfers[0].secrets.add(name);
+    }
+    app(state)
+}
+
+#[test]
+fn shots_of_the_exchanges() {
+    with_globals(|| {
+        let phone = demo::fingerprint(PHONE);
+        let mut state = demo::calm();
+        state.devices[0].exchanges = demo::exchanges();
+        shot(
+            opened(state.clone(), Panel::Device(phone.clone())),
+            "card-known-exchanges",
+        );
+        let list = with(app(state.clone()), [Message::OpenExchanges(phone.clone())]);
+        shot(list, "exchanges");
+        let chosen = |is_there| {
+            [
+                Message::OpenExchanges(phone.clone()),
+                Message::ChooseExchange(phone.clone(), 6),
+                Message::ExchangeSeen(6, is_there),
+            ]
+        };
+        shot(with(app(state.clone()), chosen(true)), "exchanges-chosen");
+        shot(with(app(state.clone()), chosen(false)), "exchanges-gone");
+        let mut empty = with(app(demo::calm()), [Message::OpenExchanges(phone.clone())]);
+        empty.prefs.transfers.remembers = false;
+        shot(empty, "exchanges-off");
+        let erased = [
+            Message::OpenExchanges(phone.clone()),
+            Message::ClearExchanges(phone.clone()),
+        ];
+        shot(with(app(state.clone()), erased), "exchanges-cleared");
+        let compare = Panel::Compare(demo::fingerprint(TABLET));
+        shot(opened(demo::calm(), compare.clone()), "card-compare");
+        let answer = Message::Compared(demo::fingerprint(TABLET), false);
+        shot(
+            with(opened(demo::calm(), compare.clone()), [answer]),
+            "card-compare-other",
+        );
+        shot(
+            sized(opened(demo::calm(), compare), 400.0, 700.0),
+            "card-compare-400x700",
+        );
+        shot(
+            preferences(app(demo::calm()), 0, &["files"]),
+            "preferences-files",
+        );
+        shot(
+            preferences(app(state.clone()), 4, &[]),
+            "preferences-memory",
+        );
+        set_locale(Locale::En);
+        shot(
+            with(app(state), [Message::OpenExchanges(phone)]),
+            "exchanges-english",
+        );
     });
 }
 

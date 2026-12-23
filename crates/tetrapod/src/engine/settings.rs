@@ -38,6 +38,9 @@ pub struct Settings {
     pub rules: Vec<Rule>,
     #[serde(deserialize_with = "lenient_port")]
     pub port: u16,
+    /// Whether the last exchanges with each device are written down.
+    #[serde(deserialize_with = "lenient_yes")]
+    pub remembers: bool,
 }
 
 /// Who can ask to send something.
@@ -109,6 +112,7 @@ impl Default for Settings {
             day_limit: Self::DEFAULT_DAY_LIMIT,
             rules: Vec::new(),
             port: USUAL_PORT,
+            remembers: true,
         }
     }
 }
@@ -132,6 +136,10 @@ fn lenient_day<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Err
     Ok(lenient::<Option<u64>, D>(deserializer)?.unwrap_or(Settings::DEFAULT_DAY_LIMIT))
 }
 
+fn lenient_yes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(lenient::<Option<bool>, D>(deserializer)?.unwrap_or(true))
+}
+
 fn lenient_port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
     Ok(lenient::<Option<u16>, D>(deserializer)?.unwrap_or(USUAL_PORT))
 }
@@ -147,7 +155,7 @@ mod tests {
         assert_eq!(
             read(
                 r#"{"door": "all", "limit": "5 GB", "port": 99999, "name": 3, "folder": [],
-                "open_until": "always", "day_limit": -1, "rules": [{"folder": 3}]}"#
+                "open_until": "always", "day_limit": -1, "remembers": "no", "rules": [{"folder": 3}]}"#
             ),
             Settings::default()
         );

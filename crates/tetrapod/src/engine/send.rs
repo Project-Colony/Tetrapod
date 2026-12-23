@@ -9,7 +9,7 @@ use super::identity::Identity;
 use super::manifest::{self, Manifest};
 use super::parcel::{self, Chosen, Listed};
 use super::progress::Progress;
-use super::shelf::{Open, Settled};
+use super::shelf::{Leave, Open, Settled};
 use super::state::Phase;
 use super::stop::Stop;
 use bytes::{Bytes, BytesMut};
@@ -80,6 +80,8 @@ pub struct Errand {
     /// What the try before this one had listed.
     pub files: Vec<Listed>,
     pub settled: Settled,
+    /// The keys and passwords that may leave.
+    pub leave: Leave,
     /// What the device made for tries that were cut, of this parcel or of one
     /// that was cancelled. It takes nothing else as long as it waits for the rest.
     pub open: Vec<Open>,
@@ -100,6 +102,8 @@ pub enum News {
     Phase(Phase),
     /// What leaves.
     Load(Box<Load>),
+    /// The keys and passwords that the user has to be asked about.
+    Secrets(Vec<String>),
     /// The device did not want these files.
     Declined(BTreeSet<usize>),
     /// The whole of these files left, and no answer came for them.
@@ -245,7 +249,7 @@ impl Errand {
 
     /// Gives what still has to leave, by its place in the list.
     async fn list(&mut self) -> Result<BTreeMap<usize, Parcel>, Failure> {
-        let (parcels, load) = match &self.cargo {
+        let (parcels, load, secrets) = match &self.cargo {
             Cargo::Text(text) => {
                 let parcel = Parcel {
                     listed: Listed {
@@ -264,16 +268,18 @@ impl Errand {
                     renewed: Vec::new(),
                     failures: Vec::new(),
                 };
-                (BTreeMap::from([(0, parcel)]), load)
+                (BTreeMap::from([(0, parcel)]), load, Vec::new())
             }
             Cargo::Files(chosen) => {
                 let (chosen, stop) = (chosen.clone(), self.stop.clone());
                 let (before, settled) = (std::mem::take(&mut self.files), self.settled.clone());
                 let listing = move || {
-                    let manifest = manifest::list(&chosen, before, &settled, &stop);
+                    let mut manifest = manifest::list(&chosen, before, &settled, &stop);
+                    let secrets = std::mem::take(&mut manifest.secrets);
                     let parcels = manifest.to_send(&settled);
                     let parcels = parcels.map(|(place, listed)| (place, Parcel::new(listed)));
-                    (parcels.collect::<BTreeMap<_, _>>(), Load::new(manifest))
+                    let parcels = parcels.collect::<BTreeMap<_, _>>();
+                    (parcels, Load::new(manifest), secrets)
                 };
                 let listing = tokio::task::spawn_blocking(listing);
                 listing.await.expect("the listing does not panic")
@@ -286,6 +292,11 @@ impl Errand {
         self.tell(News::Load(Box::new(load)));
         if is_empty {
             return Err(Failure::NothingToSend);
+        }
+        let secrets = self.leave.missing(secrets);
+        if !secrets.is_empty() {
+            self.tell(News::Secrets(secrets));
+            return Err(Failure::HasSecrets);
         }
         Ok(parcels)
     }

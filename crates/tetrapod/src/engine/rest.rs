@@ -14,6 +14,7 @@ pub fn at_rest(places: &Places) -> State {
         folder: device.folder.clone(),
         completes: device.completes,
         is_silenced: false,
+        exchanges: [].into(),
         fingerprint: device.fingerprint.clone(),
         name: device.name.clone(),
         kind: device.kind,

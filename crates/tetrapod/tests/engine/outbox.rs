@@ -5,17 +5,32 @@ use localsend::http::server::common::save::FileUploadTarget;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 use tetrapod::engine::state::{Fate, Phase, Standing, Wait};
-use tetrapod::engine::{Accept, Event, Failure, Fingerprint, State, TakeUp, Yes, at_rest};
+use tetrapod::engine::{Accept, Event, Failure, Fingerprint, Post, State, TakeUp, Yes, at_rest};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
+fn posted(ticket: u64, paths: Vec<PathBuf>) -> Post {
+    Post {
+        paths,
+        ticket: Some(ticket),
+        ..Post::default()
+    }
+}
+
+fn later(ticket: u64, paths: Vec<PathBuf>) -> Post {
+    Post {
+        later: true,
+        ..posted(ticket, paths)
+    }
+}
+
 /// 300 files of 20 KB, each different.
-fn camera(desk: &Desk) -> std::path::PathBuf {
+fn camera(desk: &Desk) -> PathBuf {
     let files: Vec<(String, Vec<u8>)> = (0..300)
         .map(|number: u32| {
             let content = number.to_le_bytes().repeat(5_000);
@@ -449,7 +464,7 @@ async fn a_parcel_that_waits_can_be_taken_back() {
         .await;
 
     // Files that were chosen elsewhere, with the number of who asks.
-    ada.engine.post(7, to.clone(), vec![path], false);
+    ada.engine.post(to.clone(), posted(7, vec![path]));
     ada.until("it waits", |state| {
         let mut transfers = state.transfers.iter();
         transfers.any(|one| one.ticket == Some(7) && one.wait() == Some(Wait::Away))
@@ -747,7 +762,7 @@ async fn a_device_that_is_only_drawn_as_here_was_not_heard() {
     let phone = phone.close().await;
     assert!(ada.state.devices[0].here, "nobody has noticed");
     let path = ada.make(&[("a.txt", b"a")]);
-    ada.engine.post(1, to, vec![path], false);
+    ada.engine.post(to, posted(1, vec![path]));
     ada.waits(Wait::Away).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!ada.state.transfers[0].was_heard);
@@ -763,7 +778,7 @@ async fn a_parcel_that_cannot_be_kept_says_so() {
     let outbox = ada.root.path().join("data/outbox");
     fs::write(&outbox, "in the way").unwrap();
     let path = ada.make(&[("a.txt", b"a")]);
-    ada.engine.post(1, to.clone(), vec![path.clone()], true);
+    ada.engine.post(to.clone(), later(1, vec![path.clone()]));
     ada.waits(Wait::Away).await;
     let lost = &ada.state.transfers[0];
     assert!(matches!(lost.unkept, Some(Failure::Storage { .. })));
@@ -786,7 +801,7 @@ async fn paths_that_overlap_are_offered_once() {
     let folder = ada.make(&[("Dir/a.txt", b"a"), ("Dir/b.txt", b"b")]);
     let inside = folder.join("a.txt");
     ada.engine
-        .post(1, to, vec![inside.clone(), folder, inside], false);
+        .post(to, posted(1, vec![inside.clone(), folder, inside]));
     assert_eq!(say_yes(&mut phone).await, ["Dir/a.txt", "Dir/b.txt"]);
 }
 
@@ -827,7 +842,7 @@ async fn an_engine_without_a_window_leaves_the_other_parcels_alone() {
     let mut ada = Desk::at(root, "Ada", |setup| setup.takes_up = only(vec![])).await;
     assert_eq!(ada.state.transfers, []);
     let other = ada.make(&[("other.txt", b"b")]);
-    ada.engine.post(1, to, vec![other], false);
+    ada.engine.post(to, posted(1, vec![other]));
     ada.until("listed", |state| lists(state, 1)).await;
     let id = ada.state.transfers[0].id;
     assert_eq!(id, 7, "a number that nothing has");
@@ -855,7 +870,7 @@ async fn the_files_that_changed_are_named_after_a_restart_too() {
     let to = ada.know(cable.port).await;
     cable.cut();
     let path = ada.make(&[("a.txt", b"a")]);
-    ada.engine.post(1, to, vec![path.clone()], true);
+    ada.engine.post(to, later(1, vec![path.clone()]));
     ada.until("listed", |state| lists(state, 1)).await;
     fs::write(&path, "changed since").unwrap();
     cable.mend();

@@ -46,6 +46,7 @@ pub struct Press<'a, Message> {
     shy: bool,
     flush: f32,
     on_point: Option<(Message, Message)>,
+    called: bool,
 }
 
 /// The part of a control that reacts to the pointer, when it is a disc and not
@@ -75,7 +76,15 @@ impl<'a, Message> Press<'a, Message> {
             shy: false,
             flush: 0.0,
             on_point: None,
+            called: false,
         }
+    }
+
+    /// Looks as under the pointer, for files that are held over it: the pointer
+    /// says nothing meanwhile.
+    pub fn called(mut self, called: bool) -> Self {
+        self.called = called;
+        self
     }
 
     /// The messages for when the pointer or the keyboard comes, and when it
@@ -308,7 +317,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Press<'_, Message> {
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 state.now = Some(*now);
-                state.set_hover(over, shell);
+                state.set_hover(over || self.called, shell);
                 if effects_enabled() && state.hover.is_animating(*now) {
                     shell.request_redraw();
                 }
@@ -352,7 +361,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Press<'_, Message> {
                 shell.publish(on_press.clone());
                 shell.capture_event();
             }
-            _ => state.set_hover(over, shell),
+            _ => state.set_hover(over || self.called, shell),
         }
     }
 

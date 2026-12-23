@@ -4,11 +4,13 @@
 use super::address::Address;
 use super::firewall::{FirewallHelp, Opening, help, rules};
 use super::link::Link;
+use super::memory::{AnyPath, Exchange, Outcome};
 use super::state::{
     Count, Device, Direction, Fate, Here, Item, Kind, Me, Offer, OfferedFile, OldFolder, Parcel,
     Peer, Phase, Reception, Request, Search, Standing, State, Transfer,
 };
 use super::{Accept, Fingerprint};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 pub fn now() -> SystemTime {
@@ -76,6 +78,7 @@ pub fn device(number: u8) -> Device {
         folder: None,
         completes: false,
         is_silenced: false,
+        exchanges: [].into(),
     }
 }
 
@@ -98,6 +101,8 @@ pub fn item(id: u64, name: &str, files: u64, bytes: u64) -> Item {
         bytes,
         counting: false,
         left_out: [].into(),
+        bulk: [].into(),
+        secrets: Default::default(),
         going_to: Vec::new(),
     }
 }
@@ -111,6 +116,7 @@ pub fn parcel() -> Parcel {
             item(4, "Recettes.odt", 1, 88_000),
         ],
         fate: Fate::Ready,
+        without: Vec::new(),
     }
 }
 
@@ -149,8 +155,77 @@ pub fn sending() -> Transfer {
         kept_until: None,
         ticket: None,
         was_heard: false,
+        secrets: Default::default(),
         unkept: None,
     }
+}
+
+/// What was exchanged with the phone, the newest first.
+pub fn exchanges() -> Arc<[Exchange]> {
+    let one =
+        |id: u64, hours: u64, direction, outcome, (done, total), bytes, paths: &[&str]| Exchange {
+            id,
+            when: now() - Duration::from_secs(3_600 * hours),
+            direction,
+            title: paths[0].to_string(),
+            files: Count { done, total },
+            bytes,
+            outcome,
+            paths: paths.iter().map(|path| AnyPath(path.into())).collect(),
+            is_cut_short: false,
+            without: Vec::new(),
+            transfer: None,
+        };
+    let (sent, came) = (Direction::Sending, Direction::Receiving);
+    [
+        one(
+            6,
+            2,
+            sent,
+            Outcome::Whole,
+            (12, 12),
+            64_000_000,
+            &["/home/ada/Vacances"],
+        ),
+        one(
+            5,
+            26,
+            came,
+            Outcome::Whole,
+            (14, 14),
+            44_800_000,
+            &["/home/ada/Téléchargements/Camera"],
+        ),
+        one(
+            4,
+            50,
+            sent,
+            Outcome::Partly,
+            (305, 312),
+            960_000_000,
+            &["/home/ada/Photos de famille, de 1998 à aujourd'hui"],
+        ),
+        one(
+            3,
+            75,
+            sent,
+            Outcome::Refused,
+            (0, 1),
+            0,
+            &["/home/ada/setup.exe"],
+        ),
+        one(
+            2,
+            200,
+            sent,
+            Outcome::Whole,
+            (2, 2),
+            900_000,
+            &["/home/ada/a.pdf", "/home/ada/b.pdf"],
+        ),
+        one(1, 400, came, Outcome::Failed, (0, 1), 0, &["film.mkv"]),
+    ]
+    .into()
 }
 
 pub fn received() -> Transfer {

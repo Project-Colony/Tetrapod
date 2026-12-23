@@ -49,6 +49,10 @@ impl App {
                 (Some('o'), false) => Message::PickFiles,
                 (Some('o'), true) => Message::PickFolders,
                 (Some('v'), _) => Message::Paste,
+                (Some('z'), _) => match self.notice.as_ref().and_then(|one| one.undo.clone()) {
+                    Some(undo) => Message::TakeBack(undo),
+                    None => return Task::none(),
+                },
                 (Some('t'), _) => Message::Open(Panel::Write(None)),
                 (Some('l'), _) => Message::Open(Panel::Others),
                 (Some('n'), _) => Message::Open(Panel::Address),

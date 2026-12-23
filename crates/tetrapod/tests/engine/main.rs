@@ -4,6 +4,7 @@
 mod desk;
 mod finding;
 mod going_on;
+mod looks;
 #[cfg(target_os = "linux")]
 mod official;
 mod outbox;

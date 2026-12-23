@@ -3,7 +3,7 @@
 
 use super::{App, Message, after};
 use crate::desktop::files::{self, Picked};
-use crate::desktop::startup;
+use crate::desktop::{script, startup};
 use crate::engine::{Door, Engine, Rule, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, OnClose};
@@ -28,6 +28,8 @@ pub struct Page {
     pub port: String,
     /// The entry of the autostart folder is there.
     pub starts_with_session: bool,
+    /// Nautilus has our script in its menu.
+    pub has_script: bool,
     /// Counts what is typed: only the last one is applied.
     typed: u64,
 }
@@ -50,6 +52,10 @@ pub enum Edit {
     Standard(Change),
     Language(Language),
     StartWithSession(bool),
+    /// Adds the script to the menu of Nautilus, or removes it.
+    Script(bool),
+    /// Whether the last exchanges are written down.
+    Remembers(bool),
     OnClose(OnClose),
     Name(String),
     Port(String),
@@ -78,6 +84,7 @@ impl App {
             name: self.shown_name().to_string(),
             port: self.prefs.transfers.port.to_string(),
             starts_with_session: self.page.starts_with_session,
+            has_script: self.page.has_script,
             typed: self.page.typed + 1,
             ..Page::default()
         };
@@ -118,8 +125,14 @@ impl App {
                 self.prefs.language = language;
                 i18n::set_locale(language.locale());
                 self.save();
+                // Its name is in the language of the program.
+                if self.page.has_script {
+                    self.page.has_script = repair_script();
+                }
             }
             Edit::StartWithSession(on) => self.start_with_session(on),
+            Edit::Script(on) => self.put_script(on),
+            Edit::Remembers(on) => self.set(|settings| settings.remembers = on),
             Edit::OnClose(on_close) => {
                 self.prefs.on_close = on_close;
                 self.save();
@@ -250,6 +263,32 @@ impl App {
         }
     }
 
+    fn put_script(&mut self, on: bool) {
+        let Some(folder) = script::folder() else {
+            return;
+        };
+        let done = if on {
+            startup::program().and_then(|program| script::add(&folder, &program))
+        } else {
+            script::remove(&folder)
+        };
+        match done {
+            Ok(()) => self.page.has_script = on,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let path = folder.join(t("script_name")).display().to_string();
+                self.fail(t_with("script_taken", &[("path", &path)]));
+            }
+            Err(error) => {
+                tracing::warn!("cannot change the menu of Nautilus: {error}");
+                let vars = [
+                    ("path", &*folder.display().to_string()),
+                    ("detail", &error.to_string()),
+                ];
+                self.fail(t_with("failure_storage", &vars));
+            }
+        }
+    }
+
     /// Writes the preferences after a change; there is no Save button. A
     /// failure is shown, and the change still applies until the program ends.
     fn save(&mut self) -> bool {
@@ -277,4 +316,16 @@ pub(super) fn repair_startup() -> bool {
         tracing::warn!("cannot repair the start with the session: {error}");
     }
     true
+}
+
+/// The same for the script of Nautilus, whose name follows the language too.
+pub(super) fn repair_script() -> bool {
+    let Some(folder) = script::folder() else {
+        return false;
+    };
+    let repaired = startup::program().and_then(|program| script::repair(&folder, &program));
+    if let Err(error) = repaired {
+        tracing::warn!("cannot repair the menu of Nautilus: {error}");
+    }
+    script::find(&folder).is_some()
 }

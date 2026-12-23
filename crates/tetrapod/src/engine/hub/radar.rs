@@ -736,6 +736,7 @@ impl Hub {
             folder: kept.and_then(|device| device.folder.clone()),
             completes: kept.is_some_and(|known| known.completes),
             is_silenced: self.is_silenced(&seen.peer),
+            exchanges: self.memory.of(&seen.peer.fingerprint),
             fingerprint: seen.peer.fingerprint,
             name: seen.peer.name,
             kind: seen.peer.kind,

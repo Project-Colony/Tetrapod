@@ -34,7 +34,20 @@ pub struct Portrait {
     pub ring: Option<Ring>,
     /// Picked with others, to send to all of them.
     pub picked: bool,
+    /// While files are held over the window.
+    pub held: Option<Held>,
 }
+
+/// What files that are held over the window make of a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// They would go to it.
+    Here,
+    Elsewhere,
+}
+
+/// How much a device grows under files that are held over it.
+const GROWS: f32 = 0.16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -80,9 +93,25 @@ impl Portrait {
         }
     }
 
+    /// The same for the largest it can be now.
+    pub fn most(&self) -> f32 {
+        match self.held {
+            Some(Held::Here) => self.reach() * (1.0 + GROWS),
+            _ => self.reach(),
+        }
+    }
+
     /// In the middle of `frame`.
     pub fn draw(&self, frame: &mut Frame, look: &Look, scale: f32, status: Status) {
         let middle = frame.center();
+        let scale = match self.held {
+            Some(Held::Here) => scale * (1.0 + GROWS * status.hover),
+            _ => scale,
+        };
+        let is_faint = match self.held {
+            Some(held) => held == Held::Elsewhere,
+            None => self.away,
+        };
         let radius = self.radius() * scale;
         let known = self.edge == Edge::Full;
         let color = match self.edge {
@@ -91,7 +120,7 @@ impl Portrait {
             Edge::Alarm => look.error,
         };
         let faded = |color: Color| {
-            if self.away {
+            if is_faint {
                 mix(color, look.ground, 0.5)
             } else {
                 color
@@ -117,7 +146,7 @@ impl Portrait {
             0.14 * status.hover
         };
         let fill = mix(look.body, look.accent, strength);
-        let fill = if self.away {
+        let fill = if is_faint {
             mix(look.ground, fill, 0.5 + 0.5 * status.hover)
         } else {
             fill
@@ -246,6 +275,7 @@ pub fn crowd(frame: &mut Frame, look: &Look, scale: f32, status: Status) {
         away: false,
         ring: None,
         picked: false,
+        held: None,
     };
     let radius = portrait.radius() * scale;
     let middle = frame.center();
@@ -385,6 +415,62 @@ pub fn document(frame: &mut Frame, look: &Look, at: Point, turn: f32, scale: f32
             frame.stroke(&Path::line(from, to), line(ink, 2.0 * scale));
         }
     });
+}
+
+/// A folder, of the size of a document.
+pub fn folder(frame: &mut Frame, look: &Look, at: Point, scale: f32, strength: f32) {
+    let sheet = mix(look.ground, look.accent, strength);
+    let ink = mix(look.ground, look.surface, strength);
+    let point = |x: f32, y: f32| Point::new(at.x + x * scale, at.y + y * scale);
+    let shape = Path::new(|path| {
+        path.move_to(point(-14.0, -9.0));
+        path.line_to(point(-4.5, -9.0));
+        path.line_to(point(-1.5, -5.5));
+        path.line_to(point(14.0, -5.5));
+        path.line_to(point(14.0, 11.0));
+        path.line_to(point(-14.0, 11.0));
+        path.close();
+    });
+    frame.fill(&shape, sheet);
+    // Its corners are round like those of a document.
+    frame.stroke(&shape, line(sheet, 2.5 * scale));
+    let edge = Path::line(point(-14.0, -1.5), point(14.0, -1.5));
+    frame.stroke(&edge, line(ink, 1.6 * scale));
+}
+
+/// An item of the open parcel, in the middle of its room. `there` is how far it
+/// has come, from 0 to 1.
+pub fn petal(
+    frame: &mut Frame,
+    look: &Look,
+    at: Point,
+    scale: f32,
+    is_folder: bool,
+    there: f32,
+    status: Status,
+) {
+    let look = look.on_disc();
+    let near = if status.focused { 1.0 } else { status.hover };
+    let bigger = scale * there * (1.0 + 0.1 * near);
+    let strength = there * (0.78 + 0.22 * near);
+    if is_folder {
+        folder(frame, &look, at, 0.86 * bigger, strength);
+    } else {
+        document(frame, &look, at, 0.0, bigger, strength);
+    }
+    // What a click does, on each of them. Small ones show it under the pointer.
+    let seen = if scale < 0.6 { near } else { there };
+    if seen > 0.5 {
+        let corner = Point::new(at.x + 11.5 * scale, at.y - 13.0 * scale);
+        let radius = (7.0 * scale).max(4.5);
+        let ink = mix(look.muted, look.error, near);
+        frame.fill(&Path::circle(corner, radius + 1.5), look.ground);
+        cross(frame, corner, ink, 0.45 * radius, (2.0 * scale).max(1.4));
+    }
+    if status.focused {
+        let ring = Path::circle(at, 19.0 * scale);
+        frame.stroke(&ring, line(look.ring(), 2.0));
+    }
 }
 
 /// The road to a device.

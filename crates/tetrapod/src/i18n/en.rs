@@ -4,13 +4,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Usage: {bin} [OPTION]\n       {bin} show\n       {bin} send FILE...\n       {bin} send --to NAME [--later] FILE...\n       {bin} status [--json]\n\n\
+        "Usage: {bin} [OPTION]\n       {bin} show\n       {bin} send FILE...\n       {bin} send --to NAME [--later] [--yes-secrets] FILE...\n       {bin} status [--json]\n\n\
          With no argument, {name} opens its window. show brings it forward.\n\n\
          send alone puts the files and folders in the window: choose a device\n\
          there. With --to, they leave at once for the known device that has this\n\
          name or this four-character code, and the command ends with the\n\
          transfer. With --later, it ends at once and the files wait for the\n\
-         device. It works without a window and without a desktop.\n\n\
+         device. It works without a window and without a desktop. Keys and\n\
+         passwords (.ssh, .env, vaults) stop it, unless --yes-secrets is there.\n\n\
          Options:\n\
          \x20     --background  Start without a window, to receive files\n\
          \x20 -h, --help        Print this help and exit\n\
@@ -76,7 +77,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_let_go", "Let go to add them"),
     (
         "no_drop",
-        "No drag and drop on Wayland: copy the files, then press Ctrl+V here.",
+        "This desktop does not tell of files that are dropped: copy them, then press Ctrl+V here.",
     ),
     ("hint_text", "Click a device to send the text"),
     ("searching", "Looking for devices"),
@@ -148,7 +149,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copied", "Copied"),
     (
         "nothing_copied",
-        "There is no file and no text in the clipboard.",
+        "There is no file, text or picture in the clipboard.",
     ),
     ("accept", "Accept"),
     ("refuse", "Refuse"),
@@ -197,6 +198,141 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "{files}, {size}, sent. What you add now starts a new list.",
     ),
     ("parcel_clear", "Empty the list"),
+    ("hint_drop_on", "Drop files on a device"),
+    (
+        "hint_let_go_on",
+        "Let go on a device to send, anywhere else to add",
+    ),
+    ("drop_send", "let go to send"),
+    ("drop_ask", "asks you first"),
+    ("drop_next", "will leave next"),
+    ("drop_add", "let go to add"),
+    ("drop_add_short", "add"),
+    (
+        "given_elsewhere",
+        "These files are not on this computer. Copy them here first, from the phone or the server.",
+    ),
+    (
+        "given_too_long",
+        "Too many files at once. Drop the folder that holds them.",
+    ),
+    (
+        "given_too_slow",
+        "The other program did not say in time what you dropped. Try again.",
+    ),
+    (
+        "given_unreadable",
+        "What the other program gives cannot be read. Copy the files, then press Ctrl+V here.",
+    ),
+    (
+        "not_here_one",
+        "{count} item was left out: it is not a file of this computer.",
+    ),
+    (
+        "not_here_many",
+        "{count} items were left out: they are not files of this computer.",
+    ),
+    ("added_one", "{count} item added to what you will send."),
+    ("added_many", "{count} items added to what you will send."),
+    ("capture", "Picture"),
+    ("picture_pasted", "Picture added as {file}"),
+    ("path_pasted", "{file} added"),
+    ("send_as_text", "Send as text"),
+    ("undo", "Undo"),
+    ("item_removed", "{file} taken out"),
+    ("parcel_cleared", "List cleared"),
+    ("list_show", "See the list"),
+    ("list_hide", "Hide the list"),
+    ("leave_out", "Leave {folder} here ({size})"),
+    (
+        "parcel_secrets",
+        "Holds keys or passwords: {files}. You will be asked before they leave.",
+    ),
+    ("secrets_for", "For {name}"),
+    ("secrets_asked", "Keys or passwords for {name}?"),
+    ("secrets_one", "{count} key or password"),
+    ("secrets_many", "{count} keys or passwords"),
+    (
+        "secrets_desc",
+        "Whoever has these files can open what they protect. Nothing leaves before your answer.",
+    ),
+    ("do_not_send", "Do not send"),
+    ("send_all_the_same", "Send anyway"),
+    ("wait_secrets", "waits for your answer"),
+    (
+        "wait_secrets_desc",
+        "It holds keys or passwords. Nothing leaves before your answer.",
+    ),
+    (
+        "failure_has_secrets",
+        "It holds keys or passwords, and nobody confirmed that they may leave.",
+    ),
+    (
+        "terminal_secrets",
+        "Nothing was sent. These files are keys or passwords:\n{files}\nAdd --yes-secrets to send them too.",
+    ),
+    ("send_question", "Send to {name}?"),
+    (
+        "stranger_desc",
+        "You have never exchanged anything with it, and nothing proves who it is.",
+    ),
+    ("compare", "Compare"),
+    ("compare_title", "Is it really {name}?"),
+    (
+        "compare_how",
+        "On {name}, in LocalSend, tap the i beside “{me}”, then Verify, then Text. The signs shown there must start and end like these:",
+    ),
+    ("compare_start", "Start"),
+    ("compare_end", "End"),
+    (
+        "compare_tetrapod",
+        "In another Tetrapod, the card of “{me}” has the same button.",
+    ),
+    ("compare_same", "They are the same"),
+    ("compare_other", "They are not"),
+    ("compare_is_same", "{name} is the right device."),
+    (
+        "compare_is_kept",
+        "{name} is the right device, and is known from now on.",
+    ),
+    (
+        "compare_is_other",
+        "Send nothing to {name}: another device may be pretending to be it.",
+    ),
+    ("exchanges_open", "Exchanges ({count})"),
+    ("exchanges_title", "Last exchanges"),
+    ("exchanges_none", "Nothing exchanged yet."),
+    (
+        "exchanges_off",
+        "Exchanges are not kept. You can change that in Preferences, Devices.",
+    ),
+    ("exchanges_clear", "Erase"),
+    ("exchanges_cleared", "Exchanges erased"),
+    ("exchange_gone", "These files are no longer there."),
+    ("outcome_cancelled", "cancelled"),
+    ("outcome_cancelled_there", "cancelled over there"),
+    ("remembers", "Keep the last exchanges"),
+    (
+        "remembers_desc",
+        "The last 50 with each known device, on its card: names, sizes and results, never a text. Without the tick, those already noted are erased.",
+    ),
+    ("preferences_section_files", "File manager"),
+    ("script_name", "Send with Tetrapod"),
+    ("script_switch", "Add Tetrapod to the menu of Nautilus"),
+    (
+        "script_desc",
+        "Right click on files, then Scripts, then “{entry}”. The files join the window, where you choose the device.",
+    ),
+    (
+        "script_no_nautilus",
+        "Nautilus is not installed on this computer.",
+    ),
+    (
+        "script_taken",
+        "{path} already exists and Tetrapod did not write it. Rename it, then try again.",
+    ),
+    ("keys_undo", "Ctrl+Z"),
+    ("shortcut_undo", "Take back what a message offers to undo"),
     ("counting", "counting"),
     ("files_one", "{count} file"),
     ("files_many", "{count} files"),
@@ -275,10 +411,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "unknown_desc",
         "Nothing proves who it is. Before you send something private, compare its fingerprint.",
-    ),
-    (
-        "verify_desc",
-        "In LocalSend, tap the i beside this computer, then Verify and Text: the fingerprint below must be in the long line shown there. In Tetrapod, it is in Preferences, Network.",
     ),
     (
         "impostor_desc",
@@ -552,7 +684,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("others_many", "and {count} more"),
     (
         "send_no_name",
-        "--to needs the name of a device, and --later needs --to.",
+        "--to needs the name of a device, --later and --yes-secrets need --to.",
     ),
     (
         "instance_busy",
@@ -774,7 +906,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_folder", "Ctrl+Shift+O"),
     ("shortcut_folder", "Add folders"),
     ("keys_paste", "Ctrl+V"),
-    ("shortcut_paste", "Add the files or the text you copied"),
+    (
+        "shortcut_paste",
+        "Add what you copied: files, a picture or a text",
+    ),
     ("keys_text", "Ctrl+T"),
     ("shortcut_text", "Write a text"),
     ("keys_send_text", "Ctrl+Enter"),

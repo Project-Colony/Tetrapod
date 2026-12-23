@@ -16,7 +16,7 @@ enum Command {
     Help,
     /// `send` without a file.
     NoFile,
-    /// `--to` or `--later` without the name of a device.
+    /// `--to`, `--later` or `--yes-secrets` without the name of a device.
     NoName,
     Unknown(String),
 }
@@ -44,12 +44,13 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
     }
 }
 
-/// `send FILE...`, with `--to NAME` and `--later` anywhere. After `--`, a name
-/// can look like an option.
+/// `send FILE...`, with `--to NAME`, `--later` and `--yes-secrets` anywhere. After
+/// `--`, a name can look like an option.
 fn parse_send(mut arguments: impl Iterator<Item = OsString>) -> Command {
     let mut files = Vec::new();
     let mut to = None;
     let mut later = false;
+    let mut with_secrets = false;
     let mut is_marked = false;
     while let Some(argument) = arguments.next() {
         let text = argument.to_string_lossy();
@@ -60,6 +61,7 @@ fn parse_send(mut arguments: impl Iterator<Item = OsString>) -> Command {
         match &*text {
             "--" => is_marked = true,
             "--later" => later = true,
+            "--yes-secrets" => with_secrets = true,
             "--to" => match arguments.next() {
                 Some(name) => to = Some(name.to_string_lossy().into_owned()),
                 None => return Command::NoName,
@@ -72,9 +74,15 @@ fn parse_send(mut arguments: impl Iterator<Item = OsString>) -> Command {
     }
     match to.map(|name| name.trim().to_string()) {
         Some(name) if name.is_empty() => Command::NoName,
-        None if later => Command::NoName,
+        // The window asks by itself.
+        None if later || with_secrets => Command::NoName,
         _ if files.is_empty() => Command::NoFile,
-        Some(to) => Command::Launch(Order::Send { to, files, later }),
+        Some(to) => Command::Launch(Order::Send {
+            to,
+            files,
+            later,
+            with_secrets,
+        }),
         None => Command::Launch(Order::Add(files)),
     }
 }
@@ -216,8 +224,15 @@ mod tests {
                 to: to.to_string(),
                 files: files.iter().map(OsString::from).collect(),
                 later,
+                with_secrets: false,
             })
         };
+        let Command::Launch(Order::Send { with_secrets, .. }) =
+            read_all(&["send", "--yes-secrets", "--to", "My phone", "a"])
+        else {
+            panic!("not an order to send");
+        };
+        assert!(with_secrets);
         let phone = |later| send("My phone", &["a", "b"], later);
         assert_eq!(
             read_all(&["send", "a", "--to", "My phone", "b"]),
@@ -236,6 +251,7 @@ mod tests {
             &["send", "a", "--to"][..],
             &["send", "a", "--to="],
             &["send", "a", "--later"],
+            &["send", "a", "--yes-secrets"],
         ] {
             assert_eq!(read_all(wrong), Command::NoName, "{wrong:?}");
         }

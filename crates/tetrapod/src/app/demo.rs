@@ -2,7 +2,7 @@
 
 pub use crate::engine::invented::*;
 
-use super::{App, Message};
+use super::{App, DropsOn, Message};
 use crate::engine::{State, Update};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::Prefs;
@@ -40,6 +40,7 @@ pub fn app(state: State) -> App {
         size: DRAWN_FOR,
         focused: true,
         has_icon: true,
+        drops_on: DropsOn::Devices,
         now: Some(now()),
         ..App::default()
     };

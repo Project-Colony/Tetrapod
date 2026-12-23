@@ -165,7 +165,7 @@ impl Outbox {
     /// Whether time alone can change something.
     pub fn is_waiting(&self) -> bool {
         let mut stays = self.stays.iter();
-        stays.any(|stay| stay.stage == Stage::Waiting && stay.reason.0 != Wait::Outdated)
+        stays.any(|stay| stay.stage == Stage::Waiting && !stay.reason.0.is_question())
     }
 
     /// The user looks for the PIN of the other device, or has typed it.
@@ -183,6 +183,16 @@ impl Outbox {
             && stay.stage == Stage::Waiting
         {
             stay.renew(Wait::Turn, now);
+        }
+    }
+
+    /// There are keys or passwords in it: it stays until the user has said what to
+    /// do.
+    pub fn hold(&mut self, id: u64, now: SystemTime) {
+        if let Some(stay) = self.stay(id)
+            && stay.stage == Stage::Waiting
+        {
+            stay.reason = (Wait::Secrets, now);
         }
     }
 
@@ -237,7 +247,7 @@ impl Outbox {
             }
             let (wait, begun) = stay.reason;
             let is_ready = match wait {
-                Wait::Outdated => continue,
+                Wait::Outdated | Wait::Secrets => continue,
                 Wait::Turn => true,
                 Wait::Busy | Wait::Stuck | Wait::Blocked if age(begun) >= rhythm.patience => {
                     let why = match wait {
@@ -335,6 +345,7 @@ impl Stay {
             Err(Failure::Busy) if end.is_open_there => Some(Wait::Stuck),
             Err(Failure::Busy) => Some(Wait::Busy),
             Err(Failure::Blocked) => Some(Wait::Blocked),
+            Err(Failure::HasSecrets) => Some(Wait::Secrets),
             // Its user has seen the question that many times.
             Err(Failure::NoAnswer) if self.fruitless >= rhythm.pauses.len() => None,
             Err(

@@ -14,6 +14,10 @@ pub enum Panel {
     /// What is ready to go.
     Parcel,
     Device(Fingerprint),
+    /// Files were dropped on a device that is not known: do they go?
+    Confirm(Fingerprint),
+    /// The signs to compare with another screen.
+    Compare(Fingerprint),
     /// A device without encryption, by its address.
     Unencrypted(String),
     /// Every device, as a list.
@@ -70,6 +74,8 @@ pub enum Card<'a> {
     Pin(&'a Transfer),
     /// A parcel has waited for a week.
     Outdated(&'a Transfer),
+    /// There are keys or passwords in a parcel.
+    Secrets(&'a Transfer),
     Panel(&'a Panel),
     Missed(&'a Missed),
     Letter(&'a Letter),
@@ -88,6 +94,7 @@ impl Card<'_> {
             Self::Result(transfer) => (4, transfer.id).hash(&mut hasher),
             Self::Outdated(transfer) => (5, transfer.id).hash(&mut hasher),
             Self::Missed(missed) => (6, missed.request.id).hash(&mut hasher),
+            Self::Secrets(transfer) => (7, transfer.id).hash(&mut hasher),
         }
         hasher.finish()
     }
@@ -117,6 +124,7 @@ impl App {
             .filter_map(|transfer| match transfer.phase {
                 Phase::Pin { .. } => Some(Card::Pin(transfer)),
                 Phase::Waiting(Wait::Outdated) => Some(Card::Outdated(transfer)),
+                Phase::Waiting(Wait::Secrets) => Some(Card::Secrets(transfer)),
                 _ => None,
             });
         let panel = self.panel.iter().map(Card::Panel);

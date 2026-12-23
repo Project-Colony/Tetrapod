@@ -1,7 +1,7 @@
 //! One device: who it is, what it may do, and what can be sent to it. And the
 //! list of all of them, for windows without room for the radar.
 
-use super::{Desk, Sheet, request::impostor_warning, trust, waiting};
+use super::{Desk, Sheet, exchanges, request::impostor_warning, trust, waiting};
 use crate::app::{CARD, Message, Panel, Spot, Trust};
 use crate::engine::state::{Device, Fate, Phase, Standing, Transfer};
 use crate::engine::{Accept, Fingerprint, USUAL_PORT};
@@ -17,20 +17,28 @@ use iced::widget::{Canvas, Column, column, row};
 use iced::{Element, Length, Padding, Rectangle, Renderer, Theme, mouse};
 use std::time::SystemTime;
 
+/// It left, and nothing about it is kept.
+pub fn gone<'a>(desk: &Desk<'a>) -> Sheet<'a> {
+    let content = desk
+        .column()
+        .push(desk.head(t("device_gone"), Message::ClosePanel))
+        .push(desk.below(t("device_gone_desc")));
+    Sheet {
+        foot: None,
+        content,
+        warns: false,
+    }
+}
+
 pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     let look = &desk.look;
     let app = desk.app;
     let Some(device) = app.device(fingerprint) else {
-        let content = desk
-            .column()
-            .push(desk.head(t("device_gone"), Message::ClosePanel))
-            .push(desk.below(t("device_gone_desc")));
-        return Sheet {
-            foot: None,
-            content,
-            warns: false,
-        };
+        return gone(desk);
     };
+    if app.past.is_open {
+        return exchanges::view(desk, device);
+    }
 
     let mut content = desk
         .column()
@@ -54,9 +62,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             content = content.push(desk.error(impostor_warning(known_as.as_deref())));
         }
         Standing::Unknown => {
-            content = content
-                .push(desk.below(t("unknown_desc")))
-                .push(desk.below(t("verify_desc")));
+            content = content.push(desk.below(t("unknown_desc")));
         }
         Standing::Known(_) => {}
     }
@@ -83,7 +89,18 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     if is_whole {
         content = content
             .push(ways(desk, device))
-            .push(desk.below(t("whole_code")))
+            .push(
+                row![
+                    desk.below(t("whole_code")),
+                    link(
+                        look,
+                        t("compare"),
+                        Message::Open(Panel::Compare(id.clone()))
+                    ),
+                ]
+                .spacing(look.px(8.0))
+                .align_y(Vertical::Center),
+            )
             .push(words(look, id.groups(), 11.0, look.text));
     }
 
@@ -166,6 +183,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
                 row![]
                     .push((!is_whole).then(|| link(look, t("details"), Message::AllLinks)))
                     .push(quiet_text)
+                    .push(exchanges::way(desk, device))
                     .push(trust)
                     .push(forget)
                     .spacing(look.px(14.0))

@@ -50,6 +50,44 @@ pub struct Waybill {
     /// The names of those that changed after they were chosen, for the result.
     #[serde(default)]
     pub renewed: Vec<String>,
+    /// The keys and passwords that may leave.
+    #[serde(default)]
+    pub leave: Leave,
+}
+
+/// What the user said about the keys and passwords of a parcel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Leave {
+    /// These ones may go, by the names they are sent under.
+    Named(BTreeSet<String>),
+    /// All of them, and those that are not there yet.
+    All,
+}
+
+impl Default for Leave {
+    fn default() -> Self {
+        Self::Named(BTreeSet::new())
+    }
+}
+
+impl Leave {
+    /// Those that the user has to be asked about.
+    pub fn missing(&self, secrets: Vec<String>) -> Vec<String> {
+        match self {
+            Self::All => Vec::new(),
+            Self::Named(names) => {
+                let asked = secrets.into_iter().filter(|name| !names.contains(name));
+                asked.collect()
+            }
+        }
+    }
+
+    pub fn give(&mut self, secrets: Vec<String>) {
+        if let Self::Named(names) = self {
+            names.extend(secrets);
+        }
+    }
 }
 
 /// A transfer that is over here, and that its device may still wait for: it
@@ -348,6 +386,7 @@ mod tests {
             chosen: vec![Chosen {
                 item: None,
                 path: "/home/ada/Camera".into(),
+                without: Vec::new(),
             }],
             files: (0..files)
                 .map(|number| Listed {
@@ -366,6 +405,7 @@ mod tests {
                 from: vec![Ipv4Addr::new(192, 168, 1, 12)],
             }),
             renewed: vec!["Camera/0.jpg".to_string()],
+            leave: Leave::Named([".env".to_string()].into()),
         }
     }
 

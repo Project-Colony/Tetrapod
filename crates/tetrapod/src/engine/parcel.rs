@@ -1,17 +1,19 @@
 //! What is ready to be sent: files and folders, counted in the background. Only
 //! their paths are kept; the folders are read again when they leave.
 
+use super::bulk::{Bulk, Weight};
 use super::failure::Failure;
 use super::files;
 use super::hub::{Note, Notes};
-use super::state::{Fate, Item, LeftOut, Parcel, WhyLeftOut};
+use super::secrets::is_secret;
+use super::state::{Fate, Item, LeftOut, Parcel, Secrets, WhyLeftOut};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// How many left out paths are kept to be shown.
@@ -31,15 +33,20 @@ pub struct Listed {
 }
 
 /// Lists the files of `root`, which is a file or a folder, until `each` answers
-/// `false`. Gives what was left out.
+/// `false`. It hears for each one in which bulk it is, if any. Those that are in
+/// a bulk of `without` are not listed at all. Gives what else was left out.
 ///
 /// A link that was chosen itself is followed: the user pointed at it. A link
 /// inside a folder is not, since nobody did.
-pub fn list(root: &Path, mut each: impl FnMut(Listed) -> bool) -> Result<Vec<LeftOut>, Failure> {
+pub fn list(
+    root: &Path,
+    without: &[Bulk],
+    mut each: impl FnMut(Listed, Option<Bulk>) -> bool,
+) -> Result<Vec<LeftOut>, Failure> {
     let details = fs::metadata(root).map_err(|error| why_not_read(&error))?;
     let name = name_of(root);
     if details.is_file() {
-        each(Listed::new(root.into(), name, &details));
+        each(Listed::new(root.into(), name, &details), None);
         return Ok(Vec::new());
     }
     if !details.is_dir() {
@@ -47,8 +54,8 @@ pub fn list(root: &Path, mut each: impl FnMut(Listed) -> bool) -> Result<Vec<Lef
     }
 
     let mut left_out = Vec::new();
-    let mut folders = vec![(root.to_path_buf(), name)];
-    while let Some((folder, sent_as)) = folders.pop() {
+    let mut folders = vec![(root.to_path_buf(), name, None)];
+    while let Some((folder, sent_as, bulk)) = folders.pop() {
         let mut leave = |path: PathBuf, why| {
             if left_out.len() < MOST_LEFT_OUT {
                 left_out.push(LeftOut { path, why });
@@ -80,9 +87,13 @@ pub fn list(root: &Path, mut each: impl FnMut(Listed) -> bool) -> Result<Vec<Lef
                 }
             };
             if details.is_dir() {
-                inside.push((path, sent_as));
+                // Inside of one, everything is a part of it.
+                let bulk = bulk.or_else(|| Bulk::of(&folder, &entry.file_name()));
+                if bulk.is_none_or(|bulk| !without.contains(&bulk)) {
+                    inside.push((path, sent_as, bulk));
+                }
             } else if details.is_file() {
-                if !each(Listed::new(path, sent_as, &details)) {
+                if !each(Listed::new(path, sent_as, &details), bulk) {
                     return Ok(left_out);
                 }
             } else if details.is_symlink() {
@@ -152,6 +163,16 @@ pub struct Preparing {
     entries: Vec<Entry>,
     next_id: u64,
     fate: Fate,
+    /// What the user leaves here, of all that is chosen.
+    without: Vec<Bulk>,
+    /// What the user took out last, and could want back.
+    removed: Option<Removed>,
+}
+
+/// Entries that were taken out, with the place that each one had.
+struct Removed {
+    entries: Vec<(usize, Entry)>,
+    fate: Fate,
 }
 
 /// A file or a folder on its way out.
@@ -163,6 +184,9 @@ pub struct Chosen {
     pub item: Option<u64>,
     #[serde(with = "files::any_path")]
     pub path: PathBuf,
+    /// What the user leaves here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<Bulk>,
 }
 
 struct Entry {
@@ -174,7 +198,32 @@ struct Entry {
 struct Counter {
     files: AtomicU64,
     bytes: AtomicU64,
+    /// The part of the two that is in each [`Bulk`], in the order of their list.
+    bulk: [(AtomicU64, AtomicU64); Bulk::ALL.len()],
+    secrets: Mutex<Secrets>,
     stop: AtomicBool,
+}
+
+impl Counter {
+    fn add(&self, file: &Listed, bulk: Option<Bulk>) {
+        self.files.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(file.bytes, Ordering::Relaxed);
+        let at = bulk.and_then(|bulk| Bulk::ALL.iter().position(|one| *one == bulk));
+        if let Some((files, bytes)) = at.map(|at| &self.bulk[at]) {
+            files.fetch_add(1, Ordering::Relaxed);
+            bytes.fetch_add(file.bytes, Ordering::Relaxed);
+        }
+        if keeps_secret(file, bulk) {
+            let mut secrets = self.secrets.lock().expect("no panic while it is held");
+            secrets.add(&file.sent_as);
+        }
+    }
+}
+
+/// Whether the user has to know that this file leaves. The packages that are
+/// downloaded or built have keys too, for their own tests, which are no secret.
+pub fn keeps_secret(file: &Listed, bulk: Option<Bulk>) -> bool {
+    bulk.is_none() && is_secret(&file.path)
 }
 
 impl Drop for Entry {
@@ -187,7 +236,9 @@ impl Preparing {
     /// Adds files and folders, to another parcel when this one has gone.
     pub fn add(&mut self, paths: &[PathBuf], notes: &Notes) {
         if self.fate != Fate::Ready {
-            self.clear();
+            self.entries.clear();
+            self.fate = Fate::Ready;
+            self.removed = None;
         }
         for path in paths {
             self.add_one(path, notes);
@@ -221,15 +272,16 @@ impl Preparing {
                 bytes: 0,
                 counting: true,
                 left_out: Arc::new([]),
+                bulk: Arc::new([]),
+                secrets: Secrets::default(),
                 going_to: Vec::new(),
             },
             count: count.clone(),
         });
         let notes = notes.clone();
         tokio::task::spawn_blocking(move || {
-            let result = list(&path, |file| {
-                count.files.fetch_add(1, Ordering::Relaxed);
-                count.bytes.fetch_add(file.bytes, Ordering::Relaxed);
+            let result = list(&path, &[], |file, bulk| {
+                count.add(&file, bulk);
                 !count.stop.load(Ordering::Relaxed)
             });
             let _ = notes.send(Note::Counted {
@@ -248,38 +300,89 @@ impl Preparing {
         folder: bool,
         result: Result<Vec<LeftOut>, Failure>,
     ) -> Option<(PathBuf, Failure)> {
-        let at = self.entries.iter().position(|entry| entry.item.id == id)?;
+        self.refresh();
+        let taken_out = self
+            .removed
+            .iter_mut()
+            .flat_map(|removed| &mut removed.entries);
+        let taken_out = taken_out.map(|(_, entry)| entry);
+        let mut entries = self.entries.iter_mut().chain(taken_out);
+        let item = &mut entries.find(|entry| entry.item.id == id)?.item;
+        item.folder = folder;
+        item.counting = false;
         match result {
             Ok(left_out) => {
-                self.refresh();
-                let item = &mut self.entries[at].item;
-                item.folder = folder;
-                item.counting = false;
                 item.left_out = left_out.into();
                 None
             }
-            Err(why) => Some((self.entries.remove(at).item.path.clone(), why)),
+            Err(why) => {
+                let at = self.entries.iter().position(|entry| entry.item.id == id)?;
+                Some((self.entries.remove(at).item.path.clone(), why))
+            }
         }
     }
 
     /// Reads the counts that are still going.
     pub fn refresh(&mut self) {
         for entry in &mut self.entries {
-            entry.item.files = entry.count.files.load(Ordering::Relaxed);
-            entry.item.bytes = entry.count.bytes.load(Ordering::Relaxed);
+            entry.read(&self.without);
         }
     }
 
+    /// Takes one out, until [`Preparing::put_back`].
     pub fn remove(&mut self, id: u64) {
-        self.entries.retain(|entry| entry.item.id != id);
+        self.take_out(|entry| entry.item.id == id);
+    }
+
+    /// Takes everything out.
+    pub fn clear(&mut self) {
+        self.take_out(|_| true);
+    }
+
+    fn take_out(&mut self, is_taken: impl Fn(&Entry) -> bool) {
+        let fate = self.fate;
+        let entries = std::mem::take(&mut self.entries).into_iter().enumerate();
+        let (taken, kept): (Vec<_>, Vec<_>) = entries.partition(|(_, entry)| is_taken(entry));
+        self.entries = kept.into_iter().map(|(_, entry)| entry).collect();
         if self.entries.is_empty() {
             self.fate = Fate::Ready;
         }
+        if !taken.is_empty() {
+            self.removed = Some(Removed {
+                entries: taken,
+                fate,
+            });
+        }
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.fate = Fate::Ready;
+    /// Puts what was taken out last where it was, with what was added since.
+    pub fn put_back(&mut self) {
+        let Some(removed) = self.removed.take() else {
+            return;
+        };
+        // Alone, it is the same parcel as before.
+        let is_same = self.entries.is_empty();
+        for (at, entry) in removed.entries {
+            let path = &entry.item.path;
+            let mut others = self.entries.iter().map(|other| &other.item.path);
+            if !others.any(|other| path.starts_with(other) || other.starts_with(path)) {
+                let at = at.min(self.entries.len());
+                self.entries.insert(at, entry);
+            }
+        }
+        if is_same {
+            self.fate = removed.fate;
+        }
+        self.refresh();
+    }
+
+    /// Leaves what is of this kind here, or takes it along again.
+    pub fn leave_out(&mut self, bulk: Bulk, is_left: bool) {
+        self.without.retain(|one| *one != bulk);
+        if is_left {
+            self.without.push(bulk);
+        }
+        self.refresh();
     }
 
     /// The items `went` have arrived, or wait for their device. Those added
@@ -291,6 +394,8 @@ impl Preparing {
         }
         if self.entries.iter().all(has_gone) {
             self.fate = fate;
+            // What was taken out before did not go with it.
+            self.removed = None;
         } else if self.fate == Fate::Ready {
             self.entries.retain(|entry| !has_gone(entry));
         }
@@ -314,6 +419,7 @@ impl Preparing {
             .map(|entry| Chosen {
                 item: Some(entry.item.id),
                 path: entry.item.path.clone(),
+                without: self.without.clone(),
             })
             .collect()
     }
@@ -326,7 +432,32 @@ impl Preparing {
                 .map(|entry| entry.item.clone())
                 .collect(),
             fate: self.fate,
+            without: self.without.clone(),
         }
+    }
+}
+
+impl Entry {
+    /// Takes in what was counted until now, without what stays here.
+    fn read(&mut self, without: &[Bulk]) {
+        let read = |number: &AtomicU64| number.load(Ordering::Relaxed);
+        let weights = Bulk::ALL.iter().zip(&self.count.bulk);
+        let weights = weights.map(|(bulk, (files, bytes))| Weight {
+            bulk: *bulk,
+            files: read(files),
+            bytes: read(bytes),
+        });
+        let weights: Vec<Weight> = weights.filter(|weight| weight.files > 0).collect();
+        let left = weights.iter().filter(|one| without.contains(&one.bulk));
+        let left = left.fold((0, 0), |sum, one| (sum.0 + one.files, sum.1 + one.bytes));
+        // One is counted before the other: they can be apart for a moment.
+        self.item.files = read(&self.count.files).saturating_sub(left.0);
+        self.item.bytes = read(&self.count.bytes).saturating_sub(left.1);
+        if *self.item.bulk != *weights {
+            self.item.bulk = weights.into();
+        }
+        let secrets = self.count.secrets.lock();
+        self.item.secrets = secrets.expect("no panic while it is held").clone();
     }
 }
 
@@ -337,7 +468,7 @@ mod tests {
 
     fn all(root: &Path) -> (Vec<(String, u64)>, Vec<LeftOut>) {
         let mut files = Vec::new();
-        let left_out = list(root, |file| {
+        let left_out = list(root, &[], |file, _| {
             files.push((file.sent_as, file.bytes));
             true
         })
@@ -380,7 +511,7 @@ mod tests {
         }
         assert_eq!(all(&camera.join("a.jpg")).0, [("a.jpg".to_string(), 1)]);
         assert_eq!(
-            list(&root.path().join("gone"), |_| true),
+            list(&root.path().join("gone"), &[], |_, _| true),
             Err(Failure::Vanished)
         );
     }
@@ -452,6 +583,40 @@ mod tests {
         parcel.went(&parcel.chosen(), Fate::Sent);
         parcel.remove(parcel.chosen()[0].item.unwrap());
         assert!(is_ready(&parcel), "nothing is left to call sent");
+    }
+
+    #[tokio::test]
+    async fn what_was_taken_out_comes_back_where_it_was() {
+        let (notes, _inbox) = mpsc::unbounded_channel();
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|name| root.path().join(name));
+        let mut parcel = Preparing::default();
+        parcel.add(&[a.clone(), b.clone(), c.clone()], &notes);
+        let before = parcel.chosen();
+        parcel.remove(before[1].item.unwrap());
+        assert_eq!(paths(&parcel), [a.as_path(), c.as_path()]);
+        parcel.put_back();
+        assert_eq!(parcel.chosen(), before, "with its number");
+        parcel.put_back();
+        assert_eq!(parcel.chosen(), before, "once");
+
+        // A parcel that arrived is still that one after the list was emptied.
+        parcel.went(&before, Fate::Sent);
+        parcel.clear();
+        assert!(is_ready(&parcel) && paths(&parcel).is_empty());
+        parcel.put_back();
+        assert_eq!(parcel.chosen(), before);
+        assert_eq!(parcel.shown().fate, Fate::Sent);
+
+        // Not into another parcel, nor beside the folder that holds it now.
+        parcel.remove(before[0].item.unwrap());
+        parcel.add(std::slice::from_ref(&b), &notes);
+        parcel.put_back();
+        assert_eq!(paths(&parcel), [b.as_path()]);
+        parcel.clear();
+        parcel.add(&[root.path().into()], &notes);
+        parcel.put_back();
+        assert_eq!(paths(&parcel), [root.path()]);
     }
 
     #[tokio::test]

@@ -6,8 +6,12 @@
 //! accepts everything and shows nothing, and the window says what it has to.
 
 pub mod clipboard;
+#[cfg(target_os = "linux")]
+pub mod drops;
 pub mod files;
+pub mod given;
 pub mod icon;
+pub mod script;
 pub mod startup;
 
 #[cfg(target_os = "linux")]

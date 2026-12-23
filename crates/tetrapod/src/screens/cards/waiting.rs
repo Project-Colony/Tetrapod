@@ -19,7 +19,7 @@ pub fn list<'a>(desk: &Desk<'a>, waiting: &[&'a Transfer]) -> Option<Element<'a,
     let (first, others) = waiting.split_first()?;
     let id = first.id;
     // Its turn comes when another one is over.
-    let hurry = (first.wait() != Some(Wait::Turn))
+    let hurry = (!matches!(first.wait(), Some(Wait::Turn | Wait::Secrets)))
         .then(|| pill(look, t("try_now"), Some(Message::Hurry(id))).id(CARD));
     let cancel = Message::CancelTransfer(id);
     // Alone, it has an outline, which stands under the words as they do.
@@ -84,6 +84,7 @@ fn why(parcel: &Transfer) -> String {
         Wait::Stuck => "wait_stuck_desc",
         Wait::Blocked => "wait_blocked_desc",
         Wait::Outdated => "wait_outdated_desc",
+        Wait::Secrets => "wait_secrets_desc",
         Wait::Away | Wait::Cut if parcel.part_done() > 0.0 => {
             let percent = wording::percent(parcel.part_done());
             let done = wording::arrived(parcel.files.done, parcel.files.total);

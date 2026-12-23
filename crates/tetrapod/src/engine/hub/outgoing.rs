@@ -4,6 +4,7 @@
 
 use super::{Hub, Note, radar};
 use crate::engine::address::Address;
+use crate::engine::bulk::Bulk;
 use crate::engine::failure::Failure;
 use crate::engine::fingerprint::Fingerprint;
 use crate::engine::journal::Step as Past;
@@ -12,12 +13,12 @@ use crate::engine::outbox::{End, Step};
 use crate::engine::parcel::{Chosen, Listed};
 use crate::engine::progress::{Progress, Speed};
 use crate::engine::send::{Cargo, Errand, Load, News};
-use crate::engine::shelf::{Found, Open, Settled, Shelf, TakeUp, Waybill};
+use crate::engine::shelf::{Found, Leave, Open, Settled, Shelf, TakeUp, Waybill};
 use crate::engine::state::{
-    Count, Event, FailedFile, Fate, Parcel, Peer, Phase, Standing, Transfer, Wait,
+    Count, Event, FailedFile, Fate, Parcel, Peer, Phase, Secrets, Standing, Transfer, Wait,
 };
 use crate::engine::stop::Stop;
-use crate::engine::{manifest, parcel, rest};
+use crate::engine::{Post, manifest, parcel, pasted, rest};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,9 @@ pub(super) struct Trip {
     /// Every file, once they were listed.
     files: Vec<Listed>,
     settled: Settled,
+    leave: Leave,
+    /// The keys and passwords that the user is asked about.
+    secrets: Vec<String>,
     /// What the device still waits for after a cut.
     open: Option<Open>,
     /// The last try that got to the device was cut while its user was asked. If
@@ -72,6 +76,7 @@ impl Trip {
             files: self.files.clone(),
             open: self.open.clone(),
             renewed: Vec::new(),
+            leave: self.leave.clone(),
         })
     }
 
@@ -105,7 +110,7 @@ impl Hub {
         if let Some(id) = self.unfinished(&to, &left) {
             return self.send_again(id);
         }
-        if let Some(Wait::Away) = self.send(to, Cargo::Files(left), None, false) {
+        if let Some(Wait::Away) = self.send(to, Cargo::Files(left), Post::default()) {
             self.parcel.went(&all, Fate::Parked);
         }
     }
@@ -153,31 +158,29 @@ impl Hub {
     }
 
     pub(super) fn send_text(&mut self, to: Fingerprint, text: String) {
-        self.send(to, Cargo::Text(text.into()), None, false);
+        self.send(to, Cargo::Text(text.into()), Post::default());
     }
 
-    pub(super) fn post(&mut self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>, later: bool) {
-        let paths = parcel::distinct(paths).into_iter();
-        let chosen = paths.map(|path| Chosen { item: None, path });
-        self.send(to, Cargo::Files(chosen.collect()), Some(ticket), later);
+    pub(super) fn post(&mut self, to: Fingerprint, mut post: Post) {
+        let paths = parcel::distinct(std::mem::take(&mut post.paths)).into_iter();
+        let chosen = paths.map(|path| Chosen {
+            item: None,
+            path,
+            without: post.without.clone(),
+        });
+        self.send(to, Cargo::Files(chosen.collect()), post);
     }
 
     /// Puts a parcel in the outbox, which it leaves at once when nothing is in
-    /// the way. Gives why it may wait.
-    fn send(
-        &mut self,
-        to: Fingerprint,
-        cargo: Cargo,
-        ticket: Option<u64>,
-        later: bool,
-    ) -> Option<Wait> {
+    /// the way. Gives why it may wait. The paths of `how` are not looked at.
+    fn send(&mut self, to: Fingerprint, cargo: Cargo, how: Post) -> Option<Wait> {
         let peer = self.peer(&to)?;
         let devices = self.devices();
         let is_here = devices.iter().any(|one| one.fingerprint == to && one.here);
         // A stranger that left may never come back, so it is tried now or not
         // at all.
         let is_known = matches!(self.standing(&to, &peer.name), Standing::Known(_));
-        let wait = if is_known && (later || !is_here) {
+        let wait = if is_known && (how.later || !is_here) {
             Wait::Away
         } else {
             Wait::Turn
@@ -190,7 +193,7 @@ impl Hub {
             Cargo::Files(chosen) => rest::first_name(chosen),
         };
         self.transfers.push(Transfer {
-            ticket,
+            ticket: how.ticket,
             title,
             text: match &cargo {
                 Cargo::Text(text) => Some(text.clone()),
@@ -205,6 +208,12 @@ impl Hub {
             since: now,
             files: Vec::new(),
             settled: Settled::default(),
+            leave: if how.with_secrets {
+                Leave::All
+            } else {
+                Leave::default()
+            },
+            secrets: Vec::new(),
             open: None,
             is_unsure: false,
             pin: None,
@@ -226,6 +235,9 @@ impl Hub {
         for why in left.failures {
             self.tell(Event::Trouble(why));
         }
+        let chosen = left.found.iter().flat_map(|found| &found.waybill.chosen);
+        let needed: Vec<&PathBuf> = chosen.map(|one| &one.path).collect();
+        pasted::sweep(&self.places.pasted(), &needed, SystemTime::now());
         self.next_id = left.last_id + 1;
         let now = SystemTime::now();
         for found in left.found {
@@ -248,6 +260,8 @@ impl Hub {
                 had: settled.done.len(),
                 files: waybill.files,
                 settled,
+                leave: waybill.leave,
+                secrets: Vec::new(),
                 open: waybill.open,
                 is_unsure: false,
                 pin: None,
@@ -280,12 +294,15 @@ impl Hub {
         let notes = self.notes.clone();
         tokio::task::spawn_blocking(move || {
             let manifest = manifest::list(&chosen, Vec::new(), &settled, &Stop::default());
-            let files = manifest.files;
-            let _ = notes.send(Note::Listed { id, files });
+            let _ = notes.send(Note::Listed {
+                id,
+                files: manifest.files,
+                secrets: manifest.secrets,
+            });
         });
     }
 
-    pub(super) fn listed(&mut self, id: u64, files: Vec<Listed>) {
+    pub(super) fn listed(&mut self, id: u64, files: Vec<Listed>, secrets: Vec<String>) {
         // Taken back meanwhile, or it left and was listed then.
         let is_waiting = self.outbox.wait(id).is_some();
         let mut trips = self.trips.iter_mut();
@@ -294,6 +311,19 @@ impl Hub {
             return;
         };
         trip.files = files;
+        // While the user is here, and not on the day when the device is back.
+        let secrets = trip.leave.missing(secrets);
+        if !secrets.is_empty() {
+            self.outbox.hold(id, SystemTime::now());
+            self.found_secrets(id, secrets);
+            // Time changes nothing for it, so no step will say it.
+            if let Some(transfer) = self.transfer(id) {
+                transfer.phase = Phase::Waiting(Wait::Secrets);
+            }
+        }
+        let Some(trip) = self.trip(id) else {
+            return;
+        };
         let (count, weight) = (trip.files.len() as u64, trip.weigh());
         let title = trip.files.first().map(|file| file.sent_as.clone());
         if let Some(transfer) = self.transfer(id) {
@@ -301,6 +331,36 @@ impl Hub {
             transfer.bytes = weight;
             transfer.title = title.unwrap_or_default();
         }
+        self.put_on_shelf(id);
+    }
+
+    /// The user has to be asked about these before the parcel leaves.
+    fn found_secrets(&mut self, id: u64, secrets: Vec<String>) {
+        let mut shown = Secrets::default();
+        for name in &secrets {
+            shown.add(name);
+        }
+        if let Some(transfer) = self.transfer(id) {
+            transfer.secrets = shown;
+        }
+        if let Some(trip) = self.trips.iter_mut().find(|trip| trip.id == id) {
+            trip.secrets = secrets;
+        }
+    }
+
+    /// The user has read their names, and sends them.
+    pub(super) fn let_secrets_go(&mut self, id: u64) {
+        if self.outbox.wait(id) != Some(Wait::Secrets) {
+            return;
+        }
+        let Some(trip) = self.trips.iter_mut().find(|trip| trip.id == id) else {
+            return;
+        };
+        trip.leave.give(std::mem::take(&mut trip.secrets));
+        if let Some(transfer) = self.transfer(id) {
+            transfer.secrets = Secrets::default();
+        }
+        self.outbox.hurry(id, SystemTime::now());
         self.put_on_shelf(id);
     }
 
@@ -447,6 +507,7 @@ impl Hub {
             cargo: trip.cargo.clone(),
             files: trip.files.clone(),
             settled: trip.settled.clone(),
+            leave: trip.leave.clone(),
             open,
             pin: trip.pin.clone(),
             pins: typed_pins,
@@ -567,6 +628,7 @@ impl Hub {
                 }
             }
             News::Load(load) => self.loaded(at, *load),
+            News::Secrets(secrets) => self.found_secrets(id, secrets),
             News::Declined(places) => {
                 // Those whose answer was lost are there already.
                 let (done, declined) = places
@@ -772,6 +834,7 @@ impl Hub {
         if let Some(transfer) = self.transfer(id) {
             transfer.kept_until = None;
             transfer.unkept = None;
+            transfer.secrets = Secrets::default();
         }
         self.finish(id, result);
         let is_whole = self.transfer(id).is_some_and(|sent| sent.is_whole());
@@ -791,6 +854,18 @@ impl Hub {
             let mut items = trip.items();
             items.any(|item| went.iter().any(|one| one.item == Some(item)))
         })
+    }
+
+    /// What a transfer was made of here, and what was left out of it.
+    pub(super) fn chosen_for(&self, id: u64) -> (Vec<PathBuf>, Vec<Bulk>) {
+        match self.trip(id).map(|trip| &trip.cargo) {
+            Some(Cargo::Files(chosen)) => {
+                let paths = chosen.iter().map(|one| one.path.clone()).collect();
+                let without = chosen.first().map(|one| one.without.clone());
+                (paths, without.unwrap_or_default())
+            }
+            _ => Default::default(),
+        }
     }
 
     fn trip_phase(&self, id: u64) -> Option<&Phase> {

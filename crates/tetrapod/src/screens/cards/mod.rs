@@ -1,7 +1,9 @@
 //! The card in the corner of the radar, one file per family of cards.
 
 mod arrived;
+mod confirm;
 mod device;
+mod exchanges;
 mod parcel;
 mod reach;
 mod request;
@@ -23,8 +25,8 @@ use crate::ui::press::Press;
 use crate::ui::{Look, Plan};
 use crate::wording;
 use iced::alignment::Vertical;
-use iced::widget::{Column, Row, column, container, opaque, row, space};
-use iced::{Element, Length, Padding, border};
+use iced::widget::{Column, Row, column, container, opaque, row, sensor, space};
+use iced::{Element, Length, Padding, Point, Rectangle, border};
 
 /// The margin inside a card, in the size of the text.
 const SIDE: f32 = 20.0;
@@ -52,12 +54,17 @@ struct Desk<'a> {
 }
 
 /// Whether the card has a list or a long text.
-fn is_wide(app: &App, card: Card<'_>) -> bool {
+fn is_wide(app: &App, plan: &Plan, card: Card<'_>) -> bool {
     match card {
         Card::Request(request) => app.answer.details || request::is_long(request),
         Card::Result(transfer) => !transfer.failures.is_empty(),
-        Card::Panel(Panel::Quit) | Card::Pin(_) | Card::Outdated(_) | Card::Missed(_) => false,
-        Card::Panel(_) | Card::Letter(_) => true,
+        // Beside its items, which move away from no one.
+        Card::Panel(Panel::Parcel) => parcel::has_list(app, plan),
+        Card::Panel(Panel::Quit | Panel::Confirm(_))
+        | Card::Pin(_)
+        | Card::Outdated(_)
+        | Card::Missed(_) => false,
+        Card::Panel(_) | Card::Letter(_) | Card::Secrets(_) => true,
     }
 }
 
@@ -65,13 +72,27 @@ fn is_wide(app: &App, card: Card<'_>) -> bool {
 pub fn needs_room(app: &App) -> bool {
     let has_devices = !app.state.devices.is_empty() || !app.state.unencrypted.is_empty();
     let cards = app.cards();
-    has_devices && cards.first().is_some_and(|first| is_wide(app, *first))
+    let plan = Plan::new(app.size, &Look::current(app.size));
+    let is_wide = |first: &Card<'_>| is_wide(app, &plan, *first);
+    has_devices && cards.first().is_some_and(is_wide)
+}
+
+/// Where the card is, once it was drawn.
+pub fn place(app: &App, plan: &Plan) -> Option<Rectangle> {
+    app.cards().first()?;
+    let size = app.card_size?;
+    let (right, bottom) = plan.card_margins();
+    let corner = Point::new(
+        app.size.width - right - size.width,
+        app.size.height - bottom - size.height,
+    );
+    Some(Rectangle::new(corner, size))
 }
 
 pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
     let cards = app.cards();
     let first = *cards.first()?;
-    let is_wide = is_wide(app, first);
+    let is_wide = is_wide(app, plan, first);
     let width = plan.card_width(is_wide);
     let (right, bottom) = plan.card_margins();
     // A list takes what the rest of the card, the longest one, leaves in the
@@ -99,12 +120,15 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         Card::Request(request) => request::view(&desk, request),
         Card::Pin(transfer) => write::pin(&desk, transfer),
         Card::Outdated(transfer) => waiting::outdated(&desk, transfer),
+        Card::Secrets(transfer) => confirm::secrets(&desk, transfer),
         Card::Letter(letter) => arrived::letter(&desk, letter),
         Card::Missed(missed) => request::missed(&desk, missed),
         Card::Result(transfer) => arrived::result(&desk, transfer),
         Card::Panel(panel) => match panel {
             Panel::Parcel => parcel::view(&desk),
             Panel::Device(fingerprint) => device::view(&desk, fingerprint),
+            Panel::Confirm(fingerprint) => confirm::stranger(&desk, fingerprint),
+            Panel::Compare(fingerprint) => confirm::compare(&desk, fingerprint),
             Panel::Unencrypted(address) => device::unencrypted(&desk, address),
             Panel::Others => device::list(&desk),
             Panel::Write(to) => write::text(&desk, to.as_ref()),
@@ -160,8 +184,12 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
             })
     });
     let stacked = column![].push(behind).push(card).align_x(iced::Center);
+    // Files can be held over it.
+    let stacked = sensor(opaque(stacked))
+        .on_show(Message::CardSize)
+        .on_resize(Message::CardSize);
     Some(
-        container(Arrive::new(first.key(), opaque(stacked)))
+        container(Arrive::new(first.key(), stacked))
             .padding(Padding::ZERO.right(right).bottom(bottom))
             .align_right(Length::Fill)
             .align_bottom(Length::Fill)

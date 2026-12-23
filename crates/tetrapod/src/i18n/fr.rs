@@ -6,13 +6,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Utilisation\u{a0}: {bin} [OPTION]\n              {bin} show\n              {bin} send FICHIER...\n              {bin} send --to NOM [--later] FICHIER...\n              {bin} status [--json]\n\n\
+        "Utilisation\u{a0}: {bin} [OPTION]\n              {bin} show\n              {bin} send FICHIER...\n              {bin} send --to NOM [--later] [--yes-secrets] FICHIER...\n              {bin} status [--json]\n\n\
          Sans argument, {name} ouvre sa fenêtre. show la ramène devant.\n\n\
          send seul met les fichiers et dossiers dans la fenêtre\u{a0}: choisissez-y\n\
          un appareil. Avec --to, ils partent tout de suite vers l’appareil connu\n\
          qui a ce nom ou ce code de quatre caractères, et la commande se termine\n\
          avec le transfert. Avec --later, elle se termine aussitôt et les fichiers\n\
-         attendent l’appareil. Cela marche sans fenêtre et sans bureau.\n\n\
+         attendent l’appareil. Cela marche sans fenêtre et sans bureau. Les clés et\n\
+         mots de passe (.ssh, .env, coffres) l’arrêtent, sauf avec --yes-secrets.\n\n\
          Options\u{a0}:\n\
          \x20     --background  Démarre sans fenêtre, pour recevoir des fichiers\n\
          \x20 -h, --help        Affiche cette aide et quitte\n\
@@ -87,7 +88,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_let_go", "Lâchez pour les ajouter"),
     (
         "no_drop",
-        "Pas de glisser-déposer sous Wayland\u{a0}: copiez les fichiers, puis Ctrl+V ici.",
+        "Ce bureau ne signale pas les fichiers déposés\u{a0}: copiez-les, puis Ctrl+V ici.",
     ),
     ("hint_text", "Cliquez sur un appareil pour envoyer le texte"),
     ("searching", "Recherche des appareils"),
@@ -162,7 +163,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copied", "Copié"),
     (
         "nothing_copied",
-        "Il n’y a ni fichier ni texte dans le presse-papiers.",
+        "Il n’y a ni fichier, ni texte, ni image dans le presse-papiers.",
     ),
     ("accept", "Accepter"),
     ("refuse", "Refuser"),
@@ -211,6 +212,153 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "{files}, {size}, envoyés. Le prochain ajout commence une nouvelle liste.",
     ),
     ("parcel_clear", "Vider la liste"),
+    ("hint_drop_on", "Déposez des fichiers sur un appareil"),
+    (
+        "hint_let_go_on",
+        "Lâchez sur un appareil pour envoyer, ailleurs pour ajouter",
+    ),
+    ("drop_send", "lâcher pour envoyer"),
+    ("drop_ask", "à confirmer ensuite"),
+    ("drop_next", "partira ensuite"),
+    ("drop_add", "lâcher pour ajouter"),
+    ("drop_add_short", "ajouter"),
+    (
+        "given_elsewhere",
+        "Ces fichiers ne sont pas sur cet ordinateur. Copiez-les d’abord ici, depuis le téléphone ou le serveur.",
+    ),
+    (
+        "given_too_long",
+        "Trop de fichiers d’un coup. Déposez plutôt le dossier qui les contient.",
+    ),
+    (
+        "given_too_slow",
+        "L’autre programme n’a pas dit à temps ce que vous avez déposé. Réessayez.",
+    ),
+    (
+        "given_unreadable",
+        "Ce que donne l’autre programme est illisible. Copiez les fichiers, puis Ctrl+V ici.",
+    ),
+    (
+        "not_here_one",
+        "{count} élément laissé de côté\u{a0}: ce n’est pas un fichier de cet ordinateur.",
+    ),
+    (
+        "not_here_many",
+        "{count} éléments laissés de côté\u{a0}: ce ne sont pas des fichiers de cet ordinateur.",
+    ),
+    (
+        "added_one",
+        "{count} élément ajouté à ce que vous enverrez.",
+    ),
+    (
+        "added_many",
+        "{count} éléments ajoutés à ce que vous enverrez.",
+    ),
+    ("capture", "Image"),
+    ("picture_pasted", "Image ajoutée sous le nom {file}"),
+    ("path_pasted", "{file} ajouté"),
+    ("send_as_text", "Envoyer comme texte"),
+    ("undo", "Annuler"),
+    ("item_removed", "{file} retiré"),
+    ("parcel_cleared", "Liste vidée"),
+    ("list_show", "Voir la liste"),
+    ("list_hide", "Cacher la liste"),
+    ("leave_out", "Laisser {folder} ici ({size})"),
+    (
+        "parcel_secrets",
+        "Contient des clés ou des mots de passe\u{a0}: {files}. La question vous sera posée avant l’envoi.",
+    ),
+    ("secrets_for", "Pour {name}"),
+    (
+        "secrets_asked",
+        "Des clés ou des mots de passe pour {name}\u{a0}?",
+    ),
+    ("secrets_one", "{count} clé ou mot de passe"),
+    ("secrets_many", "{count} clés ou mots de passe"),
+    (
+        "secrets_desc",
+        "Qui a ces fichiers peut ouvrir ce qu’ils protègent. Rien ne part avant votre réponse.",
+    ),
+    ("do_not_send", "Ne pas envoyer"),
+    ("send_all_the_same", "Envoyer quand même"),
+    ("wait_secrets", "attend votre réponse"),
+    (
+        "wait_secrets_desc",
+        "Il contient des clés ou des mots de passe. Rien ne part avant votre réponse.",
+    ),
+    (
+        "failure_has_secrets",
+        "Il contient des clés ou des mots de passe, et personne n’a confirmé leur envoi.",
+    ),
+    (
+        "terminal_secrets",
+        "Rien n’a été envoyé. Ces fichiers sont des clés ou des mots de passe\u{a0}:\n{files}\nAjoutez --yes-secrets pour les envoyer aussi.",
+    ),
+    ("send_question", "Envoyer à {name}\u{a0}?"),
+    (
+        "stranger_desc",
+        "Vous n’avez encore rien échangé avec lui, et rien ne prouve qui il est.",
+    ),
+    ("compare", "Comparer"),
+    ("compare_title", "Est-ce bien {name}\u{a0}?"),
+    (
+        "compare_how",
+        "Sur {name}, dans LocalSend, touchez le i à côté de «\u{a0}{me}\u{a0}», puis Vérifier, puis Texte. La suite de signes affichée doit commencer et finir comme ici\u{a0}:",
+    ),
+    ("compare_start", "Début"),
+    ("compare_end", "Fin"),
+    (
+        "compare_tetrapod",
+        "Dans un autre Tetrapod, la carte de «\u{a0}{me}\u{a0}» a le même bouton.",
+    ),
+    ("compare_same", "C’est identique"),
+    ("compare_other", "C’est différent"),
+    ("compare_is_same", "{name} est bien le bon appareil."),
+    (
+        "compare_is_kept",
+        "{name} est bien le bon appareil. Il est connu désormais.",
+    ),
+    (
+        "compare_is_other",
+        "N’envoyez rien à {name}\u{a0}: un autre appareil se fait peut-être passer pour lui.",
+    ),
+    ("exchanges_open", "Échanges ({count})"),
+    ("exchanges_title", "Derniers échanges"),
+    ("exchanges_none", "Aucun échange pour l’instant."),
+    (
+        "exchanges_off",
+        "Les échanges ne sont pas gardés. Cela se change dans Préférences, Appareils.",
+    ),
+    ("exchanges_clear", "Effacer"),
+    ("exchanges_cleared", "Échanges effacés"),
+    ("exchange_gone", "Ces fichiers ne sont plus là."),
+    ("outcome_cancelled", "annulé"),
+    ("outcome_cancelled_there", "annulé là-bas"),
+    ("remembers", "Garder les derniers échanges"),
+    (
+        "remembers_desc",
+        "Les 50 derniers avec chaque appareil connu, sur sa carte\u{a0}: noms, tailles et résultats, jamais un texte. Sans la coche, ceux qui sont déjà notés sont effacés.",
+    ),
+    ("preferences_section_files", "Gestionnaire de fichiers"),
+    ("script_name", "Envoyer avec Tetrapod"),
+    ("script_switch", "Ajouter Tetrapod au menu de Nautilus"),
+    (
+        "script_desc",
+        "Clic droit sur des fichiers, puis Scripts, puis «\u{a0}{entry}\u{a0}». Les fichiers rejoignent la fenêtre, où vous choisissez l’appareil.",
+    ),
+    (
+        "script_no_nautilus",
+        "Nautilus n’est pas installé sur cet ordinateur.",
+    ),
+    (
+        "script_taken",
+        "{path} existe déjà et Tetrapod ne l’a pas écrit. Renommez-le, puis réessayez.",
+    ),
+    ("keys_undo", "Ctrl+Z"),
+    (
+        "shortcut_undo",
+        "Reprendre ce qu’un message propose d’annuler",
+    ),
     ("counting", "comptage"),
     ("files_one", "{count} fichier"),
     ("files_many", "{count} fichiers"),
@@ -298,10 +446,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "unknown_desc",
         "Rien ne prouve qui il est. Avant d’envoyer quelque chose de privé, comparez son empreinte.",
-    ),
-    (
-        "verify_desc",
-        "Dans LocalSend, touchez le i à côté de cet ordinateur, puis Vérifier et Texte\u{a0}: l’empreinte ci-dessous doit être dans la longue suite affichée. Dans Tetrapod, elle est dans Préférences, Réseau.",
     ),
     (
         "impostor_desc",
@@ -584,7 +728,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("others_many", "et {count} autres"),
     (
         "send_no_name",
-        "--to attend le nom d’un appareil, et --later a besoin de --to.",
+        "--to attend le nom d’un appareil\u{a0}; --later et --yes-secrets ont besoin de --to.",
     ),
     (
         "instance_busy",
@@ -806,7 +950,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_folder", "Ctrl+Maj+O"),
     ("shortcut_folder", "Ajouter des dossiers"),
     ("keys_paste", "Ctrl+V"),
-    ("shortcut_paste", "Ajouter les fichiers ou le texte copiés"),
+    (
+        "shortcut_paste",
+        "Ajouter ce que vous avez copié\u{a0}: fichiers, image ou texte",
+    ),
     ("keys_text", "Ctrl+T"),
     ("shortcut_text", "Écrire un texte"),
     ("keys_send_text", "Ctrl+Entrée"),

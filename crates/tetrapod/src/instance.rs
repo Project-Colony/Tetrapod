@@ -31,11 +31,14 @@ pub enum Order {
     /// running program is in another folder.
     Add(Vec<OsString>),
     /// Sends files to the known device of this name, and tells the terminal how
-    /// it goes. `later` only puts them in the outbox.
+    /// it goes. `later` only puts them in the outbox. Without `with_secrets`,
+    /// keys and passwords stop it.
     Send {
         to: String,
         files: Vec<OsString>,
         later: bool,
+        #[serde(default)]
+        with_secrets: bool,
     },
     /// What the program does now.
     Status { json: bool },
@@ -548,6 +551,7 @@ mod tests {
             to: "Phone".to_string(),
             files: vec!["/a".into()],
             later: false,
+            with_secrets: false,
         }
     }
 

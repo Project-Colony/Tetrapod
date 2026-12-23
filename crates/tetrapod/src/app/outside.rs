@@ -137,6 +137,22 @@ impl App {
         }
     }
 
+    /// A parcel has keys or passwords in it, and the card that asks about them is
+    /// not seen.
+    pub(super) fn announce_secrets(&self, transfer: &Transfer) {
+        if self.is_in_front() {
+            return;
+        }
+        let name = [("name", transfer.peer.name.as_str())];
+        self.desk.show(Notice {
+            about: About::Transfer(transfer.id),
+            title: t_with("secrets_asked", &name),
+            body: wording::secrets(&transfer.secrets),
+            choices: Vec::new(),
+            waits: false,
+        });
+    }
+
     /// The other device wants its PIN, and the card that asks for it is not
     /// seen.
     pub(super) fn announce_pin(&self) {

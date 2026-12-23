@@ -1,8 +1,9 @@
 //! Sentences made from the values of the engine.
 
 use crate::app::{Answer, Taken};
+use crate::engine::memory::{Exchange, Outcome};
 use crate::engine::state::{
-    Because, Here, Offer, OfferedFile, OldFolder, Phase, Request, Transfer,
+    Because, Direction, Here, Offer, OfferedFile, OldFolder, Phase, Request, Secrets, Transfer,
 };
 use crate::engine::{Accept, Failure, MOST_FILES, RESERVE};
 use crate::i18n::{Locale, locale, t, t_with};
@@ -39,6 +40,7 @@ pub fn explain(failure: &Failure) -> String {
         Failure::NotSaved => plain("failure_not_saved"),
         Failure::Damaged => plain("failure_damaged"),
         Failure::NothingToSend => plain("failure_nothing_to_send"),
+        Failure::HasSecrets => plain("failure_has_secrets"),
         Failure::TooManyFiles => t_with(
             "failure_too_many_files",
             &[("most", &number(MOST_FILES as u64))],
@@ -216,6 +218,76 @@ pub fn devices(count: u64) -> String {
 
 pub fn addresses(count: u64) -> String {
     counted("addresses_one", "addresses_many", count)
+}
+
+/// The last part of a path. A whole disk has none.
+pub fn file_name(path: &Path) -> String {
+    let name = path.file_name();
+    name.map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// How many files and folders joined the parcel while it was out of sight.
+pub fn added(count: u64) -> String {
+    counted("added_one", "added_many", count)
+}
+
+/// How many of a list are not files of this computer.
+pub fn not_here(count: u64) -> String {
+    counted("not_here_one", "not_here_many", count)
+}
+
+pub fn secrets_count(count: u64) -> String {
+    counted("secrets_one", "secrets_many", count)
+}
+
+/// The names of the first keys and passwords, and how many others there are.
+pub fn secrets(secrets: &Secrets) -> String {
+    const MOST: usize = 3;
+    let names = secrets.names.iter().take(MOST);
+    let names = names.map(|name| name.rsplit('/').next().unwrap_or(name));
+    let names = names.collect::<Vec<_>>().join(", ");
+    match secrets.count.saturating_sub(MOST as u64) {
+        0 => names,
+        rest => format!("{names} {}", others(rest)),
+    }
+}
+
+/// What an exchange was about: "Vacances", or "12 fichiers".
+pub fn exchanged(exchange: &Exchange) -> String {
+    let is_one = exchange.paths.len() == 1 && !exchange.is_cut_short;
+    if let Some(only) = exchange.paths.first().filter(|_| is_one) {
+        return file_name(&only.0);
+    }
+    if exchange.files.total <= 1 {
+        return file_name(Path::new(&exchange.title));
+    }
+    files(exchange.files.total)
+}
+
+/// How it ended, with the size of what went over: "envoyé, 64 Mo".
+pub fn outcome(exchange: &Exchange) -> String {
+    let is_sent = exchange.direction == Direction::Sending;
+    let key = match exchange.outcome {
+        Outcome::Whole if is_sent => "caption_sent",
+        Outcome::Whole => "caption_received",
+        Outcome::Partly => {
+            let count = exchange.files;
+            return arrived(count.done, count.total);
+        }
+        Outcome::NotNeeded => "caption_nothing",
+        Outcome::Refused => "caption_refused",
+        Outcome::Cancelled => "outcome_cancelled",
+        Outcome::CancelledThere => "outcome_cancelled_there",
+        Outcome::Failed if is_sent => "caption_not_sent",
+        Outcome::Failed => "caption_not_received",
+    };
+    if exchange.outcome != Outcome::Whole {
+        return t(key).to_string();
+    }
+    format!("{}, {}", t(key), size(exchange.bytes))
 }
 
 pub fn missing(count: u64) -> String {

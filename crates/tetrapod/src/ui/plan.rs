@@ -3,7 +3,8 @@
 
 use super::look::{DRAWN_FOR, Look};
 use colony_ui::is_dyslexia_font;
-use iced::{Point, Rectangle, Size};
+use iced::{Point, Rectangle, Size, Vector};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// The rings around the centre.
 pub const RINGS: [f32; 3] = [92.0, 172.0, 252.0];
@@ -24,6 +25,20 @@ const NAME_WIDTH: f32 = 150.0;
 const NAME_HEIGHT: f32 = 40.0;
 /// Between a device and the edge of the window.
 const EDGE: f32 = 4.0;
+
+/// The parcel, open around the centre: its items are between the arms and the
+/// middle ring.
+const PETALS: (f32, f32) = (97.0, 170.0);
+/// The room of one item, the document and what is around it.
+const PETAL: f32 = 34.0;
+/// How many items have their name under them.
+const NAMED: usize = 8;
+/// The room of that name, in the design.
+const PETAL_NAME: Size = Size::new(84.0, 16.0);
+/// A radar smaller than this has no room for items.
+const SMALLEST_OPEN: f32 = 0.55;
+/// An item smaller than this is hard to hit, in pixels.
+const SMALLEST: f32 = 12.0;
 
 /// A window narrower than this has its texts above the radar, not beside it.
 const BESIDE: f32 = 860.0;
@@ -61,6 +76,8 @@ pub struct Plan {
     pub narrow: bool,
     /// How far the radar has moved to the left to make room for a card.
     shift: f32,
+    /// How far the parcel is open around the centre, from 0 to 1.
+    bloom: f32,
     text: f32,
     /// The part of `text` that comes from the size of the window.
     zoom: f32,
@@ -93,6 +110,7 @@ impl Plan {
                 words,
                 narrow,
                 shift: 0.0,
+                bloom: 0.0,
                 text,
                 zoom: look.zoom,
                 letters,
@@ -111,6 +129,7 @@ impl Plan {
                 words: Size::new(room.min(300.0 * text * letters), 100.0 * text),
                 narrow,
                 shift: 0.0,
+                bloom: 0.0,
                 text,
                 zoom: look.zoom,
                 letters,
@@ -133,6 +152,126 @@ impl Plan {
         self.shift = part * (first.x + half + 10.0 - card).clamp(0.0, most);
         self.centre.x -= self.shift;
         self
+    }
+
+    /// With the innermost ring grown to the middle one, `part` of the way, for the
+    /// items of the parcel.
+    pub fn blooming(mut self, part: f32) -> Self {
+        self.bloom = part;
+        self
+    }
+
+    pub fn bloom(&self) -> f32 {
+        self.bloom
+    }
+
+    /// The radius of the innermost ring, which grows with the open parcel.
+    pub fn inner(&self) -> f32 {
+        self.px(RINGS[0] + (RINGS[1] - RINGS[0]) * self.bloom)
+    }
+
+    /// The places of `count` items around the centre, away from the devices in
+    /// `taken`. `None` when the window is too small for them, or they are too
+    /// many.
+    pub fn petals(&self, count: usize, taken: &[Point]) -> Option<Petals> {
+        if self.scale < SMALLEST_OPEN {
+            return None;
+        }
+        // The ring of a device is round: a corner fits beside it. Its name is
+        // below.
+        let round = self.target(PROGRESS + PROGRESS_WIDTH / 2.0);
+        let is_apart = |room: &Rectangle, device: &Point| {
+            let near = Point::new(
+                device.x.clamp(room.x, room.x + room.width),
+                device.y.clamp(room.y, room.y + room.height),
+            );
+            let mut name = self.taken(*device);
+            name.y += 2.0 * round;
+            name.height -= 2.0 * round;
+            near.distance(*device) >= round - 2.0 && !name.intersects(room)
+        };
+        // The ends of the four arms.
+        let arm = ARM * std::f32::consts::FRAC_1_SQRT_2;
+        let arms = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| {
+            let corner = self.at(x * arm - 11.0, y * arm - 11.0);
+            Rectangle::new(corner, Size::new(self.px(22.0), self.px(22.0)))
+        });
+        let is_free = |room: &Rectangle| taken.iter().all(|device| is_apart(room, device));
+        // A name is wider than its document.
+        let has_name =
+            |room: Rectangle| !arms.iter().any(|arm| arm.intersects(&room)) && is_free(&room);
+        let around = |radius: f32, angle: f32| {
+            let (sin, cos) = angle.sin_cos();
+            self.centre + Vector::new(cos, sin) * self.px(radius)
+        };
+        if (1..=NAMED).contains(&count) && self.px(PETAL_NAME.width) >= 62.0 * self.text {
+            let step = TAU / count as f32;
+            let room = |at: &Point| {
+                let size = Size::new(
+                    self.px(PETAL_NAME.width),
+                    self.px(PETAL + PETAL_NAME.height),
+                );
+                let corner = Point::new(at.x - size.width / 2.0, at.y - self.px(PETAL) / 2.0);
+                Rectangle::new(corner, size)
+            };
+            let radius = 0.5 * (PETALS.0 + PETALS.1) - 3.0;
+            // The first one at the top, or a little further: a name can touch the
+            // one of a device.
+            let turns = [0.0, 0.5, 0.25, 0.75].map(|part| part * step - FRAC_PI_2);
+            let places = turns.map(|first| {
+                let places = (0..count).map(|index| around(radius, first + step * index as f32));
+                places.collect::<Vec<Point>>()
+            });
+            let is_open = |places: &Vec<Point>| places.iter().map(room).all(has_name);
+            if let Some(places) = places.into_iter().find(is_open) {
+                return Some(Petals {
+                    places,
+                    scale: self.scale,
+                    name_width: Some(self.px(PETAL_NAME.width)),
+                });
+            }
+        }
+        let sizes = [1.0, 0.82, 0.68, 0.56, 0.46, 0.38];
+        sizes.into_iter().find_map(|size| {
+            let cell = PETAL * size;
+            if self.px(cell) < SMALLEST {
+                return None;
+            }
+            let side = self.px(cell);
+            let is_open = |at: &Point| {
+                let corner = Point::new(at.x - side / 2.0, at.y - side / 2.0);
+                is_free(&Rectangle::new(corner, Size::new(side, side)))
+            };
+            let lanes = ((PETALS.1 - PETALS.0) / cell) as usize;
+            let mut places = Vec::new();
+            // A few stand in the middle of the room, many fill it from inside.
+            let gap = (PETALS.1 - PETALS.0) / lanes.max(1) as f32;
+            for lane in 0..lanes {
+                let radius = PETALS.0 + gap * (lane as f32 + 0.5);
+                let most = (TAU * radius / cell) as usize;
+                let left = count - places.len();
+                let turn = -FRAC_PI_2 + lane as f32 * 0.5 * cell / radius;
+                let spread = |count: usize| -> Vec<Point> {
+                    let step = TAU / count.max(1) as f32;
+                    let all = (0..count).map(|index| around(radius, turn + step * index as f32));
+                    all.filter(is_open).collect()
+                };
+                let even = spread(most.min(left));
+                if even.len() == most.min(left) {
+                    places.extend(even);
+                    continue;
+                }
+                // A device is in the way: around it, as evenly as can be.
+                let free = spread(most);
+                let here = free.len().min(left);
+                places.extend((0..here).map(|index| free[index * free.len() / here]));
+            }
+            (places.len() >= count).then_some(Petals {
+                places,
+                scale: self.scale * size,
+                name_width: None,
+            })
+        })
     }
 
     /// A length of the radar.
@@ -390,6 +529,23 @@ impl Plan {
     }
 }
 
+/// Where the items of the open parcel are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Petals {
+    pub places: Vec<Point>,
+    /// The size of a document.
+    pub scale: f32,
+    /// The room for the name under each, when there is some.
+    pub name_width: Option<f32>,
+}
+
+impl Petals {
+    /// The room of one item.
+    pub fn side(&self) -> f32 {
+        PETAL * self.scale
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +606,44 @@ mod tests {
                 let at = small.parking(seat, &small.seats());
                 assert!(at.distance(small.centre) < seat.distance(small.centre));
             }
+        });
+    }
+
+    #[test]
+    fn the_items_of_a_parcel_stand_between_the_arms_and_the_devices() {
+        with_globals(|| {
+            for (width, height) in [
+                (1160.0, 560.0),
+                (3440.0, 1440.0),
+                (900.0, 560.0),
+                (640.0, 700.0),
+            ] {
+                let plan = plan(width, height);
+                let seats = plan.seats();
+                for count in [1, 2, 3, 4, 7, 8, 9, 30, 90, 200] {
+                    let place = format!("{count} in {width} by {height}");
+                    let Some(petals) = plan.petals(count, &seats) else {
+                        assert!(count > 90, "{place}");
+                        continue;
+                    };
+                    assert_eq!(petals.places.len(), count, "{place}");
+                    let side = petals.side();
+                    assert!(side >= SMALLEST, "{place}");
+                    for (index, one) in petals.places.iter().enumerate() {
+                        let away = one.distance(plan.centre);
+                        assert!(away - side / 2.0 > plan.px(ARM), "{place}: on an arm");
+                        assert!(away < plan.px(RINGS[1]), "{place}: outside");
+                        for other in &petals.places[index + 1..] {
+                            assert!(one.distance(*other) > 0.9 * side, "{place}: two in one");
+                        }
+                        for seat in &seats {
+                            let round = plan.target(PROGRESS);
+                            assert!(one.distance(*seat) > round, "{place}: on a device");
+                        }
+                    }
+                }
+            }
+            assert_eq!(plan(360.0, 320.0).petals(20, &[]), None, "a list is better");
         });
     }
 

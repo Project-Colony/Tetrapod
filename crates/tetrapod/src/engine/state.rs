@@ -1,11 +1,13 @@
 //! What the window shows, as plain values. The engine sends a whole [`State`]
 //! each time something changes; nothing in it can be used to act on the engine.
 
+use super::bulk::{Bulk, Weight};
 use super::failure::Failure;
 use super::fingerprint::Fingerprint;
 use super::firewall::FirewallHelp;
 use super::known::Accept;
 use super::link::Link;
+use super::memory::Exchange;
 use localsend::model::discovery::DeviceType;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -131,6 +133,8 @@ pub struct Device {
     /// It was refused twice, or something at its address was, and is not heard
     /// for a while.
     pub is_silenced: bool,
+    /// The last exchanges with it, the newest first.
+    pub exchanges: Arc<[Exchange]>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +187,9 @@ pub struct Unencrypted {
 pub struct Parcel {
     pub items: Vec<Item>,
     pub fate: Fate,
+    /// What stays here because the user said so. The numbers of the items are
+    /// without it.
+    pub without: Vec<Bulk>,
 }
 
 /// What became of a parcel. Once it is no longer ready, what is added next
@@ -216,6 +223,62 @@ impl Parcel {
     pub fn is_counting(&self) -> bool {
         self.items.iter().any(|item| item.counting)
     }
+
+    /// How much of it is of each kind of [`Bulk`], left here or not.
+    pub fn bulk(&self) -> Vec<Weight> {
+        let weights = || self.items.iter().flat_map(|item| item.bulk.iter());
+        let sum = |bulk| {
+            let same = weights().filter(|one| one.bulk == bulk);
+            same.fold(None, |sum: Option<Weight>, one| {
+                let sum = sum.unwrap_or(Weight {
+                    bulk,
+                    files: 0,
+                    bytes: 0,
+                });
+                Some(Weight {
+                    files: sum.files + one.files,
+                    bytes: sum.bytes + one.bytes,
+                    bulk,
+                })
+            })
+        };
+        Bulk::ALL.into_iter().filter_map(sum).collect()
+    }
+
+    /// The keys and passwords that are in it.
+    pub fn secrets(&self) -> Secrets {
+        let mut all = Secrets::default();
+        for item in &self.items {
+            all.join(&item.secrets);
+        }
+        all
+    }
+}
+
+/// Files that open something to whoever has them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Secrets {
+    /// The names that they are sent under. The first ones.
+    pub names: Vec<String>,
+    pub count: u64,
+}
+
+impl Secrets {
+    /// How many names are kept to be shown.
+    const MOST: usize = 50;
+
+    pub fn add(&mut self, name: &str) {
+        self.count += 1;
+        if self.names.len() < Self::MOST {
+            self.names.push(name.to_string());
+        }
+    }
+
+    fn join(&mut self, other: &Self) {
+        self.count += other.count;
+        let room = Self::MOST - self.names.len();
+        self.names.extend(other.names.iter().take(room).cloned());
+    }
 }
 
 /// A file or a folder of the parcel.
@@ -230,6 +293,9 @@ pub struct Item {
     /// The two numbers above still grow.
     pub counting: bool,
     pub left_out: Arc<[LeftOut]>,
+    /// The folders in it that a program can make again.
+    pub bulk: Arc<[Weight]>,
+    pub secrets: Secrets,
     /// The devices that get it already, now or when they can: it does not leave
     /// twice.
     pub going_to: Vec<Fingerprint>,
@@ -387,6 +453,8 @@ pub struct Transfer {
     pub ticket: Option<u64>,
     /// The device has answered since this was given to it.
     pub was_heard: bool,
+    /// The keys and passwords in it that the user was not asked about yet.
+    pub secrets: Secrets,
     /// Why it is not on the disk, although it should be: it is lost if Tetrapod
     /// ends before it arrives.
     pub unkept: Option<Failure>,
@@ -415,6 +483,7 @@ impl Transfer {
             kept_until: None,
             ticket: None,
             was_heard: false,
+            secrets: Secrets::default(),
             unkept: None,
         }
     }
@@ -471,20 +540,20 @@ impl Transfer {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Count {
     pub done: u64,
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     Sending,
     Receiving,
 }
 
-/// Why a parcel does not travel now. It leaves by itself, except for the last.
+/// Why a parcel does not travel now. It leaves by itself, except for the last two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
     /// Two others travel already, or one to the same device.
@@ -502,9 +571,16 @@ pub enum Wait {
     Blocked,
     /// It has waited for a week: the user is asked.
     Outdated,
+    /// There are keys or passwords in it: the user is asked before anybody else.
+    Secrets,
 }
 
 impl Wait {
+    /// The user has to say something first.
+    pub fn is_question(self) -> bool {
+        matches!(self, Self::Outdated | Self::Secrets)
+    }
+
     /// The device is there and does not want it now.
     pub fn is_refusal(self) -> bool {
         matches!(self, Self::Busy | Self::Stuck | Self::Blocked)

@@ -72,7 +72,7 @@ fn waits_for(wait: Wait) -> &'static str {
         Wait::Busy => "busy",
         Wait::Stuck => "receiving screen",
         Wait::Blocked => "wrong pins",
-        Wait::Outdated => "answer",
+        Wait::Outdated | Wait::Secrets => "answer",
     }
 }
 

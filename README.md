@@ -49,12 +49,12 @@ replaces the computer's side only, and differs on these points:
   characters of its certificate. Click a known device and the files leave. The
   ring around it is the progress. An unknown device first shows its card.
 - Finds devices in stages. It calls out by multicast and asks at the addresses of
-  the known devices. When nobody has answered after 5 seconds, it tries the
-  addresses of your network one by one, 253 on most home networks. This last stage
-  goes out, so it works behind a firewall that lets nothing in. It runs only with
-  the window open, on private networks, once for each network and each time you
-  press F5. A `/16` network is not tried whole: only the 253 addresses around
-  this computer.
+  the known devices. When nobody has answered after 5 seconds, or when a firewall
+  may keep the answers out, it tries the addresses of your network, 253 on most
+  home networks. This last stage goes out, so it works behind a firewall that lets
+  nothing in. It runs only with the window open, on private networks, at most once
+  an hour for each network and each time you press F5. A `/16` network is not
+  tried whole: only the 253 addresses around this computer.
 - Adds a device by its address, with the circle marked + on the outer ring: an
   IPv4 or IPv6 address, a host name, a Tailscale address, or `#24` as LocalSend
   writes it. The device stays on the radar, tied to the certificate it showed.
@@ -103,8 +103,15 @@ that undo them. It does not run them. They cover IPv4. For another firewall, ope
 the port by hand.
 
 Tetrapod cannot see whether the port is open: asking firewalld opens a password
-window. It says "probably" when firewalld runs, a device answers this computer and
-none has ever reached it on this network. The warning goes away when one does.
+window. It says "probably" when firewalld runs, a device of the local network
+answers this computer and none has ever reached it on this network and this port.
+The warning goes away when one does. A program on the same computer, a container
+or a device behind a VPN does not count, since the firewall treats them
+differently. While the commands are on screen, Tetrapod calls the devices every
+8 seconds, so you see at once whether they worked.
+
+The commands you copied are remembered. After a change of port or of network, the
+ones that undo them are still listed.
 
 When another program such as LocalSend already has the port, Tetrapod takes it as
 soon as it is free, or listens on another one if you ask.
@@ -208,6 +215,7 @@ refuses a device that has encryption switched off.
 | Texts you receive | in memory only | gone when Tetrapod closes |
 | The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
 | Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, and when each one worked | stored on this computer | `known.json` in the data folder, readable by you only |
+| The firewall commands you copied: zone, local network and port | stored on this computer | `firewall.json` in the data folder, readable by you only, to show how to undo them. The last 8 rules |
 | Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
 | Files or text in the clipboard | read on this computer | only when you press Ctrl+V or Paste |
 | An entry to start with the session | stored on this computer | `~/.config/autostart/tetrapod.desktop`, only while you ask for it in Preferences |

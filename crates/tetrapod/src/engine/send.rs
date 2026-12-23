@@ -13,6 +13,7 @@ use super::shelf::{Open, Settled};
 use super::state::Phase;
 use super::stop::Stop;
 use bytes::{Bytes, BytesMut};
+use futures_util::future::join_all;
 use futures_util::{Stream, StreamExt};
 use localsend::http::client::{ClientError, LsHttpClientV2};
 use localsend::http::dto_v2::{
@@ -79,9 +80,9 @@ pub struct Errand {
     /// What the try before this one had listed.
     pub files: Vec<Listed>,
     pub settled: Settled,
-    /// What the device made for a try that was cut. It takes nothing else as
-    /// long as it waits for the rest.
-    pub open: Option<Open>,
+    /// What the device made for tries that were cut, of this parcel or of one
+    /// that was cancelled. It takes nothing else as long as it waits for the rest.
+    pub open: Vec<Open>,
     /// The PIN that worked, or was typed, in the try before.
     pub pin: Option<String>,
     pub pins: mpsc::UnboundedReceiver<String>,
@@ -335,11 +336,16 @@ impl Errand {
                 .identity
                 .client(Some(&self.to), None)
                 .map_err(|_| Failure::Unexpected { status: 0 })?;
+            let tried = |answered| {
+                self.tell(News::Tried {
+                    address: address.clone(),
+                    answered,
+                });
+            };
             // It takes this only from the address of this computer that it
             // knows, which can have changed.
-            if let Some(open) = &self.open {
-                close(&client, &address, &open.session).await;
-            }
+            let open = self.open.iter();
+            join_all(open.map(|open| close(&client, &address, &open.session))).await;
             let offer = client.prepare_upload(
                 ProtocolType::Https,
                 &address.host,
@@ -355,13 +361,7 @@ impl Errand {
             let offer = tokio::time::timeout(self.patience.other_user, offer);
             let answer = tokio::select! {
                 answer = offer => answer.map_err(|_| Failure::NoAnswer)?,
-                () = self.absence(&client, &address) => return Err(Failure::Cut),
-            };
-            let tried = |answered| {
-                self.tell(News::Tried {
-                    address: address.clone(),
-                    answered,
-                });
+                () = self.absence(&client, &address, || tried(true)) => return Err(Failure::Cut),
             };
             let verdict = match answer {
                 Ok(result) => Ok(result.response),
@@ -385,7 +385,7 @@ impl Errand {
             };
             tried(true);
             // Any other answer than "busy" says that the old one is closed.
-            if !matches!(verdict, Err(409)) && self.open.take().is_some() {
+            if !matches!(verdict, Err(409)) && !std::mem::take(&mut self.open).is_empty() {
                 self.tell(News::Open(None));
             }
             return Ok(Answer {
@@ -398,15 +398,26 @@ impl Errand {
     }
 
     /// Ends when the device does not answer twice in a row. While its user
-    /// thinks, nothing else would tell that a phone fell asleep.
-    async fn absence(&self, client: &LsHttpClientV2, address: &Address) {
+    /// thinks, nothing else would tell that a phone fell asleep, or that it is
+    /// there at all: `is_there` is called once when it is.
+    async fn absence(&self, client: &LsHttpClientV2, address: &Address, is_there: impl Fn()) {
         let mut missed = 0;
-        while missed < 2 {
-            tokio::time::sleep(self.patience.alive).await;
+        let mut was_there = false;
+        loop {
             let question = client.info(ProtocolType::Https, &address.host, address.port);
             let answer = tokio::time::timeout(QUICK, question).await;
-            let is_there = matches!(answer, Ok(Ok(_) | Err(ClientError::StatusCode(_))));
-            missed = if is_there { 0 } else { missed + 1 };
+            if matches!(answer, Ok(Ok(_) | Err(ClientError::StatusCode(_)))) {
+                missed = 0;
+                if !std::mem::replace(&mut was_there, true) {
+                    is_there();
+                }
+            } else {
+                missed += 1;
+            }
+            if missed == 2 {
+                return;
+            }
+            tokio::time::sleep(self.patience.alive).await;
         }
     }
 
@@ -591,9 +602,10 @@ impl Load {
 }
 
 /// The same for what a try that was cut had left open.
-pub async fn close_open(identity: &Identity, device: &Fingerprint, open: &Open) {
-    if let Ok(client) = identity.client(Some(device), None) {
-        close(&client, &open.address, &open.session).await;
+pub async fn close_open(identity: &Identity, device: &Fingerprint, open: &Open) -> bool {
+    match identity.client(Some(device), None) {
+        Ok(client) => close(&client, &open.address, &open.session).await,
+        Err(_) => false,
     }
 }
 

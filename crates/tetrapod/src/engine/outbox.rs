@@ -145,6 +145,11 @@ impl Outbox {
             .retain(|device, _| stays.iter().any(|stay| stay.to == *device));
     }
 
+    /// Whether a parcel travels or waits.
+    pub fn has(&self, id: u64) -> bool {
+        self.stays.iter().any(|stay| stay.id == id)
+    }
+
     /// Why a parcel waits, `None` when it travels or is not here.
     pub fn wait(&self, id: u64) -> Option<Wait> {
         let stay = self.stays.iter().find(|stay| stay.id == id)?;

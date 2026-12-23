@@ -1,6 +1,6 @@
 //! Parcels that wait: a device that is away, busy, or cut in the middle.
 
-use crate::desk::{Cable, Desk, Phone, ReceivingPhone, file, is_in, names_of};
+use crate::desk::{Cable, ClosedPhone, Desk, Phone, ReceivingPhone, file, is_in, names_of};
 use localsend::http::server::v2::PrepareUploadDecisionV2;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 use tetrapod::engine::state::{Fate, Phase, Standing, Wait};
-use tetrapod::engine::{Accept, Event, Failure, State};
+use tetrapod::engine::{Accept, Event, Failure, Fingerprint, State, TakeUp, at_rest};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
@@ -268,7 +268,7 @@ async fn a_file_that_can_no_longer_be_read_is_named_and_can_be_tried_again() {
     let mode = |mode| fs::set_permissions(&secret, fs::Permissions::from_mode(mode)).unwrap();
     mode(0o000);
     if fs::read(&secret).is_ok() {
-        // Root reads everything.
+        eprintln!("SKIPPED: this user reads everything, as root does");
         return;
     }
     ada.send(&to, vec![open, secret.clone()]).await;
@@ -549,4 +549,324 @@ async fn a_phone_that_still_waits_for_what_was_cut_is_told_apart() {
     assert_eq!(files[0].file_name, "a.txt");
     answer.send(PrepareUploadDecisionV2::Decline).unwrap();
     assert_eq!(ada.finished().await.phase, Phase::Stopped(Failure::Refused));
+}
+
+/// A known phone that is off, and a computer that has noticed it.
+async fn away(ada: &mut Desk) -> (Fingerprint, ClosedPhone) {
+    let phone = ReceivingPhone::new("Phone", None).await;
+    let to = ada.know(phone.handle.port()).await;
+    let phone = phone.close().await;
+    ada.engine.search();
+    ada.until("it is away", |state| !state.devices[0].here)
+        .await;
+    (to, phone)
+}
+
+/// Whether the first transfer has so many files, listed.
+fn lists(state: &State, count: u64) -> bool {
+    let first = state.transfers.first();
+    first.is_some_and(|first| first.files.total == count)
+}
+
+fn was_heard(state: &State) -> bool {
+    state.transfers.first().is_some_and(|first| first.was_heard)
+}
+
+/// The phone says yes to the next offer. Gives the names in it.
+async fn say_yes(phone: &mut ReceivingPhone) -> Vec<String> {
+    let (files, answer) = phone.offer().await;
+    let all = files.iter().map(|file| file.id.clone()).collect();
+    answer.send(PrepareUploadDecisionV2::Accept(all)).unwrap();
+    files.into_iter().map(|file| file.file_name).collect()
+}
+
+/// What the window shows of the device decides what a click does, so this is
+/// what `app/shots.rs` draws too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_click_after_a_cut_sends_nothing_twice() {
+    let mut ada = Desk::behind_a_firewall(tempdir().unwrap(), "Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let to = ada.know(cable.port).await;
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.send(&to, vec![path]).await;
+    say_yes(&mut phone).await;
+    ada.until("it moves", |state| is_in(state, &Phase::Moving))
+        .await;
+    assert_eq!(ada.state.parcel.files_for(&to), 0);
+    cable.cut();
+    ada.waits(Wait::Cut).await;
+    assert_eq!(ada.state.parcel.fate, Fate::Parked);
+    assert_eq!(ada.state.parcel.files_for(&to), 0, "it goes there already");
+
+    ada.engine.send(to.clone());
+    ada.engine.send(to.clone());
+    cable.mend();
+    let (_, answer) = phone.offer().await;
+    assert_eq!(ada.state.transfers.len(), 1);
+    // Added again by hand, it is still the same file.
+    let path = ada.state.parcel.items[0].path.clone();
+    ada.engine.clear();
+    ada.engine.add(vec![path]);
+    ada.until("it is there again", |state| {
+        state.parcel.items.first().is_some_and(|item| item.id > 0)
+    })
+    .await;
+    assert_eq!(ada.state.parcel.files_for(&to), 0);
+    answer.send(PrepareUploadDecisionV2::Decline).unwrap();
+    assert_eq!(ada.finished().await.phase, Phase::Stopped(Failure::Refused));
+    let nothing = timeout(Duration::from_millis(500), phone.offer()).await;
+    assert!(nothing.is_err(), "offered twice");
+    ada.until("it can go again", |state| {
+        state.parcel.files_for(&to) == 1 && state.parcel.fate == Fate::Ready
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parcel_for_a_busy_phone_is_parked_and_goes_on_as_one_transfer() {
+    let mut ada = Desk::new("Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let to = ada.know(phone.handle.port()).await;
+    let tom = Phone::to("Tom", &to, phone.handle.port());
+    let asking = tokio::spawn(async move { tom.offer(vec![file("1", "a", 1)]).await });
+    let (_, busy) = phone.offer().await;
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.send(&to, vec![path]).await;
+    ada.waits(Wait::Busy).await;
+    let parcel = &ada.state.parcel;
+    assert_eq!((parcel.fate, parcel.files_for(&to)), (Fate::Parked, 0));
+    busy.send(PrepareUploadDecisionV2::Decline).unwrap();
+    assert_eq!(asking.await.unwrap().unwrap_err(), 403);
+
+    // Refused: one more click offers it again, in the place of the first.
+    let (_, answer) = phone.offer().await;
+    answer.send(PrepareUploadDecisionV2::Decline).unwrap();
+    let refused = ada.finished().await;
+    ada.until("ready", |state| state.parcel.fate == Fate::Ready)
+        .await;
+    ada.engine.send(to);
+    let (_, _answer) = phone.offer().await;
+    ada.until("it asks", |state| is_in(state, &Phase::Asking))
+        .await;
+    let ids: Vec<u64> = ada.state.transfers.iter().map(|one| one.id).collect();
+    assert_eq!(ids, [refused.id]);
+}
+
+/// The connection is dead and the device is being told: for some seconds, the
+/// transfer still looks as if it moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_right_after_a_cut_is_the_last_word() {
+    let mut ada = Desk::with("Ada", |setup| {
+        setup.patience.silence = Duration::from_millis(600);
+    })
+    .await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let to = ada.know(cable.port).await;
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.send(&to, vec![path]).await;
+    say_yes(&mut phone).await;
+    ada.until("it moves", |state| is_in(state, &Phase::Moving))
+        .await;
+    cable.stall();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(is_in(&ada.state, &Phase::Moving), "it says goodbye");
+    ada.engine.cancel(ada.state.transfers[0].id);
+    let over = ada.finished().await;
+    assert_eq!(over.phase, Phase::Stopped(Failure::Cancelled));
+    cable.mend();
+    let nothing = timeout(Duration::from_secs(1), phone.offer()).await;
+    assert!(nothing.is_err(), "it left although it was cancelled");
+}
+
+/// Its receiving screen waits for the rest of a transfer that nobody will send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_hears_later_that_a_transfer_was_cancelled() {
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let mut root = tempdir().unwrap();
+    // The second time, Tetrapod is closed before the network is back.
+    for is_closed in [false, true] {
+        let mut ada = Desk::behind_a_firewall(root, "Ada").await;
+        let to = ada.know(cable.port).await;
+        let old = ada.make(&[("old/1", b"1"), ("old/2", b"2")]);
+        ada.send(&to, vec![old]).await;
+        say_yes(&mut phone).await;
+        ada.until("it moves", |state| is_in(state, &Phase::Moving))
+            .await;
+        cable.cut();
+        ada.waits(Wait::Cut).await;
+        ada.engine.cancel(ada.state.transfers[0].id);
+        let over = ada.finished().await;
+        assert_eq!(over.phase, Phase::Stopped(Failure::Cancelled));
+        let kept = ada.root.path().join("data/outbox/unclosed.json");
+        assert!(kept.exists(), "as long as the phone does not know");
+        if is_closed {
+            ada = Desk::behind_a_firewall(ada.stop(), "Ada").await;
+        }
+        cable.mend();
+        let new = ada.make(&[("new.txt", b"new")]);
+        ada.send(&to, vec![new]).await;
+        let offered = timeout(Duration::from_secs(5), say_yes(&mut phone)).await;
+        assert_eq!(offered.expect("it is still blocked"), ["new.txt"]);
+        ada.until("nothing is left to say", |_| !kept.exists())
+            .await;
+        ada.until("it moves", |state| is_in(state, &Phase::Moving))
+            .await;
+        ada.engine.cancel(ada.state.transfers.last().unwrap().id);
+        ada.finished().await;
+        root = ada.stop();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_that_was_lost_asks_to_close_the_receiving_screen() {
+    let mut ada = Desk::with("Ada", |setup| {
+        setup.patience.alive = Duration::from_millis(100);
+    })
+    .await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let to = ada.know(cable.port).await;
+    ada.engine.send_text(to, "x".repeat(20_000));
+    let (files, answer) = phone.offer().await;
+    ada.until("it answers", was_heard).await;
+    cable.stall();
+    // The cable is told a little later.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let all = files.iter().map(|file| file.id.clone()).collect();
+    answer.send(PrepareUploadDecisionV2::Accept(all)).unwrap();
+    ada.waits(Wait::Away).await;
+    cable.mend();
+    ada.waits(Wait::Stuck).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_is_only_drawn_as_here_was_not_heard() {
+    let mut ada = Desk::new("Ada").await;
+    let phone = ReceivingPhone::new("Phone", None).await;
+    let to = ada.know(phone.handle.port()).await;
+    let phone = phone.close().await;
+    assert!(ada.state.devices[0].here, "nobody has noticed");
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.engine.post(1, to, vec![path], false);
+    ada.waits(Wait::Away).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!ada.state.transfers[0].was_heard);
+    let mut phone = phone.open().await;
+    let _question = phone.offer().await;
+    ada.until("it was heard", was_heard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parcel_that_cannot_be_kept_says_so() {
+    let mut ada = Desk::new("Ada").await;
+    let (to, _phone) = away(&mut ada).await;
+    let outbox = ada.root.path().join("data/outbox");
+    fs::write(&outbox, "in the way").unwrap();
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.engine.post(1, to.clone(), vec![path.clone()], true);
+    ada.waits(Wait::Away).await;
+    let lost = &ada.state.transfers[0];
+    assert!(matches!(lost.unkept, Some(Failure::Storage { .. })));
+    assert!(lost.ends_with_us());
+    // There is room again: the next change is written.
+    fs::remove_file(&outbox).unwrap();
+    ada.engine.keep(lost.id);
+    ada.until("it is on the disk", |state| {
+        state.transfers[0].unkept.is_none()
+    })
+    .await;
+    assert!(outbox.join("1.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paths_that_overlap_are_offered_once() {
+    let mut ada = Desk::new("Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let to = ada.know(phone.handle.port()).await;
+    let folder = ada.make(&[("Dir/a.txt", b"a"), ("Dir/b.txt", b"b")]);
+    let inside = folder.join("a.txt");
+    ada.engine
+        .post(1, to, vec![inside.clone(), folder, inside], false);
+    assert_eq!(say_yes(&mut phone).await, ["Dir/a.txt", "Dir/b.txt"]);
+}
+
+/// A damaged parcel, then another one: its files would be told as arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_parcel_is_not_told_as_arrived_by_the_marks_of_another() {
+    let mut ada = Desk::new("Ada").await;
+    let (to, phone) = away(&mut ada).await;
+    let root = ada.stop();
+    let outbox = root.path().join("data/outbox");
+    fs::create_dir_all(&outbox).unwrap();
+    fs::write(outbox.join("1.json"), "{").unwrap();
+    fs::write(outbox.join("1.marks"), "+0\n+1\n").unwrap();
+
+    let mut ada = Desk::at(root, "Ada", |_| {}).await;
+    let new = ada.make(&[("New/1.txt", b"x"), ("New/2.txt", b"y")]);
+    ada.send(&to, vec![new]).await;
+    ada.until("listed", |state| lists(state, 2)).await;
+    assert!(ada.state.transfers[0].id > 1);
+    let _ada = Desk::at(ada.stop(), "Ada", |_| {}).await;
+    let mut phone = phone.open().await;
+    assert_eq!(say_yes(&mut phone).await, ["New/1.txt", "New/2.txt"]);
+}
+
+/// A terminal sends its own parcel, next to those of the window.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_without_a_window_leaves_the_other_parcels_alone() {
+    let mut ada = Desk::new("Ada").await;
+    let (to, phone) = away(&mut ada).await;
+    let path = ada.make(&[("mine.txt", b"a")]);
+    ada.send(&to, vec![path]).await;
+    ada.until("listed", |state| lists(state, 1)).await;
+    let root = ada.stop();
+    let outbox = root.path().join("data/outbox");
+    fs::write(outbox.join("6.json"), "{").unwrap();
+
+    let only = |ids: Vec<u64>| TakeUp::Only(ids);
+    let mut ada = Desk::at(root, "Ada", |setup| setup.takes_up = only(vec![])).await;
+    assert_eq!(ada.state.transfers, []);
+    let other = ada.make(&[("other.txt", b"b")]);
+    ada.engine.post(1, to, vec![other], false);
+    ada.until("listed", |state| lists(state, 1)).await;
+    let id = ada.state.transfers[0].id;
+    assert_eq!(id, 7, "a number that nothing has");
+    let root = ada.stop();
+    assert!(outbox.join("1.json").exists() && outbox.join("6.json").exists());
+
+    // What nobody runs is still told, without a change.
+    let seen = at_rest(&tetrapod::engine::Places::inside(&root.path().join("data")));
+    let titles: Vec<_> = seen.transfers.iter().map(|one| &*one.title).collect();
+    assert_eq!(titles, ["mine.txt", "other.txt"]);
+    assert_eq!(seen.devices[0].name, "Phone");
+
+    // The one it began goes on, alone.
+    let ada = Desk::at(root, "Ada", |setup| setup.takes_up = only(vec![id])).await;
+    let mut phone = phone.open().await;
+    assert_eq!(say_yes(&mut phone).await, ["other.txt"]);
+    drop(ada);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_that_changed_are_named_after_a_restart_too() {
+    let mut ada = Desk::behind_a_firewall(tempdir().unwrap(), "Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let to = ada.know(cable.port).await;
+    cable.cut();
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.engine.post(1, to, vec![path.clone()], true);
+    ada.until("listed", |state| lists(state, 1)).await;
+    fs::write(&path, "changed since").unwrap();
+    cable.mend();
+    say_yes(&mut phone).await;
+    ada.until("it moves", |state| is_in(state, &Phase::Moving))
+        .await;
+    cable.cut();
+    ada.waits(Wait::Cut).await;
+    let ada = Desk::behind_a_firewall(ada.stop(), "Ada").await;
+    assert_eq!(ada.state.transfers[0].renewed, ["a.txt"]);
 }

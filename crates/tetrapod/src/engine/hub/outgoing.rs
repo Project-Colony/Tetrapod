@@ -12,14 +12,15 @@ use crate::engine::outbox::{End, Step};
 use crate::engine::parcel::{Chosen, Listed};
 use crate::engine::progress::{Progress, Speed};
 use crate::engine::send::{Cargo, Errand, Load, News};
-use crate::engine::shelf::{Found, Open, Settled, Waybill};
+use crate::engine::shelf::{Found, Open, Settled, Shelf, TakeUp, Waybill};
 use crate::engine::state::{
-    Count, Direction, Event, FailedFile, Fate, Peer, Phase, Standing, Transfer, Wait,
+    Count, Event, FailedFile, Fate, Parcel, Peer, Phase, Standing, Transfer, Wait,
 };
 use crate::engine::stop::Stop;
-use crate::engine::{manifest, send};
+use crate::engine::{manifest, parcel, rest};
+use std::collections::HashMap;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::mpsc;
@@ -35,6 +36,9 @@ pub(super) struct Trip {
     settled: Settled,
     /// What the device still waits for after a cut.
     open: Option<Open>,
+    /// The last try that got to the device was cut while its user was asked. If
+    /// the answer was yes, nobody here knows it, and the device waits.
+    is_unsure: bool,
     /// In memory only, for the next try.
     pin: Option<String>,
     /// How many files had arrived before this try.
@@ -45,6 +49,9 @@ pub(super) struct Trip {
 /// The try that goes on now.
 pub(super) struct Running {
     stop: Stop,
+    /// Why the transfer ends, when somebody stopped it. A try that was already
+    /// cut goes on for a moment, to tell the device: it does not end there.
+    stopped: Option<Failure>,
     pins: mpsc::UnboundedSender<String>,
     pub(super) progress: Arc<Progress>,
     pub(super) speed: Speed,
@@ -64,30 +71,85 @@ impl Trip {
             chosen: chosen.clone(),
             files: self.files.clone(),
             open: self.open.clone(),
+            renewed: Vec::new(),
         })
     }
 
-    /// The bytes that arrived, and those of all the files that the device takes.
     fn weigh(&self) -> Count {
-        let mut weight = Count::default();
-        for (place, file) in self.files.iter().enumerate() {
-            if self.settled.done.contains(&place) {
-                weight.done += file.bytes;
-            }
-            if !self.settled.declined.contains(&place) {
-                weight.total += file.bytes;
-            }
-        }
-        weight
+        self.settled.weigh(&self.files)
+    }
+
+    /// The numbers that the parcel of the window gave to what this one carries.
+    fn items(&self) -> impl Iterator<Item = u64> {
+        let chosen = match &self.cargo {
+            Cargo::Files(chosen) => chosen.as_slice(),
+            Cargo::Text(_) => &[],
+        };
+        chosen.iter().filter_map(|one| one.item)
     }
 }
 
 impl Hub {
     pub(super) fn send_parcel(&mut self, to: Fingerprint) {
-        let went = self.parcel.chosen();
-        if let Some(Wait::Away) = self.send(to, Cargo::Files(went.clone()), None, false) {
-            self.parcel.went(&went, Fate::Parked);
+        let all = self.parcel.chosen();
+        let going = self.going();
+        let is_going = |one: &Chosen| {
+            let mut above = one.path.ancestors().filter_map(|path| going.get(path));
+            above.any(|devices| devices.contains(&&to))
+        };
+        // Two clicks in a row send once.
+        let left: Vec<_> = all.iter().filter(|one| !is_going(one)).cloned().collect();
+        if left.is_empty() {
+            return;
         }
+        if let Some(id) = self.unfinished(&to, &left) {
+            return self.send_again(id);
+        }
+        if let Some(Wait::Away) = self.send(to, Cargo::Files(left), None, false) {
+            self.parcel.went(&all, Fate::Parked);
+        }
+    }
+
+    /// The transfer that ended before all of these had arrived there.
+    fn unfinished(&self, to: &Fingerprint, chosen: &[Chosen]) -> Option<u64> {
+        let trips = self.trips.iter().rev();
+        let mut trips = trips.filter(|trip| trip.peer.fingerprint == *to);
+        let trip = trips.find(|trip| {
+            let is_over = !self.outbox.has(trip.id);
+            is_over && trip.items().eq(chosen.iter().filter_map(|one| one.item))
+        })?;
+        let transfer = self.transfers.iter().find(|one| one.id == trip.id)?;
+        (!transfer.is_whole()).then_some(trip.id)
+    }
+
+    /// What is on its way or waits to be, with the devices that it goes to.
+    fn going(&self) -> HashMap<&Path, Vec<&Fingerprint>> {
+        let mut going: HashMap<_, Vec<_>> = HashMap::new();
+        for trip in &self.trips {
+            if let Cargo::Files(chosen) = &trip.cargo
+                && self.outbox.has(trip.id)
+            {
+                for one in chosen {
+                    let devices = going.entry(one.path.as_path()).or_default();
+                    devices.push(&trip.peer.fingerprint);
+                }
+            }
+        }
+        going
+    }
+
+    /// The parcel for the window, which says of each item where it goes already.
+    pub(super) fn shown_parcel(&self) -> Parcel {
+        let mut parcel = self.parcel.shown();
+        if parcel.items.is_empty() {
+            return parcel;
+        }
+        let going = self.going();
+        for item in &mut parcel.items {
+            let above = item.path.ancestors().filter_map(|path| going.get(path));
+            item.going_to = above.flatten().copied().cloned().collect();
+        }
+        parcel
     }
 
     pub(super) fn send_text(&mut self, to: Fingerprint, text: String) {
@@ -95,7 +157,8 @@ impl Hub {
     }
 
     pub(super) fn post(&mut self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>, later: bool) {
-        let chosen = paths.into_iter().map(|path| Chosen { item: None, path });
+        let paths = parcel::distinct(paths).into_iter();
+        let chosen = paths.map(|path| Chosen { item: None, path });
         self.send(to, Cargo::Files(chosen.collect()), Some(ticket), later);
     }
 
@@ -123,11 +186,17 @@ impl Hub {
         let now = SystemTime::now();
         let title = match &cargo {
             Cargo::Text(text) => text.chars().take(200).collect(),
-            Cargo::Files(_) => String::new(),
+            // Until it is listed.
+            Cargo::Files(chosen) => rest::first_name(chosen),
         };
         self.transfers.push(Transfer {
             ticket,
-            ..outgoing(id, peer.clone(), &cargo, title, wait)
+            title,
+            text: match &cargo {
+                Cargo::Text(text) => Some(text.clone()),
+                Cargo::Files(_) => None,
+            },
+            ..Transfer::to(id, peer.clone(), wait)
         });
         self.trips.push(Trip {
             id,
@@ -137,12 +206,13 @@ impl Hub {
             files: Vec::new(),
             settled: Settled::default(),
             open: None,
+            is_unsure: false,
             pin: None,
             had: 0,
             running: None,
         });
         self.outbox.add(id, to, wait, now, now);
-        self.put_on_shelf(id);
+        self.keep_on_shelf(id, Shelf::begin);
         if wait == Wait::Away {
             self.list_waiting(id);
         }
@@ -150,44 +220,39 @@ impl Hub {
     }
 
     /// Takes in what the last run left.
-    pub(super) fn read_shelf(&mut self) {
-        let (found, failures) = self.shelf.read();
-        for why in failures {
+    pub(super) fn read_shelf(&mut self, which: &TakeUp) {
+        self.read_unclosed();
+        let left = self.shelf.read(which);
+        for why in left.failures {
             self.tell(Event::Trouble(why));
         }
+        self.next_id = left.last_id + 1;
         let now = SystemTime::now();
-        for Found {
-            id,
-            waybill,
-            settled,
-        } in found
-        {
-            let has_begun = waybill.open.is_some() || !settled.done.is_empty();
-            let wait = if has_begun { Wait::Cut } else { Wait::Away };
-            let cargo = Cargo::Files(waybill.chosen);
-            let first = waybill.files.first();
-            let title = first.map(|file| file.sent_as.clone()).unwrap_or_default();
+        for found in left.found {
+            let mut transfer = rest::waiting(&found);
+            let Found {
+                id,
+                waybill,
+                settled,
+            } = found;
             let peer = waybill.to;
-            let mut transfer = outgoing(id, peer.clone(), &cargo, title, wait);
+            let wait = transfer.wait().unwrap_or(Wait::Away);
             self.outbox
                 .add(id, peer.fingerprint.clone(), wait, waybill.since, now);
+            transfer.kept_until = self.outbox.kept_until(id);
             let trip = Trip {
                 id,
                 peer,
-                cargo,
+                cargo: Cargo::Files(waybill.chosen),
                 since: waybill.since,
                 had: settled.done.len(),
                 files: waybill.files,
                 settled,
                 open: waybill.open,
+                is_unsure: false,
                 pin: None,
                 running: None,
             };
-            transfer.files.total = trip.files.len() as u64;
-            transfer.files.done = trip.settled.done.len() as u64;
-            transfer.bytes = trip.weigh();
-            transfer.kept_until = self.outbox.kept_until(id);
-            self.next_id = self.next_id.max(id + 1);
             let is_empty = trip.files.is_empty();
             // A stranger is not on the radar, and may never come back: the user
             // hears that this one did not arrive, and decides.
@@ -244,10 +309,27 @@ impl Hub {
     }
 
     fn put_on_shelf(&mut self, id: u64) {
-        if let Some(waybill) = self.trip(id).and_then(Trip::waybill) {
-            let written = self.shelf.write(id, &waybill);
-            self.report(written);
+        self.keep_on_shelf(id, Shelf::write);
+    }
+
+    fn keep_on_shelf(&mut self, id: u64, write: fn(&Shelf, u64, &Waybill) -> Result<(), Failure>) {
+        let Some(mut waybill) = self.trip(id).and_then(Trip::waybill) else {
+            return;
+        };
+        if let Some(transfer) = self.transfer(id) {
+            waybill.renewed = transfer.renewed.clone();
         }
+        let is_first = !self.shelf.has(id);
+        let written = write(&self.shelf, id, &waybill);
+        if let Some(transfer) = self.transfer(id) {
+            match &written {
+                Ok(()) => transfer.unkept = None,
+                Err(why) if is_first => transfer.unkept = Some(why.clone()),
+                // What was written before is still there.
+                Err(_) => {}
+            }
+        }
+        self.report(written);
     }
 
     fn mark(&mut self, id: u64, settled: &Settled) {
@@ -262,6 +344,7 @@ impl Hub {
 
     /// Does what the outbox says it is time for.
     pub(super) fn step(&mut self) {
+        self.say_goodbyes();
         if !self.outbox.is_waiting() {
             return;
         }
@@ -285,6 +368,9 @@ impl Hub {
                 .find(|(one, _)| one == device)
                 .and_then(|(_, last)| *last)
         };
+        let waiting = self.trips.iter().filter(|trip| trip.running.is_none());
+        let heard = waiting.filter(|trip| answered(&trip.peer.fingerprint) > Some(trip.since));
+        let heard: Vec<u64> = heard.map(|trip| trip.id).collect();
         for step in self.outbox.steps(SystemTime::now(), answered) {
             match step {
                 Step::Leave(id) => self.leave(id),
@@ -305,6 +391,7 @@ impl Hub {
             let until = self.outbox.kept_until(id).filter(|_| wait.is_some());
             if let Some(transfer) = self.transfer(id) {
                 transfer.kept_until = until;
+                transfer.was_heard |= heard.contains(&id);
                 if let Some(wait) = wait {
                     transfer.phase = Phase::Waiting(wait);
                 }
@@ -333,7 +420,10 @@ impl Hub {
         let Some(at) = self.trips.iter().position(|trip| trip.id == id) else {
             return;
         };
-        let addresses = self.addresses_of(&self.trips[at].peer.fingerprint);
+        let to = self.trips[at].peer.fingerprint.clone();
+        let addresses = self.addresses_of(&to);
+        let own = self.trips[at].open.iter();
+        let open = own.chain(self.unclosed_at(&to)).cloned().collect();
         let trip = &mut self.trips[at];
         trip.had = trip.settled.done.len();
         let stop = Stop::default();
@@ -341,6 +431,7 @@ impl Hub {
         let (pins, typed_pins) = mpsc::unbounded_channel();
         trip.running = Some(Running {
             stop: stop.clone(),
+            stopped: None,
             pins,
             progress: progress.clone(),
             speed: Speed::default(),
@@ -350,12 +441,12 @@ impl Hub {
             id,
             identity: self.identity.clone(),
             me,
-            to: trip.peer.fingerprint.clone(),
+            to,
             addresses,
             cargo: trip.cargo.clone(),
             files: trip.files.clone(),
             settled: trip.settled.clone(),
-            open: trip.open.clone(),
+            open,
             pin: trip.pin.clone(),
             pins: typed_pins,
             progress,
@@ -387,7 +478,7 @@ impl Hub {
         }
         let (to, settled) = (trip.peer.fingerprint.clone(), trip.settled.clone());
         self.outbox.add(id, to, Wait::Turn, now, now);
-        self.put_on_shelf(id);
+        self.keep_on_shelf(id, Shelf::begin);
         self.mark(id, &settled);
         if let Some(transfer) = self.transfer(id) {
             transfer.phase = Phase::Waiting(Wait::Turn);
@@ -418,29 +509,19 @@ impl Hub {
     }
 
     pub(super) fn stop_sending(&mut self, id: u64, why: Failure) {
-        let Some(trip) = self.trip(id) else {
-            return;
-        };
-        if let Some(running) = &trip.running {
-            running.stop.now(why);
-        } else if self.outbox.wait(id).is_some() {
-            self.close_there(id);
-            self.outbox.remove(id);
-            self.over(id, Err(why));
-        }
-    }
-
-    /// Nobody will finish what was cut: the device must not wait for it.
-    fn close_there(&mut self, id: u64) {
         let Some(trip) = self.trips.iter_mut().find(|trip| trip.id == id) else {
             return;
         };
-        let Some(open) = trip.open.take() else {
-            return;
-        };
-        let (identity, to) = (self.identity.clone(), trip.peer.fingerprint.clone());
-        self.goodbyes
-            .spawn(async move { send::close_open(&identity, &to, &open).await });
+        if let Some(running) = &mut trip.running {
+            // A parcel that is cut when Tetrapod is closed goes on another day.
+            if why != Failure::Closed {
+                running.stopped.get_or_insert(why.clone());
+            }
+            running.stop.now(why);
+        } else if self.outbox.wait(id).is_some() {
+            self.outbox.remove(id);
+            self.over(id, Err(why));
+        }
     }
 
     /// The parcels that wait for a device no longer do.
@@ -503,6 +584,9 @@ impl Hub {
                 if let Some(running) = trip.running.as_mut().filter(|_| answered) {
                     running.address = Some(address);
                 }
+                if let Some(transfer) = self.transfer(id) {
+                    transfer.was_heard |= answered;
+                }
             }
             News::Open(open) => {
                 let has_begun = open.is_some();
@@ -511,6 +595,9 @@ impl Hub {
                     // Before the first mark, which is a place in this list.
                     self.put_on_shelf(id);
                     self.welcomed(at);
+                } else {
+                    let device = trip.peer.fingerprint.clone();
+                    self.all_closed_at(&device);
                 }
             }
             News::FileSent(place) => {
@@ -567,25 +654,38 @@ impl Hub {
 
     /// A try is over. The outbox says whether there will be another one.
     fn try_over(&mut self, at: usize, result: Result<(), Failure>) {
+        let id = self.trips[at].id;
+        let was_asking = self.trip_phase(id) == Some(&Phase::Asking);
         let trip = &mut self.trips[at];
-        let id = trip.id;
         let Some(running) = trip.running.take() else {
             return;
         };
+        // What arrived has arrived. Anything else ends as the user wants.
+        let result = match (result, running.stopped) {
+            (Err(_), Some(why)) => Err(why),
+            (result, _) => result,
+        };
+        trip.is_unsure = match &result {
+            Err(Failure::Cut | Failure::NoAnswer) => was_asking && running.address.is_some(),
+            Err(Failure::Busy | Failure::Unreachable | Failure::SomeoneElse) => trip.is_unsure,
+            _ => false,
+        };
+        let is_unsure = trip.is_unsure;
         let peer = trip.peer.clone();
         let is_text_read = matches!(trip.cargo, Cargo::Text(_)) && result.is_ok();
         let has_moved = trip.settled.done.len() > trip.had;
         if matches!(result, Err(Failure::WrongPin)) {
             trip.pin = None;
         }
-        let is_open_there = trip.open.is_some();
+        let is_open = trip.open.is_some();
+        let has_old = self.unclosed_at(&peer.fingerprint).next().is_some();
         let standing = self.standing(&peer.fingerprint, &peer.name);
         let end = End {
             result: &result,
             is_known: matches!(standing, Standing::Known(_)),
-            has_begun: has_moved || is_open_there || running.progress.bytes() > 0,
+            has_begun: has_moved || is_open || running.progress.bytes() > 0,
             has_moved,
-            is_open_there,
+            is_open_there: is_open || has_old || is_unsure,
         };
         // It stays on the shelf for the next time.
         if result == Err(Failure::Closed) {
@@ -608,9 +708,7 @@ impl Hub {
                 transfer.phase = Phase::Waiting(wait);
                 transfer.kept_until = kept_until;
             }
-            if let Some(Cargo::Files(went)) = self.trip(id).map(|trip| trip.cargo.clone())
-                && wait == Wait::Away
-            {
+            if let Some(Cargo::Files(went)) = self.trip(id).map(|trip| trip.cargo.clone()) {
                 self.parcel.went(&went, Fate::Parked);
             }
             return;
@@ -624,43 +722,41 @@ impl Hub {
     /// Nothing more is tried for this parcel.
     fn over(&mut self, id: u64, result: Result<(), Failure>) {
         self.shelf.clear(id);
-        let was_cancelled = result == Err(Failure::Cancelled);
+        // The device that stopped it waits for nothing.
+        let was_stopped_there = result == Err(Failure::CancelledByPeer);
+        if let Some(trip) = self.trips.iter_mut().find(|trip| trip.id == id)
+            && let Some(open) = trip.open.take()
+            && !was_stopped_there
+        {
+            let to = trip.peer.fingerprint.clone();
+            self.leave_unclosed(to, open);
+        }
         if let Some(transfer) = self.transfer(id) {
             transfer.kept_until = None;
+            transfer.unkept = None;
         }
         self.finish(id, result);
         let is_whole = self.transfer(id).is_some_and(|sent| sent.is_whole());
         if let Some(Cargo::Files(went)) = self.trip(id).map(|trip| trip.cargo.clone()) {
             if is_whole {
                 self.parcel.went(&went, Fate::Sent);
-            } else if was_cancelled {
+            } else if !self.goes_elsewhere(&went) {
                 self.parcel.came_back(&went);
             }
         }
     }
-}
 
-/// A transfer that has not left yet.
-fn outgoing(id: u64, peer: Peer, cargo: &Cargo, title: String, wait: Wait) -> Transfer {
-    Transfer {
-        id,
-        direction: Direction::Sending,
-        peer,
-        title,
-        text: match cargo {
-            Cargo::Text(text) => Some(text.clone()),
-            Cargo::Files(_) => None,
-        },
-        files: Count::default(),
-        bytes: Count::default(),
-        speed: None,
-        silent: None,
-        phase: Phase::Waiting(wait),
-        failures: Vec::new(),
-        folder: None,
-        received: Vec::new(),
-        renewed: Vec::new(),
-        kept_until: None,
-        ticket: None,
+    /// Whether another device gets a part of these.
+    fn goes_elsewhere(&self, went: &[Chosen]) -> bool {
+        let mut going = self.trips.iter().filter(|trip| self.outbox.has(trip.id));
+        going.any(|trip| {
+            let mut items = trip.items();
+            items.any(|item| went.iter().any(|one| one.item == Some(item)))
+        })
+    }
+
+    fn trip_phase(&self, id: u64) -> Option<&Phase> {
+        let transfer = self.transfers.iter().find(|one| one.id == id);
+        transfer.map(|transfer| &transfer.phase)
     }
 }

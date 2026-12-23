@@ -31,6 +31,7 @@ mod parcel;
 mod progress;
 mod receive;
 mod report;
+mod rest;
 mod send;
 pub mod settings;
 mod shelf;
@@ -43,8 +44,10 @@ pub use fingerprint::Fingerprint;
 pub use known::Accept;
 pub use landing::RESERVE;
 pub use receive::MOST_FILES;
+pub use rest::at_rest;
 pub use send::LONGEST_MESSAGE;
 pub use settings::{Door, Settings, USUAL_PORT};
+pub use shelf::TakeUp;
 pub use state::{Event, State};
 
 use computer::Computer;
@@ -138,6 +141,8 @@ pub struct Setup {
     /// this computer on is in the settings.
     pub others_port: u16,
     pub computer: Arc<dyn Computer>,
+    /// The parcels of the last run to go on with.
+    pub takes_up: TakeUp,
 }
 
 impl Setup {
@@ -148,6 +153,7 @@ impl Setup {
             patience: Patience::default(),
             others_port: USUAL_PORT,
             computer,
+            takes_up: TakeUp::All,
         }
     }
 }
@@ -305,15 +311,17 @@ impl Engine {
         self.order(Command::Clear);
     }
 
-    /// Sends the parcel as it is now. It stays there, for another device. When a
-    /// known device is away, it waits for it on the disk.
+    /// Sends the parcel as it is now, without what is on its way to this device
+    /// already. It stays there, for another device. When a known device is away,
+    /// it waits for it on the disk.
     pub fn send(&self, to: Fingerprint) {
         self.order(Command::Send(to));
     }
 
     /// Sends these files, whatever the parcel holds. Their transfer has the
     /// number `ticket`, which the caller chooses. With `later`, they are in the
-    /// outbox before anybody is asked, even for a device that is there.
+    /// outbox before anybody is asked, even for a device that is there: when it
+    /// is listed, [`state::Transfer::unkept`] says whether that worked.
     pub fn post(&self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>, later: bool) {
         self.order(Command::Post {
             ticket,

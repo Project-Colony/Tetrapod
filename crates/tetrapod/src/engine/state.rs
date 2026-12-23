@@ -184,7 +184,7 @@ pub struct Parcel {
 pub enum Fate {
     #[default]
     Ready,
-    /// It waits for a device that is away.
+    /// It waits for a device: one that is away or busy, or that was cut.
     Parked,
     /// All of it has arrived somewhere.
     Sent,
@@ -197,6 +197,13 @@ impl Parcel {
 
     pub fn bytes(&self) -> u64 {
         self.items.iter().map(|item| item.bytes).sum()
+    }
+
+    /// The files that are not already on their way to `device`.
+    pub fn files_for(&self, device: &Fingerprint) -> u64 {
+        let items = self.items.iter();
+        let left = items.filter(|item| !item.going_to.contains(device));
+        left.map(|item| item.files).sum()
     }
 
     pub fn is_counting(&self) -> bool {
@@ -216,6 +223,9 @@ pub struct Item {
     /// The two numbers above still grow.
     pub counting: bool,
     pub left_out: Arc<[LeftOut]>,
+    /// The devices that get it already, now or when they can: it does not leave
+    /// twice.
+    pub going_to: Vec<Fingerprint>,
 }
 
 /// Something in a folder that will not be sent.
@@ -310,9 +320,38 @@ pub struct Transfer {
     pub kept_until: Option<SystemTime>,
     /// The number that [`super::Engine::post`] was given.
     pub ticket: Option<u64>,
+    /// The device has answered since this was given to it.
+    pub was_heard: bool,
+    /// Why it is not on the disk, although it should be: it is lost if Tetrapod
+    /// ends before it arrives.
+    pub unkept: Option<Failure>,
 }
 
 impl Transfer {
+    /// One that goes out, and has not left yet.
+    pub fn to(id: u64, peer: Peer, wait: Wait) -> Self {
+        Self {
+            id,
+            direction: Direction::Sending,
+            peer,
+            title: String::new(),
+            text: None,
+            files: Count::default(),
+            bytes: Count::default(),
+            speed: None,
+            silent: None,
+            phase: Phase::Waiting(wait),
+            failures: Vec::new(),
+            folder: None,
+            received: Vec::new(),
+            renewed: Vec::new(),
+            kept_until: None,
+            ticket: None,
+            was_heard: false,
+            unkept: None,
+        }
+    }
+
     pub fn is_over(&self) -> bool {
         matches!(self.phase, Phase::Done | Phase::Stopped(_))
     }
@@ -328,6 +367,11 @@ impl Transfer {
     /// Something goes on between the two devices.
     pub fn is_running(&self) -> bool {
         !self.is_over() && self.wait().is_none()
+    }
+
+    /// It waits, and it is nowhere else than in memory.
+    pub fn ends_with_us(&self) -> bool {
+        self.wait().is_some() && (self.text.is_some() || self.unkept.is_some())
     }
 
     /// How many files the other device did not want, once it is over.
@@ -384,8 +428,8 @@ pub enum Wait {
     Cut,
     /// The device receives something else.
     Busy,
-    /// The device still waits for the rest of what was cut, and takes nothing
-    /// else until its user closes that.
+    /// The device still waits for the rest of something that was cut, and takes
+    /// nothing else until its user closes that.
     Stuck,
     /// The device no longer listens to this computer, after wrong PINs.
     Blocked,
@@ -474,27 +518,15 @@ mod tests {
 
     #[test]
     fn progress_ends_at_one_and_never_divides_by_zero() {
+        let peer = Peer {
+            fingerprint: Fingerprint::parse(&"A".repeat(64)).unwrap(),
+            name: "Phone".into(),
+            kind: Kind::Phone,
+        };
         let mut transfer = Transfer {
-            id: 1,
-            direction: Direction::Sending,
-            peer: Peer {
-                fingerprint: Fingerprint::parse(&"A".repeat(64)).unwrap(),
-                name: "Phone".into(),
-                kind: Kind::Phone,
-            },
-            title: String::new(),
-            text: None,
-            files: Count::default(),
-            bytes: Count { done: 0, total: 0 },
             speed: Some(0),
-            silent: None,
             phase: Phase::Moving,
-            failures: Vec::new(),
-            folder: None,
-            received: Vec::new(),
-            renewed: Vec::new(),
-            kept_until: None,
-            ticket: None,
+            ..Transfer::to(1, peer, Wait::Turn)
         };
         assert_eq!((transfer.part_done(), transfer.time_left()), (0.0, None));
         transfer.bytes = Count {

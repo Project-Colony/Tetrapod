@@ -95,6 +95,7 @@ pub fn item(id: u64, name: &str, files: u64, bytes: u64) -> Item {
         bytes,
         counting: false,
         left_out: [].into(),
+        going_to: Vec::new(),
     }
 }
 
@@ -132,6 +133,8 @@ pub fn sending() -> Transfer {
         renewed: Vec::new(),
         kept_until: None,
         ticket: None,
+        was_heard: false,
+        unkept: None,
     }
 }
 

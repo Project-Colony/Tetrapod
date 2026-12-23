@@ -6,6 +6,7 @@ use super::files;
 use super::hub::{Note, Notes};
 use super::state::{Fate, Item, LeftOut, Parcel, WhyLeftOut};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,26 @@ pub fn why_not_read(error: &io::Error) -> Failure {
     }
 }
 
+fn whole(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.into())
+}
+
+/// Each of `paths` once, and none that is inside another: the same file would
+/// leave twice, under two names.
+pub fn distinct(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let paths: Vec<PathBuf> = paths.iter().map(|path| whole(path)).collect();
+    let all: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut taken = HashSet::new();
+    let mut distinct = Vec::new();
+    for path in &paths {
+        let is_inside = path.ancestors().skip(1).any(|above| all.contains(above));
+        if !is_inside && taken.insert(path) {
+            distinct.push(path.clone());
+        }
+    }
+    distinct
+}
+
 /// The parcel being prepared.
 #[derive(Default)]
 pub struct Preparing {
@@ -176,10 +197,7 @@ impl Preparing {
     /// Adds a file or a folder and starts to count it. What is already in the
     /// parcel, alone or inside a folder of it, is not added twice.
     fn add_one(&mut self, path: &Path, notes: &Notes) {
-        let path = match std::path::absolute(path) {
-            Ok(path) => path,
-            Err(_) => path.into(),
-        };
+        let path = whole(path);
         if self
             .entries
             .iter()
@@ -203,6 +221,7 @@ impl Preparing {
                 bytes: 0,
                 counting: true,
                 left_out: Arc::new([]),
+                going_to: Vec::new(),
             },
             count: count.clone(),
         });
@@ -473,5 +492,29 @@ mod tests {
 
         parcel.remove(shown.items[0].id);
         assert_eq!(parcel.shown().files(), 1);
+    }
+
+    #[test]
+    fn paths_that_overlap_leave_once() {
+        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        #[cfg(windows)]
+        let paths = |all: &[&str]| {
+            paths(all)
+                .iter()
+                .map(|path| whole(path))
+                .collect::<Vec<_>>()
+        };
+        let chosen = [
+            "/a/Dir/b/c",
+            "/a/Dir",
+            "/a/Dir/x",
+            "/a/Dir 2",
+            "/a/x",
+            "/a/x",
+        ];
+        assert_eq!(
+            distinct(paths(&chosen)),
+            paths(&["/a/Dir", "/a/Dir 2", "/a/x"])
+        );
     }
 }

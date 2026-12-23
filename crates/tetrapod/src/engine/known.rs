@@ -5,7 +5,7 @@ use super::failure::Failure;
 use super::files;
 use super::fingerprint::Fingerprint;
 use super::link::{self, Link};
-use super::state::Kind;
+use super::state::{Kind, Standing};
 use localsend::util::filename;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -83,6 +83,12 @@ impl Known {
         (Self { path, devices }, failure)
     }
 
+    /// The list as it is now, for somebody who changes nothing.
+    pub fn look(path: PathBuf) -> Self {
+        let devices = files::load(&path).ok().flatten().unwrap_or_default();
+        Self { path, devices }
+    }
+
     pub fn all(&self) -> &[KnownDevice] {
         &self.devices
     }
@@ -96,6 +102,17 @@ impl Known {
     /// A device the user has exchanged with, not only typed the address of.
     pub fn trusted(&self, fingerprint: &Fingerprint) -> Option<&KnownDevice> {
         self.get(fingerprint).filter(|device| !device.typed)
+    }
+
+    /// What the user decided about a device that calls itself `name`.
+    pub fn standing(&self, fingerprint: &Fingerprint, name: &str) -> Standing {
+        let known = self.trusted(fingerprint);
+        if self.is_imitation(fingerprint, name) {
+            return Standing::Impostor {
+                known_as: known.map(|device| device.name.clone()),
+            };
+        }
+        known.map_or(Standing::Unknown, |device| Standing::Known(device.accept))
     }
 
     /// Whether `name` belongs to a known device and this is another one: a

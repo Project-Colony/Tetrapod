@@ -348,6 +348,8 @@ impl Hub {
             renewed: Vec::new(),
             kept_until: None,
             ticket: None,
+            was_heard: true,
+            unkept: None,
         });
         self.receiving.push(Receiving {
             id,

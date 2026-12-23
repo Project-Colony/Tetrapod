@@ -1,10 +1,12 @@
 //! The engine itself: one task that owns everything and hears about everything
 //! through channels. The rest of the work happens in tasks that report to it.
 //!
-//! `radar` finds devices, `outgoing` sends, `incoming` receives, `awake` keeps
-//! the computer from sleeping meanwhile.
+//! `radar` finds devices, `outgoing` sends, `closing` tells the devices what will
+//! not be finished, `incoming` receives, `awake` keeps the computer from sleeping
+//! meanwhile.
 
 mod awake;
+mod closing;
 mod incoming;
 mod outgoing;
 mod radar;
@@ -32,6 +34,7 @@ use super::{
     sleep,
 };
 use awake::Lock;
+use closing::Goodbye;
 use futures_util::StreamExt;
 use incoming::{Pending, Receiving};
 use localsend::discovery::DiscoveryEvent;
@@ -87,6 +90,11 @@ pub enum Note {
         files: Vec<Listed>,
     },
     Awake(Option<Awake>),
+    /// Whether a device heard that the rest of a transfer will not come.
+    Goodbye {
+        session: String,
+        was_heard: bool,
+    },
     Arrived {
         transfer: u64,
         file: String,
@@ -159,6 +167,7 @@ struct Hub {
     /// When each of them leaves.
     outbox: Outbox,
     shelf: Shelf,
+    unclosed: Vec<Goodbye>,
     lock: Lock,
     /// The tasks that tell a device its transfer is over.
     goodbyes: JoinSet<()>,
@@ -188,6 +197,7 @@ pub async fn run(
         patience,
         others_port,
         computer,
+        takes_up,
     } = setup;
     let (notes, mut inbox) = mpsc::unbounded_channel();
     let mut parcel = Preparing::default();
@@ -277,6 +287,7 @@ pub async fn run(
         receiving: Vec::new(),
         transfers: Vec::new(),
         trips: Vec::new(),
+        unclosed: Vec::new(),
         lock: Lock::default(),
         goodbyes: JoinSet::new(),
         next_id: 1,
@@ -288,7 +299,7 @@ pub async fn run(
         state,
         events,
     };
-    hub.read_shelf();
+    hub.read_shelf(&takes_up);
     let sleeping = hub.listen_to_sleep();
     hub.open().await;
     hub.search(false).await;
@@ -308,7 +319,11 @@ impl Hub {
         loop {
             self.step();
             self.mind_sleep();
-            self.show();
+            // Thousands of small files say something each. The window needs only
+            // what came of all of them.
+            if self.inbox.is_empty() {
+                self.show();
+            }
             let is_busy = self.is_busy();
             let is_waiting = self.outbox.is_waiting();
             tokio::select! {
@@ -399,6 +414,7 @@ impl Hub {
             Command::SetAccept(device, accept) => self.set_accept(&device, accept),
             Command::Forget(device) => {
                 self.forget_waiting(&device);
+                self.all_closed_at(&device);
                 let forgotten = self.known.forget(&device);
                 self.report(forgotten);
             }
@@ -419,6 +435,7 @@ impl Hub {
             Note::Sending { id, news } => self.sending_news(id, news),
             Note::Listed { id, files } => self.listed(id, files),
             Note::Awake(lock) => self.awake(lock),
+            Note::Goodbye { session, was_heard } => self.goodbye_said(&session, was_heard),
             Note::Arrived {
                 transfer,
                 file,
@@ -726,13 +743,7 @@ impl Hub {
     }
 
     fn standing(&self, fingerprint: &Fingerprint, name: &str) -> Standing {
-        let known = self.known.trusted(fingerprint);
-        if self.known.is_imitation(fingerprint, name) {
-            return Standing::Impostor {
-                known_as: known.map(|device| device.name.clone()),
-            };
-        }
-        known.map_or(Standing::Unknown, |device| Standing::Known(device.accept))
+        self.known.standing(fingerprint, name)
     }
 
     /// Adds `peer` to the known devices, or changes how it is accepted. `None`
@@ -815,7 +826,7 @@ impl Hub {
             search: self.radar.search,
             devices: self.devices(),
             unencrypted: self.radar.unencrypted(),
-            parcel: self.parcel.shown(),
+            parcel: self.shown_parcel(),
             request: self.request.as_ref().map(Pending::shown),
             transfers: self.transfers.clone(),
             firewall: self.firewall_help(),
@@ -920,6 +931,11 @@ impl Hub {
             }
         }
         while let Ok(Some(_)) = timeout_at(end, self.goodbyes.join_next()).await {}
+        while let Ok(note) = self.inbox.try_recv() {
+            if let Note::Goodbye { session, was_heard } = note {
+                self.goodbye_said(&session, was_heard);
+            }
+        }
         if let Some(listener) = self.listener.take() {
             let handle = listener.handle.clone();
             drop(listener);

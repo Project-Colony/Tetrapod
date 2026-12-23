@@ -246,7 +246,7 @@ pub fn what(transfer: &Transfer) -> String {
     let all = files(transfer.files.total);
     if transfer.text.is_some() {
         t("a_text").to_string()
-    } else if transfer.files.total == 1 && !transfer.title.is_empty() {
+    } else if transfer.files.total <= 1 && !transfer.title.is_empty() {
         transfer.title.clone()
     } else if part(transfer).is_some() {
         let done = number(transfer.files.done);

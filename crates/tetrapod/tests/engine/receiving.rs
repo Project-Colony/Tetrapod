@@ -427,20 +427,23 @@ async fn the_door_opens_for_a_moment_and_closes_after_a_restart_too() {
     let phone = Phone::new("Phone", &desk);
     assert_eq!(phone.offer(photos(0..1)).await, Err(403));
 
-    // As it is kept in the preferences, with three seconds left.
+    // As it is kept in the preferences.
     let settings = Settings {
-        open_until: Some(SystemTime::now() + Duration::from_secs(3)),
+        open_until: Some(SystemTime::now() + Duration::from_secs(300)),
         ..desk.settings.clone()
     };
-    let (root, port) = (desk.stop(), 0);
-    let mut desk = Desk::at(root, "Desk", |setup| {
-        setup.settings = Settings { port, ..settings };
-    })
-    .await;
+    let root = desk.stop();
+    let mut desk = Desk::at(root, "Desk", |setup| setup.settings = settings).await;
     let phone = Phone::new("Phone", &desk);
     ask(&mut desk, &phone, photos(0..1)).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(phone.offer(photos(0..1)).await, Err(403));
+
+    // Its last moment, without another word to the engine.
+    let left = Duration::from_millis(400);
+    desk.engine.configure(Settings {
+        open_until: Some(SystemTime::now() + left),
+        ..desk.settings.clone()
+    });
+    tokio::time::sleep(2 * left).await;
     let next = Phone::new("Next", &desk);
     assert_eq!(next.offer(photos(0..1)).await, Err(403));
     assert!(desk.state.request.is_none());

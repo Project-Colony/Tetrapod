@@ -702,6 +702,8 @@ mod tests {
         assert!(!can_complete(&old));
     }
 
+    // Windows gives the date of a folder to the next one that has its name.
+    #[cfg(unix)]
     #[test]
     fn another_folder_with_the_same_path_is_not_completed() {
         let desk = desk();

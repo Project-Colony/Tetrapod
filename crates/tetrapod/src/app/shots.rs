@@ -573,6 +573,7 @@ fn shots_of_the_transfers() {
         });
         let partly = Transfer {
             title: "Camera".to_string(),
+            received: vec!["/home/ada/Téléchargements/Camera".into()],
             files: Count {
                 done: 310,
                 total: 312,

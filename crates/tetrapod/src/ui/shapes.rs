@@ -269,7 +269,10 @@ pub fn arm(
     }
 }
 
-/// A document on its way. `strength` is 0 when it cannot be seen.
+/// The size of a document.
+pub const SHEET: Size = Size::new(22.0, 28.0);
+
+/// A document. `strength` is 0 when it cannot be seen.
 pub fn document(frame: &mut Frame, look: &Look, at: Point, turn: f32, scale: f32, strength: f32) {
     let sheet = mix(look.ground, look.accent, strength);
     let ink = mix(look.ground, look.surface, strength);
@@ -282,7 +285,7 @@ pub fn document(frame: &mut Frame, look: &Look, at: Point, turn: f32, scale: f32
     frame.with_save(|frame| {
         frame.translate(Vector::new(at.x, at.y));
         frame.rotate(turn);
-        let size = Size::new(22.0 * scale, 28.0 * scale);
+        let size = SHEET * scale;
         let corner = Point::new(-size.width / 2.0, -size.height / 2.0);
         let page = Path::rounded_rectangle(corner, size, border::radius(3.0 * scale));
         frame.fill(&page, sheet);

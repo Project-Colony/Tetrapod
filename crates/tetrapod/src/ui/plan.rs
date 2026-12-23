@@ -251,9 +251,9 @@ impl Plan {
             Point::new(0.0, self.window.height - links.height),
             links,
         ));
-        if !self.narrow {
-            // The card of a request.
-            let size = Size::new(self.card_width(false), 140.0 * self.text);
+        // The card of a request. A small window has no place to keep for it.
+        let size = Size::new(self.card_width(false), 140.0 * self.text);
+        if !self.narrow || self.window.height - self.words.height > 3.0 * size.height {
             taken.push(Rectangle::new(
                 Point::new(
                     self.window.width - right - size.width,
@@ -334,6 +334,23 @@ mod tests {
                     assert!(taken.x + taken.width <= card, "{width} by {height}");
                     assert!(taken.x >= 0.0);
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn a_request_covers_no_device_in_a_narrow_window() {
+        with_globals(|| {
+            for (width, height) in [(400.0, 700.0), (640.0, 700.0), (760.0, 1200.0)] {
+                let plan = plan(width, height);
+                let (right, bottom) = plan.card_margins();
+                let size = Size::new(plan.card_width(false), 140.0);
+                let corner = Point::new(width - right - size.width, height - bottom - size.height);
+                let card = Rectangle::new(corner, size);
+                let seats = plan.seats();
+                assert!(seats.len() >= 3, "{width} by {height}");
+                let covered = |seat: &Point| plan.taken(*seat).intersects(&card);
+                assert!(!seats.iter().any(covered), "{width} by {height}");
             }
         });
     }

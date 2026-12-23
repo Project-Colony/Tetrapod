@@ -9,7 +9,7 @@ use crate::ui::fit::measure;
 use crate::ui::look::mix;
 use crate::ui::plan::{CENTRE, NAME_GAP};
 use crate::ui::press::{Disc, Press};
-use crate::ui::shapes::{self, Edge, Portrait, Ring};
+use crate::ui::shapes::{self, Edge, Portrait, Ring, SHEET};
 use crate::ui::sky::{Sky, Travel, Trip};
 use crate::ui::{Look, Plan};
 use crate::wording;
@@ -104,29 +104,40 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
     let detail = details.find(|text| fits(text, 12.0, look.typo.regular, 1.72 * radius));
     // The outline is half outside of the circle.
     let half = radius + plan.px(4.0);
+    // Without the name, a number alone would say nothing: a document is above.
+    let sheet = (name.is_none() && is_link).then(|| plan.px(SHEET.height));
     // The words lead to the list, as a link does.
-    let underline = detail.as_deref().filter(|_| is_link).map(|text| {
+    let link = detail.as_deref().filter(|_| is_link).map(|text| {
         let size =
             |size: f32, font, text: &str| measure(text, font, look.px(size).round(), f32::MAX);
         let detail = size(12.0, look.typo.regular, text);
-        let above = name.as_ref().map_or(0.0, |_| {
-            size(17.0, look.typo.bold, t("this_computer")).height + look.px(4.0)
+        let above = sheet.unwrap_or_else(|| {
+            let name = size(17.0, look.typo.bold, t("this_computer"));
+            name.height
         });
-        let bottom = half + (above + detail.height) / 2.0;
-        let corner = Point::new(half - detail.width / 2.0, bottom);
-        Rectangle::new(corner, Size::new(detail.width, look.px(1.0)))
+        let tall = above + look.px(4.0) + detail.height;
+        let corner = Point::new(half - detail.width / 2.0, half + tall / 2.0);
+        let underline = Rectangle::new(corner, Size::new(detail.width, look.px(1.0)));
+        let sheet = sheet.map(|height| Point::new(half, half - (tall - height) / 2.0));
+        (underline, sheet)
     });
     let line = mix(look.surface, over.muted, 0.6);
     let detail = detail.map(|text| words(&over, text, 12.0, over.muted));
-    let content = column![name, detail]
+    let content = column![]
+        .push(sheet.map(|height| space().height(height)))
+        .push(name)
+        .push(detail)
         .spacing(look.px(4.0))
         .align_x(Horizontal::Center);
     let awake = app.dragging;
     let scale = plan.scale;
     let press = Press::new(content, move |frame, status| {
         shapes::centre(frame, &look, scale, status, awake);
-        if let Some(underline) = underline {
+        if let Some((underline, sheet)) = link {
             frame.fill_rectangle(underline.position(), underline.size(), line);
+            if let Some(at) = sheet {
+                shapes::document(frame, &look, at, 0.0, scale, 1.0);
+            }
         }
     })
     .id(HERE)

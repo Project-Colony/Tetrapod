@@ -94,6 +94,10 @@ impl Shelf {
         let mut ids: Vec<u64> = entries
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
+                // A crash in the middle of a write.
+                if path.extension()? == "tmp" {
+                    let _ = fs::remove_file(&path);
+                }
                 let is_waybill = path.extension()? == "json";
                 path.file_stem()?
                     .to_str()?
@@ -269,6 +273,7 @@ mod tests {
         shelf.write(1, &waybill(1)).unwrap();
         fs::write(folder.path().join("2.json"), "{").unwrap();
         fs::write(folder.path().join("notes.txt"), "").unwrap();
+        fs::write(folder.path().join("1.tmp"), "{").unwrap();
         let (found, failures) = shelf.read();
         assert_eq!(found.len(), 1);
         let aside = folder.path().join("2.damaged");
@@ -279,6 +284,7 @@ mod tests {
             }]
         );
         assert!(aside.exists());
+        assert!(!folder.path().join("1.tmp").exists());
         assert_eq!(shelf.read().1, [], "told once");
     }
 }

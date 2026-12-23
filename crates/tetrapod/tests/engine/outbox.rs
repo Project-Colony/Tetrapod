@@ -437,7 +437,12 @@ async fn a_parcel_that_waits_can_be_taken_back() {
     ada.send(&to, vec![path.clone()]).await;
     ada.waits(Wait::Away).await;
     let outbox = ada.root.path().join("data/outbox");
-    let kept = || fs::read_dir(&outbox).unwrap().count();
+    // Not the copy of a file that is being written again.
+    let kept = || {
+        let files = fs::read_dir(&outbox).unwrap().map(|file| file.unwrap());
+        let is_kept = |file: &fs::DirEntry| file.path().extension().is_some_and(|it| it != "tmp");
+        files.filter(is_kept).count()
+    };
     assert_eq!(kept(), 1);
     ada.engine.cancel(ada.state.transfers[0].id);
     let over = ada.finished().await;

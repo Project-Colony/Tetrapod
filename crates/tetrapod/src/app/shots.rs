@@ -585,7 +585,7 @@ fn shots_of_preferences_and_english() {
             state
         };
         let state = || english(behind_a_firewall(demo::calm()));
-        // The picture of the README.
+        // These two are in assets/screenshots.
         let mut busy = english(demo::busy());
         if let Some(request) = &mut busy.request {
             request.from.name = "Laptop".to_string();

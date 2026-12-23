@@ -14,10 +14,32 @@ network, without an account or a server in between. It speaks the LocalSend
 protocol (v2), so a phone that has the LocalSend app, 1.18 or newer, needs
 nothing else. Tetrapod is a separate project from LocalSend.
 
-> **Status:** 0.1.0 is not released yet. It is written for Linux first. CI also
-> builds it and runs its tests on Windows and macOS.
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a real desktop
+> or with a phone so far. The tests send, refuse, cut and forge transfers between
+> two copies of the engine on one machine, and draw every screen without a
+> display. They run on Linux and Windows for each pull request, and on macOS after
+> the merge. On Linux the finished program has also been run whole in a sandbox,
+> where it exchanged files with LocalSend's own command line (1.19.1) in both
+> directions, with stand-ins for the desktop, the notifications and the icon
+> beside the clock. Pictures of its screens were drawn on an NVIDIA card. Not
+> tried yet: a real phone, a real firewall, the file picker, the notifications of
+> a real desktop, a file copied in a real file manager.
 
-![The radar: this computer in the middle, files on their way to a phone, and a laptop that asks to send photos.zip](assets/screenshot.png)
+![The radar: this computer in the middle, files on their way to a phone, and a laptop that asks to send photos.zip](assets/screenshots/radar.png)
+
+## Why Tetrapod
+
+A phone and a computer that both have the
+[LocalSend](https://localsend.org) app can already exchange files. Tetrapod
+replaces the computer's side only, and differs on these points:
+
+- It looks for firewalld, a firewall common on Linux, and says when it probably
+  hides the computer. LocalSend 1.19 does not say it
+  ([open request](https://github.com/localsend/localsend/issues/3172)).
+- A stranger that takes the name of a device you know is shown in red, because
+  devices are told apart by their certificate.
+- Devices, files and progress are on one screen: you click the device, and its
+  ring fills.
 
 ## What it does
 
@@ -39,8 +61,16 @@ nothing else. Tetrapod is a separate project from LocalSend.
   a known one is shown in red, and is always asked about, even if it is a known
   device itself. Names that look the same because they use letters of another
   alphabet count as the same name.
+- Shows, when nobody is found, what to check and three other ways to search.
 - On Linux, keeps receiving when the window is closed, with an icon beside the
   clock, and can start with the session (Preferences, General).
+
+![No device found: a warning about the firewall, what to do on the phone, and links to search again, add an address or search further](assets/screenshots/nobody.png)
+
+A click on the program's name opens Preferences: who can send, the folder and the
+size limit, the known devices, the port, the start with the session, the Colony
+themes, text size, high contrast, a dyslexia-friendly font, reduced motion, and
+English or French.
 
 What a sender cannot do: write outside the folder, whatever the name it sends;
 fill the disk (the transfer stops when less than 1 GB would stay free, which is
@@ -52,21 +82,20 @@ Received files are never opened or unpacked.
 
 To receive, other devices must reach port 53317 in TCP and UDP. With firewalld,
 Tetrapod shows the commands that open it for your local network only, and those
-that undo them. It does not run them.
+that undo them. It does not run them. They cover IPv4. For another firewall, open
+the port by hand.
 
 ### Limits
 
 - Files dropped on the window are ignored under Wayland, because iced 0.14 does
-  not report them. The window says so. Dropping works under X11, Windows and
-  macOS.
+  not report them. The window says so. X11, Windows and macOS report them,
+  which was tested only with simulated events.
 - The icon beside the clock, the notifications and the start with the session
   exist on Linux only. Without the icon, closing the window quits.
 - Hyprland, Sway and niri do not read the autostart folder by themselves.
   Preferences then shows the line to add to their configuration.
-- A transfer that was cut starts again from the beginning. The protocol cannot
-  resume it.
-- Not tried yet with a phone. The tests exchange files with LocalSend's own
-  command line, 1.19.1, in both directions.
+- A transfer that was cut starts again from the beginning. Files that had
+  arrived whole stay, and the second time they get another name.
 - The window needs Vulkan, Metal or DirectX 12. Without them it is drawn by the
   processor, because iced leaves shapes out with OpenGL. `WGPU_BACKEND` overrides
   this.
@@ -74,7 +103,8 @@ that undo them. It does not run them.
 ## Installation
 
 There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page.
+[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
+the first release, build it from source.
 
 ### Build from source
 

@@ -173,6 +173,7 @@ pub(crate) enum Command {
         ticket: u64,
         to: Fingerprint,
         paths: Vec<PathBuf>,
+        later: bool,
     },
     SendAgain(u64),
     Hurry(u64),
@@ -311,9 +312,15 @@ impl Engine {
     }
 
     /// Sends these files, whatever the parcel holds. Their transfer has the
-    /// number `ticket`, which the caller chooses.
-    pub fn post(&self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>) {
-        self.order(Command::Post { ticket, to, paths });
+    /// number `ticket`, which the caller chooses. With `later`, they are in the
+    /// outbox before anybody is asked, even for a device that is there.
+    pub fn post(&self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>, later: bool) {
+        self.order(Command::Post {
+            ticket,
+            to,
+            paths,
+            later,
+        });
     }
 
     /// Sends what is left of a finished transfer: all of it when nothing had

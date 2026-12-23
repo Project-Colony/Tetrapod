@@ -917,7 +917,7 @@ fn shots_of_preferences_and_english() {
             state
         };
         let state = || english(behind_a_firewall(demo::calm()));
-        // These two are in assets/screenshots.
+        // The first three are in assets/screenshots.
         let mut busy = english(demo::busy());
         if let Some(request) = &mut busy.request {
             request.from.name = "Laptop".to_string();
@@ -927,6 +927,11 @@ fn shots_of_preferences_and_english() {
         }
         shot(app(busy), "english");
         shot(app(behind_a_firewall(demo::alone())), "english-nobody");
+        let mut parked = english(waiting(Wait::Cut, 5, true));
+        parked.parcel.fate = Fate::Parked;
+        let phone = Panel::Device(demo::fingerprint(PHONE));
+        parked.me.name = "desk".to_string();
+        shot(opened(parked, phone), "english-waiting");
         shot(opened(state(), Panel::Firewall), "english-firewall");
         shot(reported(state()), "english-report");
         shot(preferences(app(state()), 3, &[]), "english-preferences");

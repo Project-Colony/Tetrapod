@@ -5,13 +5,16 @@
 //! listens beside it. The system lets go of both when the process ends, however
 //! it ends.
 
+use crate::terminal::End;
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::timeout;
 
@@ -25,25 +28,102 @@ pub enum Order {
     /// The window, with these files and folders in the parcel. Whole paths: the
     /// running program is in another folder.
     Add(Vec<OsString>),
+    /// Sends files to the known device of this name, and tells the terminal how
+    /// it goes. `later` only puts them in the outbox.
+    Send {
+        to: String,
+        files: Vec<OsString>,
+        later: bool,
+    },
+    /// What the program does now.
+    Status { json: bool },
+}
+
+impl Order {
+    /// Whether a terminal waits for the answer. The others are for the window.
+    pub fn is_for_a_terminal(&self) -> bool {
+        matches!(self, Self::Send { .. } | Self::Status { .. })
+    }
+}
+
+/// What a terminal hears.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reply {
+    /// How far it is now.
+    News(String),
+    /// The last thing it hears.
+    End { code: u8, text: String },
+}
+
+/// The way back to the terminal of an order. Does nothing for the orders that
+/// have none.
+#[derive(Debug, Clone)]
+pub struct Line(UnboundedSender<Reply>);
+
+impl Line {
+    pub fn open() -> (Self, UnboundedReceiver<Reply>) {
+        let (replies, heard) = mpsc::unbounded_channel();
+        (Self(replies), heard)
+    }
+
+    pub fn say(&self, text: String) {
+        let _ = self.0.send(Reply::News(text));
+    }
+
+    pub fn end(&self, end: End, text: String) {
+        let code = end as u8;
+        let _ = self.0.send(Reply::End { code, text });
+    }
+
+    /// The terminal no longer listens.
+    pub fn is_gone(&self) -> bool {
+        self.0.is_closed()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Asked {
+    pub order: Order,
+    pub line: Line,
 }
 
 pub enum Claim {
     /// This is the only one. It gets the orders of the next launches.
     First(Orders),
-    /// Another one runs and has taken the order.
-    Handed,
+    /// Another one runs and has taken the order. It may have something to say.
+    Handed(Replies),
+    /// One that a terminal started runs, and has no window. It ends by itself.
+    Busy,
+}
+
+/// What the running program answers.
+pub struct Replies {
+    runtime: tokio::runtime::Runtime,
+    lines: Box<dyn AsyncBufRead + Unpin>,
+}
+
+impl Iterator for Replies {
+    type Item = Reply;
+
+    /// Waits for the next one. `None` when the program ended.
+    fn next(&mut self) -> Option<Reply> {
+        let mut line = String::new();
+        let read = self.lines.read_line(&mut line);
+        self.runtime.block_on(read).ok()?;
+        serde_json::from_str(&line).ok()
+    }
 }
 
 /// The orders of later launches. The place is held as long as the process runs.
-pub struct Orders(UnboundedReceiver<Order>);
+pub struct Orders(UnboundedReceiver<Asked>);
 
 impl Orders {
-    pub async fn next(&mut self) -> Option<Order> {
+    pub async fn next(&mut self) -> Option<Asked> {
         self.0.recv().await
     }
 
     /// For `iced::Task::run`.
-    pub fn stream(self) -> impl Stream<Item = Order> + Send + 'static {
+    pub fn stream(self) -> impl Stream<Item = Asked> + Send + 'static {
         futures_util::stream::unfold(self, |mut orders| async {
             Some((orders.next().await?, orders))
         })
@@ -69,21 +149,29 @@ pub fn claim(folder: &Path, order: &Order) -> io::Result<Claim> {
         system::take(folder)?
     };
     let Some(place) = place else {
-        runtime.block_on(async {
+        let handed = runtime.block_on(async {
             timeout(PATIENCE, hand(folder, order))
                 .await
                 .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
         })?;
-        return Ok(Claim::Handed);
+        return Ok(handed.map_or(Claim::Busy, |lines| {
+            Claim::Handed(Replies { runtime, lines })
+        }));
     };
     let (orders, received) = mpsc::unbounded_channel();
+    let desk = Reception {
+        orders,
+        has_window: !order.is_for_a_terminal(),
+    };
     std::thread::Builder::new()
         .name("orders".to_string())
-        .spawn(move || runtime.block_on(system::listen(place, orders)))?;
+        .spawn(move || runtime.block_on(system::listen(place, desk)))?;
     Ok(Claim::First(Orders(received)))
 }
 
-async fn hand(folder: &Path, order: &Order) -> io::Result<()> {
+/// Gives the rest of the conversation, `None` when the running program has no
+/// window for the order.
+async fn hand(folder: &Path, order: &Order) -> io::Result<Option<Box<dyn AsyncBufRead + Unpin>>> {
     let stream = loop {
         match system::connect(folder).await {
             Ok(stream) => break stream,
@@ -98,18 +186,29 @@ async fn hand(folder: &Path, order: &Order) -> io::Result<()> {
     stream.flush().await?;
     let mut answer = String::new();
     stream.read_line(&mut answer).await?;
-    if answer == TAKEN {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::InvalidData.into())
+    match &*answer {
+        TAKEN => Ok(Some(Box::new(stream))),
+        BUSY => Ok(None),
+        _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
 const TAKEN: &str = "taken\n";
+const BUSY: &str = "busy\n";
 
-/// Reads one order and says it was taken.
-async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, orders: &UnboundedSender<Order>) {
+/// Where the orders of later launches go.
+#[derive(Clone)]
+struct Reception {
+    orders: UnboundedSender<Asked>,
+    /// Without one, only a terminal can be served.
+    has_window: bool,
+}
+
+/// Reads one order and says it was taken, then writes what there is to say to a
+/// terminal.
+async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, reception: Reception) {
     let mut stream = BufReader::new(stream);
+    let (back, replies) = Line::open();
     let exchange = async {
         let mut line = Vec::new();
         (&mut stream)
@@ -117,23 +216,59 @@ async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, orders: &UnboundedS
             .read_until(b'\n', &mut line)
             .await?;
         let order: Order = serde_json::from_slice(&line)?;
-        // Closed only when the program ends: the launch is then not answered.
-        if orders.send(order).is_ok() {
-            stream.write_all(TAKEN.as_bytes()).await?;
-            stream.flush().await?;
-        }
-        io::Result::Ok(())
+        let is_waited = order.is_for_a_terminal();
+        let answer = if !is_waited && !reception.has_window {
+            BUSY
+        } else if reception.orders.send(Asked { order, line: back }).is_ok() {
+            TAKEN
+        } else {
+            // Closed only when the program ends: the launch is not answered.
+            return Ok(false);
+        };
+        stream.write_all(answer.as_bytes()).await?;
+        stream.flush().await?;
+        io::Result::Ok(is_waited)
     };
     match timeout(PATIENCE, exchange).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(true)) => talk(stream, replies).await,
+        Ok(Ok(false)) => {}
         Ok(Err(error)) => tracing::warn!("an order could not be read: {error}"),
         Err(_) => tracing::warn!("a launch said nothing"),
     }
 }
 
+/// Writes the replies until the last one, or until the terminal is gone: the
+/// other end of its line then says so.
+async fn talk(
+    mut stream: BufReader<impl AsyncRead + AsyncWrite + Unpin>,
+    mut replies: UnboundedReceiver<Reply>,
+) {
+    let mut nothing = [0];
+    loop {
+        let reply = tokio::select! {
+            reply = replies.recv() => reply,
+            // A terminal says nothing more, so this is its end.
+            _ = stream.read(&mut nothing) => return,
+        };
+        let Some(reply) = reply else {
+            return;
+        };
+        let is_last = matches!(reply, Reply::End { .. });
+        let written = async {
+            let mut line = serde_json::to_vec(&reply)?;
+            line.push(b'\n');
+            stream.write_all(&line).await?;
+            stream.flush().await
+        };
+        if written.await.is_err() || is_last {
+            return;
+        }
+    }
+}
+
 #[cfg(unix)]
 mod system {
-    use super::{Order, UnboundedSender, answer};
+    use super::{Reception, answer};
     use std::fs::{self, File, TryLockError};
     use std::io;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -177,10 +312,13 @@ mod system {
         }))
     }
 
-    pub async fn listen(place: Place, orders: UnboundedSender<Order>) {
-        while !orders.is_closed() {
+    pub async fn listen(place: Place, reception: Reception) {
+        while !reception.orders.is_closed() {
             match place.listener.accept().await {
-                Ok((stream, _)) => answer(stream, &orders).await,
+                // A terminal can wait for hours: the others are heard meanwhile.
+                Ok((stream, _)) => {
+                    tokio::spawn(answer(stream, reception.clone()));
+                }
                 Err(error) => {
                     tracing::warn!("a launch could not be heard: {error}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -196,7 +334,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use super::{Order, UnboundedSender, answer};
+    use super::{Reception, answer};
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::io;
     use std::path::Path;
@@ -228,8 +366,8 @@ mod system {
         }
     }
 
-    pub async fn listen(mut place: Place, orders: UnboundedSender<Order>) {
-        while !orders.is_closed() {
+    pub async fn listen(mut place: Place, reception: Reception) {
+        while !reception.orders.is_closed() {
             // The next one before this one is served, so that the name is never
             // free.
             let next = match place.pipe.connect().await {
@@ -239,7 +377,7 @@ mod system {
             match next {
                 Ok(next) => {
                     let pipe = std::mem::replace(&mut place.pipe, next);
-                    answer(pipe, &orders).await;
+                    tokio::spawn(answer(pipe, reception.clone()));
                 }
                 Err(error) => {
                     tracing::warn!("a launch could not be heard: {error}");
@@ -266,11 +404,17 @@ mod tests {
             panic!("nobody was there")
         };
         let files = vec!["/home/ada/a b.txt".into(), "/home/ada/é\n.txt".into()];
-        assert!(matches!(claim(Order::Add(files.clone())), Claim::Handed));
-        assert!(matches!(claim(Order::Show), Claim::Handed));
+        assert!(matches!(claim(Order::Add(files.clone())), Claim::Handed(_)));
+        assert!(matches!(claim(Order::Show), Claim::Handed(_)));
 
-        assert_eq!(orders.0.blocking_recv(), Some(Order::Add(files)));
-        assert_eq!(orders.0.blocking_recv(), Some(Order::Show));
+        assert_eq!(
+            orders.0.blocking_recv().map(|asked| asked.order),
+            Some(Order::Add(files))
+        );
+        assert_eq!(
+            orders.0.blocking_recv().map(|asked| asked.order),
+            Some(Order::Show)
+        );
     }
 
     #[cfg(unix)]
@@ -291,7 +435,10 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         let name = Order::Add(vec![OsString::from_vec(vec![b'/', 0xFF, b'x'])]);
         claim(folder.path(), &name).unwrap();
-        assert_eq!(orders.0.blocking_recv(), Some(name));
+        assert_eq!(
+            orders.0.blocking_recv().map(|asked| asked.order),
+            Some(name)
+        );
 
         // Noise does not stop it from listening.
         use std::io::Write;
@@ -299,7 +446,10 @@ mod tests {
         noise.write_all(b"{\"Delete\": 1}\n").unwrap();
         drop(noise);
         claim(folder.path(), &Order::Show).unwrap();
-        assert_eq!(orders.0.blocking_recv(), Some(Order::Show));
+        assert_eq!(
+            orders.0.blocking_recv().map(|asked| asked.order),
+            Some(Order::Show)
+        );
     }
 
     #[cfg(unix)]
@@ -310,5 +460,65 @@ mod tests {
         lock.lock().unwrap();
         let error = claim(folder.path(), &Order::Show).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    fn to_phone() -> Order {
+        Order::Send {
+            to: "Phone".to_string(),
+            files: vec!["/a".into()],
+            later: false,
+        }
+    }
+
+    #[test]
+    fn a_terminal_hears_of_its_order_while_others_are_served() {
+        let folder = tempfile::tempdir().unwrap();
+        let claim = |order| claim(folder.path(), &order).unwrap();
+        let Claim::First(mut orders) = claim(Order::Show) else {
+            panic!("nobody was there")
+        };
+        let Claim::Handed(mut replies) = claim(to_phone()) else {
+            panic!("it has a window and serves terminals")
+        };
+        let asked = orders.0.blocking_recv().unwrap();
+        assert_eq!(asked.order, to_phone());
+        assert!(matches!(claim(Order::Show), Claim::Handed(_)));
+        asked.line.say("half".to_string());
+        asked.line.end(End::Partly, "a\nb".to_string());
+        assert_eq!(replies.next(), Some(Reply::News("half".to_string())));
+        let end = Reply::End {
+            code: 4,
+            text: "a\nb".to_string(),
+        };
+        assert_eq!(replies.next(), Some(end));
+        assert_eq!(replies.next(), None);
+
+        // Ctrl+C in the terminal.
+        let Claim::Handed(replies) = claim(to_phone()) else {
+            panic!("again")
+        };
+        assert_eq!(orders.0.blocking_recv().unwrap().order, Order::Show);
+        let asked = orders.0.blocking_recv().unwrap();
+        assert!(!asked.line.is_gone());
+        drop(replies);
+        let start = std::time::Instant::now();
+        while !asked.line.is_gone() {
+            assert!(start.elapsed() < Duration::from_secs(5), "nobody noticed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn one_without_a_window_says_so_and_still_serves_terminals() {
+        let folder = tempfile::tempdir().unwrap();
+        let claim = |order| claim(folder.path(), &order).unwrap();
+        let Claim::First(mut orders) = claim(to_phone()) else {
+            panic!("nobody was there")
+        };
+        assert!(matches!(claim(Order::Show), Claim::Busy));
+        assert!(matches!(claim(Order::Add(vec!["/a".into()])), Claim::Busy));
+        let status = Order::Status { json: true };
+        assert!(matches!(claim(status.clone()), Claim::Handed(_)));
+        assert_eq!(orders.0.blocking_recv().unwrap().order, status);
     }
 }

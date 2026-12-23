@@ -260,6 +260,7 @@ fn aside(app: &App) -> Option<Line> {
     }
     // Said before the first try, which would do nothing.
     let is_idle = state.parcel.items.is_empty() && state.transfers.is_empty();
+    let is_idle = is_idle && app.picked.is_empty();
     (!app.can_drop && is_idle && !needs_room(app)).then(|| Line::new(Tone::Plain, t("no_drop")))
 }
 

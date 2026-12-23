@@ -1,8 +1,9 @@
-//! The command line: the window, `tetrapod send FILE...` and the options.
+//! The command line: the window, `send`, `status` and the options.
 
 use crate::NAME;
 use crate::i18n::t_with;
 use crate::instance::Order;
+use crate::terminal::USAGE;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,6 +16,8 @@ enum Command {
     Help,
     /// `send` without a file.
     NoFile,
+    /// `--to` or `--later` without the name of a device.
+    NoName,
     Unknown(String),
 }
 
@@ -28,24 +31,51 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
         Some("--background") => Command::Launch(Order::Run),
         Some("-V" | "--version") => return Command::Version,
         Some("-h" | "--help") => return Command::Help,
-        Some("send") => {
-            // After `--`, a name can look like an option.
-            let is_marked = arguments.next_if(|next| next == "--").is_some();
-            let files: Vec<OsString> = arguments.collect();
-            let option = files
-                .iter()
-                .find(|file| !is_marked && file.to_string_lossy().starts_with('-'));
-            return match option {
-                Some(option) => Command::Unknown(option.to_string_lossy().into_owned()),
-                None if files.is_empty() => Command::NoFile,
-                None => Command::Launch(Order::Add(files)),
-            };
+        Some("send") => return parse_send(arguments),
+        Some("status") => {
+            let json = arguments.next_if(|next| next == "--json").is_some();
+            Command::Launch(Order::Status { json })
         }
         _ => return Command::Unknown(first.to_string_lossy().into_owned()),
     };
     match arguments.next() {
         Some(extra) => Command::Unknown(extra.to_string_lossy().into_owned()),
         None => command,
+    }
+}
+
+/// `send FILE...`, with `--to NAME` and `--later` anywhere. After `--`, a name
+/// can look like an option.
+fn parse_send(mut arguments: impl Iterator<Item = OsString>) -> Command {
+    let mut files = Vec::new();
+    let mut to = None;
+    let mut later = false;
+    let mut is_marked = false;
+    while let Some(argument) = arguments.next() {
+        let text = argument.to_string_lossy();
+        if is_marked || !text.starts_with('-') {
+            files.push(argument);
+            continue;
+        }
+        match &*text {
+            "--" => is_marked = true,
+            "--later" => later = true,
+            "--to" => match arguments.next() {
+                Some(name) => to = Some(name.to_string_lossy().into_owned()),
+                None => return Command::NoName,
+            },
+            text => match text.strip_prefix("--to=") {
+                Some(name) => to = Some(name.to_string()),
+                None => return Command::Unknown(text.to_string()),
+            },
+        }
+    }
+    match to.map(|name| name.trim().to_string()) {
+        Some(name) if name.is_empty() => Command::NoName,
+        None if later => Command::NoName,
+        _ if files.is_empty() => Command::NoFile,
+        Some(to) => Command::Launch(Order::Send { to, files, later }),
+        None => Command::Launch(Order::Add(files)),
     }
 }
 
@@ -66,11 +96,11 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Order, ExitCode
     }
     let wrong = |what: String| {
         eprintln!("{what}\n\n{}", usage());
-        ExitCode::from(2)
+        ExitCode::from(USAGE)
     };
     match command {
         Command::Launch(mut order) => {
-            if let Order::Add(files) = &mut order {
+            if let Order::Add(files) | Order::Send { files, .. } = &mut order {
                 whole_paths(files)?;
             }
             Ok(order)
@@ -84,6 +114,7 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Order, ExitCode
             Err(ExitCode::SUCCESS)
         }
         Command::NoFile => Err(wrong(t_with("send_no_file", &[]))),
+        Command::NoName => Err(wrong(t_with("send_no_name", &[]))),
         Command::Unknown(argument) => Err(wrong(t_with("unknown_argument", &[("arg", &argument)]))),
     }
 }
@@ -175,10 +206,47 @@ mod tests {
         assert_eq!(read_all(&["send"]), Command::NoFile);
         assert_eq!(read_all(&["send", "--"]), Command::NoFile);
         assert_eq!(
-            read_all(&["send", "a", "--to"]),
-            Command::Unknown("--to".into())
+            read_all(&["send", "a", "-t"]),
+            Command::Unknown("-t".into())
         );
         assert_eq!(read_all(&["send", "--", "-x"]), add(&["-x"]));
+
+        let send = |to: &str, files: &[&str], later| {
+            Command::Launch(Order::Send {
+                to: to.to_string(),
+                files: files.iter().map(OsString::from).collect(),
+                later,
+            })
+        };
+        let phone = |later| send("My phone", &["a", "b"], later);
+        assert_eq!(
+            read_all(&["send", "a", "--to", "My phone", "b"]),
+            phone(false)
+        );
+        assert_eq!(
+            read_all(&["send", "--to=My phone", "--later", "a", "b"]),
+            phone(true)
+        );
+        // A name can look like an option too.
+        assert_eq!(
+            read_all(&["send", "--to", "--later", "--", "--to"]),
+            send("--later", &["--to"], false)
+        );
+        for wrong in [
+            &["send", "a", "--to"][..],
+            &["send", "a", "--to="],
+            &["send", "a", "--later"],
+        ] {
+            assert_eq!(read_all(wrong), Command::NoName, "{wrong:?}");
+        }
+        assert_eq!(read_all(&["send", "--to", "x"]), Command::NoFile);
+        let status = |json| Command::Launch(Order::Status { json });
+        assert_eq!(read_all(&["status"]), status(false));
+        assert_eq!(read_all(&["status", "--json"]), status(true));
+        assert_eq!(
+            read_all(&["status", "json"]),
+            Command::Unknown("json".into())
+        );
     }
 
     #[test]

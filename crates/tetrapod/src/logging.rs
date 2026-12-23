@@ -18,7 +18,8 @@ pub fn file_path() -> Option<PathBuf> {
 /// Starts logging, in a file that holds one run and starts empty at each
 /// launch. A desktop launch has no terminal, and a Windows build no console,
 /// so stderr alone would reach nobody. `RUST_LOG` replaces the default filter.
-pub fn init() {
+/// Without `stderr`, a terminal only shows what it asked for.
+pub fn init(stderr: bool) {
     // iced and wgpu are chatty at info, so only their warnings are kept.
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(concat!("warn,", env!("CARGO_CRATE_NAME"), "=info")));
@@ -27,6 +28,7 @@ pub fn init() {
         .with_ansi(false);
 
     match paths::data_dir(NAME).and_then(|dir| File::create(dir.join(FILE))) {
+        Ok(file) if !stderr => builder.with_writer(Mutex::new(file)).init(),
         Ok(file) => builder
             .with_writer(Mutex::new(file).and(std::io::stderr))
             .init(),

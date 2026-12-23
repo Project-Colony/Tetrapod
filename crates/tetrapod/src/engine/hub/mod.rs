@@ -374,7 +374,12 @@ impl Hub {
             Command::Remove(item) => self.parcel.remove(item),
             Command::Clear => self.parcel.clear(),
             Command::Send(to) => self.send_parcel(to),
-            Command::Post { ticket, to, paths } => self.post(ticket, to, paths),
+            Command::Post {
+                ticket,
+                to,
+                paths,
+                later,
+            } => self.post(ticket, to, paths, later),
             Command::SendAgain(id) => self.send_again(id),
             Command::Hurry(id) => self.hurry(id),
             Command::Keep(id) => self.keep_waiting(id),

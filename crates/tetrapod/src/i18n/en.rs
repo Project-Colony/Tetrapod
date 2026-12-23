@@ -4,14 +4,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Usage: {bin} [OPTION]\n       {bin} send FILE...\n       {bin} show\n\n\
-         With no argument, {name} opens its window. With send, the files and\n\
-         folders are ready in the window: choose a device there. When {name}\n\
-         already runs, send and show bring its window forward.\n\n\
+        "Usage: {bin} [OPTION]\n       {bin} show\n       {bin} send FILE...\n       {bin} send --to NAME [--later] FILE...\n       {bin} status [--json]\n\n\
+         With no argument, {name} opens its window. show brings it forward.\n\n\
+         send alone puts the files and folders in the window: choose a device\n\
+         there. With --to, they leave at once for the known device that has this\n\
+         name or this four-character code, and the command ends with the\n\
+         transfer. With --later, it ends at once and the files wait for the\n\
+         device. It works without a window and without a desktop.\n\n\
          Options:\n\
          \x20     --background  Start without a window, to receive files\n\
          \x20 -h, --help        Print this help and exit\n\
-         \x20 -V, --version     Print the version and exit",
+         \x20 -V, --version     Print the version and exit\n\n\
+         Exit codes of send --to: 0 all arrived, 1 failed, 2 refused, 3 device not\n\
+         found, 4 only a part arrived, 5 several devices have this name. 64 is for\n\
+         a wrong command line.",
     ),
     ("unknown_argument", "Unknown argument: {arg}"),
     ("send_no_file", "send needs at least one file or folder."),
@@ -394,7 +400,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("press_all", "send to all {count}"),
     ("press_park", "leave it for later"),
     ("hint_several", "Shift+click picks several"),
-    ("hint_parked", "Sent as soon as {name} is back"),
+    ("hint_parked", "Leaves when {name} is back"),
     (
         "stuck_line",
         "Close the receiving screen on {name}: the rest leaves then.",
@@ -519,10 +525,56 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_parcel_damaged",
         "A waiting transfer cannot be read. It is kept as {path}. Choose its files again and send them.",
     ),
-    ("hint_rest", "The rest leaves as soon as {name} is back"),
+    ("hint_rest", "The rest leaves when {name} is back"),
     ("keep", "Yes"),
     ("others_one", "and {count} more"),
     ("others_many", "and {count} more"),
+    (
+        "send_no_name",
+        "--to needs the name of a device, and --later needs --to.",
+    ),
+    (
+        "instance_busy",
+        "Tetrapod is sending for a terminal. The window opens when it is done.",
+    ),
+    (
+        "terminal_later",
+        "Waiting for {name}. It leaves when the device is there and Tetrapod runs.",
+    ),
+    (
+        "terminal_away",
+        "{name} does not answer. Open LocalSend or Tetrapod there, or add --later.",
+    ),
+    (
+        "terminal_pin",
+        "{name} asks for its PIN. Send from the window of Tetrapod to type it.",
+    ),
+    (
+        "terminal_not_found",
+        "No known device is called {name}. tetrapod status lists them.",
+    ),
+    (
+        "terminal_unknown",
+        "{name} is not a known device: anybody can take this name. Send to it once from the window first.",
+    ),
+    (
+        "terminal_ambiguous",
+        "Several devices are called {name}. Use the code of one of them after --to:",
+    ),
+    (
+        "terminal_closed",
+        "Tetrapod was closed before the end. What had not left is kept for the next time.",
+    ),
+    ("status_open", "Tetrapod is running, port {port}."),
+    (
+        "status_closed",
+        "Tetrapod is running, and nothing can come in.",
+    ),
+    ("status_not_running", "{name} is not running."),
+    ("status_known", "known"),
+    ("status_away", "away"),
+    ("status_unknown", "unknown"),
+    ("about", "{name}: {text}"),
     // Quantities
     ("percent", "{value}%"),
     ("speed", "{size}/s"),

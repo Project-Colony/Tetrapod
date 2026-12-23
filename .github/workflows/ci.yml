@@ -69,7 +69,7 @@ jobs:
 
           code=0
           run --no-such-argument || code=$?
-          [ "$code" -eq 2 ] || { echo "::error::an unknown argument exited $code, expected 2"; exit 1; }
+          [ "$code" -eq 64 ] || { echo "::error::an unknown argument exited $code, expected 64"; exit 1; }
 
           [ -z "$(ls -A "$home")" ] || { echo "::error::a flag wrote to the home folder"; exit 1; }
 

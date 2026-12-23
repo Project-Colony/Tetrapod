@@ -4,7 +4,8 @@
 //! state of the window and what each action does, [`screens`] draws it with the
 //! parts of [`ui`]. [`desktop`] is what happens outside of the window,
 //! [`computer`] what the engine asks of the system, and
-//! [`instance`] is how a later launch reaches the running program.
+//! [`instance`] is how a later launch reaches the running program, and
+//! [`terminal`] what a terminal can ask of it.
 
 pub mod app;
 pub mod cli;
@@ -17,6 +18,7 @@ pub mod logging;
 pub mod places;
 pub mod preferences;
 mod screens;
+pub mod terminal;
 mod ui;
 pub mod wording;
 

@@ -19,6 +19,7 @@ use crate::engine::state::{
 use crate::engine::stop::Stop;
 use crate::engine::{manifest, send};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::mpsc;
@@ -84,30 +85,36 @@ impl Trip {
 impl Hub {
     pub(super) fn send_parcel(&mut self, to: Fingerprint) {
         let went = self.parcel.chosen();
-        if let Some(Wait::Away) = self.send(to, Cargo::Files(went.clone()), None) {
+        if let Some(Wait::Away) = self.send(to, Cargo::Files(went.clone()), None, false) {
             self.parcel.went(&went, Fate::Parked);
         }
     }
 
     pub(super) fn send_text(&mut self, to: Fingerprint, text: String) {
-        self.send(to, Cargo::Text(text.into()), None);
+        self.send(to, Cargo::Text(text.into()), None, false);
     }
 
-    pub(super) fn post(&mut self, ticket: u64, to: Fingerprint, paths: Vec<std::path::PathBuf>) {
+    pub(super) fn post(&mut self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>, later: bool) {
         let chosen = paths.into_iter().map(|path| Chosen { item: None, path });
-        self.send(to, Cargo::Files(chosen.collect()), Some(ticket));
+        self.send(to, Cargo::Files(chosen.collect()), Some(ticket), later);
     }
 
     /// Puts a parcel in the outbox, which it leaves at once when nothing is in
     /// the way. Gives why it may wait.
-    fn send(&mut self, to: Fingerprint, cargo: Cargo, ticket: Option<u64>) -> Option<Wait> {
+    fn send(
+        &mut self,
+        to: Fingerprint,
+        cargo: Cargo,
+        ticket: Option<u64>,
+        later: bool,
+    ) -> Option<Wait> {
         let peer = self.peer(&to)?;
         let devices = self.devices();
         let is_here = devices.iter().any(|one| one.fingerprint == to && one.here);
         // A stranger that left may never come back, so it is tried now or not
         // at all.
         let is_known = matches!(self.standing(&to, &peer.name), Standing::Known(_));
-        let wait = if is_known && !is_here {
+        let wait = if is_known && (later || !is_here) {
             Wait::Away
         } else {
             Wait::Turn
@@ -182,9 +189,15 @@ impl Hub {
             transfer.kept_until = self.outbox.kept_until(id);
             self.next_id = self.next_id.max(id + 1);
             let is_empty = trip.files.is_empty();
+            // A stranger is not on the radar, and may never come back: the user
+            // hears that this one did not arrive, and decides.
+            let is_known = self.known.trusted(&trip.peer.fingerprint).is_some();
             self.trips.push(trip);
             self.transfers.push(transfer);
-            if is_empty {
+            if !is_known {
+                self.outbox.remove(id);
+                self.over(id, Err(Failure::Closed));
+            } else if is_empty {
                 self.list_waiting(id);
             }
         }
@@ -494,8 +507,9 @@ impl Hub {
             News::Open(open) => {
                 let has_begun = open.is_some();
                 trip.open = open;
-                self.put_on_shelf(id);
                 if has_begun {
+                    // Before the first mark, which is a place in this list.
+                    self.put_on_shelf(id);
                     self.welcomed(at);
                 }
             }
@@ -534,7 +548,6 @@ impl Hub {
                 .map(|(name, why)| FailedFile { name, why })
                 .collect();
         }
-        self.put_on_shelf(id);
     }
 
     /// The device took the parcel: the user chose it, and it said yes. One that
@@ -576,6 +589,7 @@ impl Hub {
         };
         // It stays on the shelf for the next time.
         if result == Err(Failure::Closed) {
+            self.put_on_shelf(id);
             self.outbox.remove(id);
             self.finish(id, result);
             return;
@@ -587,6 +601,7 @@ impl Hub {
             transfer.silent = None;
         }
         if let Some(wait) = wait {
+            self.put_on_shelf(id);
             self.journal.note(Past::Waits(wait));
             let kept_until = self.outbox.kept_until(id);
             if let Some(transfer) = self.transfer(id) {

@@ -187,6 +187,25 @@ async fn a_program_that_is_closed_goes_on_the_next_time() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_was_going_to_a_stranger_does_not_wait_for_it_after_a_restart() {
+    let mut ada = Desk::new("Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let to = ada.meet(phone.handle.port()).await.fingerprint;
+    let path = ada.make(&[("a.txt", b"a")]);
+    ada.send(&to, vec![path]).await;
+    let _question = phone.offer().await;
+    let mut ada = Desk::at(ada.stop(), "Ada", |_| {}).await;
+    let over = ada.finished().await;
+    assert_eq!(over.phase, Phase::Stopped(Failure::Closed));
+    assert_eq!(over.title, "a.txt");
+    let nothing = timeout(Duration::from_millis(500), phone.offer()).await;
+    assert!(nothing.is_err(), "a stranger is asked only by the user");
+    ada.engine.send_again(over.id);
+    let (files, _answer) = phone.offer().await;
+    assert_eq!(files[0].file_name, "a.txt");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_parcel_waits_for_a_phone_that_is_away() {
     let mut ada = Desk::new("Ada").await;
     let phone = ReceivingPhone::new("Phone", None).await;
@@ -428,7 +447,7 @@ async fn a_parcel_that_waits_can_be_taken_back() {
         .await;
 
     // Files that were chosen elsewhere, with the number of who asks.
-    ada.engine.post(7, to.clone(), vec![path]);
+    ada.engine.post(7, to.clone(), vec![path], false);
     ada.until("it waits", |state| {
         let mut transfers = state.transfers.iter();
         transfers.any(|one| one.ticket == Some(7) && one.wait() == Some(Wait::Away))

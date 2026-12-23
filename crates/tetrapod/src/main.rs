@@ -1,8 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::process::ExitCode;
+use std::time::Duration;
 use tetrapod::i18n::{self, t};
-use tetrapod::instance::{self, Claim};
+use tetrapod::instance::{self, Claim, Order, Replies};
+use tetrapod::terminal::{self, End, Printer};
 use tetrapod::{app, cli, logging, places};
 
 fn main() -> ExitCode {
@@ -19,18 +21,35 @@ fn main() -> ExitCode {
     without_opengl();
 
     // Before the log, which belongs to the program that runs.
-    let claim = places::runtime_folder().and_then(|folder| instance::claim(&folder, &order));
-    let orders = match claim {
-        Ok(Claim::First(orders)) => orders,
-        Ok(Claim::Handed) => return ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{} ({error})", t("instance_no_answer"));
-            return ExitCode::FAILURE;
+    let mut was_busy = false;
+    let orders = loop {
+        let claim = places::runtime_folder().and_then(|folder| instance::claim(&folder, &order));
+        match claim {
+            Ok(Claim::First(orders)) => break orders,
+            Ok(Claim::Handed(replies)) => return print(replies, order.is_for_a_terminal()),
+            Ok(Claim::Busy) => {
+                if !std::mem::replace(&mut was_busy, true) {
+                    eprintln!("{}", t("instance_busy"));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(error) => {
+                eprintln!("{} ({error})", t("instance_no_answer"));
+                return ExitCode::FAILURE;
+            }
         }
     };
+    if let Order::Status { json } = order {
+        println!("{}", terminal::not_running(json));
+        return ExitCode::SUCCESS;
+    }
 
-    logging::init();
+    logging::init(!order.is_for_a_terminal());
     tracing::info!("{}", cli::VERSION_LINE);
+
+    if order.is_for_a_terminal() {
+        return terminal::run(order, orders);
+    }
 
     // iced panics without one. The desktop can start its programs a little
     // before it accepts windows.
@@ -46,6 +65,23 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Prints what the running program says of an order, for a terminal.
+fn print(replies: Replies, is_waited: bool) -> ExitCode {
+    if !is_waited {
+        return ExitCode::SUCCESS;
+    }
+    let mut printer = Printer::default();
+    for reply in replies {
+        if let Some(code) = printer.print(reply) {
+            return ExitCode::from(code);
+        }
+    }
+    // It was closed meanwhile. What did not leave is in its outbox.
+    printer.clear();
+    eprintln!("{}", t("terminal_closed"));
+    ExitCode::from(End::Failed as u8)
 }
 
 fn has_display() -> bool {

@@ -126,6 +126,11 @@ pub fn files_sent(count: u64) -> String {
     counted("files_sent_one", "files_sent_many", count)
 }
 
+/// "photo.jpg: the file is no longer there."
+pub fn about(name: &str, text: &str) -> String {
+    t_with("about", &[("name", name), ("text", text)])
+}
+
 /// What a list that was cut leaves out.
 pub fn others(count: u64) -> String {
     counted("others_one", "others_many", count)

@@ -143,6 +143,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("kept.json");
         let day = Duration::from_secs(86_400);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut all = vec![
             ("/home/ada/été.jpg".into(), Some(UNIX_EPOCH + day)),
             // From before 1970, or without a date.

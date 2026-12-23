@@ -36,7 +36,7 @@ serde_json = "1.0.157"
 # language setting.
 sys-locale = "0.3.2"
 tetrapod-localsend = { version = "1.19.1", path = "../tetrapod-localsend" }
-tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7.20"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

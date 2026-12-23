@@ -152,7 +152,7 @@ fn nothing<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
 /// To look for them, or to ask someone.
 fn copy_list<'a>(desk: &Desk<'a>, transfer: &Transfer) -> Option<Press<'a, Message>> {
     let lines = transfer.failures.iter();
-    let lines = lines.map(|file| format!("{}: {}", file.name, wording::explain(&file.why)));
+    let lines = lines.map(|file| wording::about(&file.name, &wording::explain(&file.why)));
     let text = lines.collect::<Vec<_>>().join("\n");
     (!text.is_empty()).then(|| outline(&desk.look, t("copy_list"), Some(Message::Copy(text))))
 }

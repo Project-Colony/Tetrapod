@@ -6,14 +6,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Utilisation\u{a0}: {bin} [OPTION]\n              {bin} send FICHIER...\n              {bin} show\n\n\
-         Sans argument, {name} ouvre sa fenêtre. Avec send, les fichiers et\n\
-         dossiers sont prêts dans la fenêtre\u{a0}: choisissez-y un appareil. Quand\n\
-         {name} tourne déjà, send et show ramènent sa fenêtre devant.\n\n\
+        "Utilisation\u{a0}: {bin} [OPTION]\n              {bin} show\n              {bin} send FICHIER...\n              {bin} send --to NOM [--later] FICHIER...\n              {bin} status [--json]\n\n\
+         Sans argument, {name} ouvre sa fenêtre. show la ramène devant.\n\n\
+         send seul met les fichiers et dossiers dans la fenêtre\u{a0}: choisissez-y\n\
+         un appareil. Avec --to, ils partent tout de suite vers l’appareil connu\n\
+         qui a ce nom ou ce code de quatre caractères, et la commande se termine\n\
+         avec le transfert. Avec --later, elle se termine aussitôt et les fichiers\n\
+         attendent l’appareil. Cela marche sans fenêtre et sans bureau.\n\n\
          Options\u{a0}:\n\
          \x20     --background  Démarre sans fenêtre, pour recevoir des fichiers\n\
          \x20 -h, --help        Affiche cette aide et quitte\n\
-         \x20 -V, --version     Affiche la version et quitte",
+         \x20 -V, --version     Affiche la version et quitte\n\n\
+         Codes de fin de send --to\u{a0}: 0 tout est arrivé, 1 échec, 2 refusé,\n\
+         3 appareil introuvable, 4 une partie seulement est arrivée, 5 plusieurs\n\
+         appareils ont ce nom. 64 pour une commande mal écrite.",
     ),
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
     (
@@ -552,6 +558,49 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keep", "Oui"),
     ("others_one", "et {count} autre"),
     ("others_many", "et {count} autres"),
+    (
+        "send_no_name",
+        "--to attend le nom d’un appareil, et --later a besoin de --to.",
+    ),
+    (
+        "instance_busy",
+        "Tetrapod envoie pour un terminal. La fenêtre s’ouvrira ensuite.",
+    ),
+    (
+        "terminal_later",
+        "En attente de {name}. L’envoi partira quand l’appareil sera là et que Tetrapod tournera.",
+    ),
+    (
+        "terminal_away",
+        "{name} ne répond pas. Ouvrez-y LocalSend ou Tetrapod, ou ajoutez --later.",
+    ),
+    (
+        "terminal_pin",
+        "{name} demande son code PIN. Envoyez depuis la fenêtre de Tetrapod pour le taper.",
+    ),
+    (
+        "terminal_not_found",
+        "Aucun appareil connu ne s’appelle {name}. tetrapod status donne la liste.",
+    ),
+    (
+        "terminal_unknown",
+        "{name} n’est pas un appareil connu\u{a0}: n’importe qui peut prendre ce nom. Envoyez-lui d’abord quelque chose depuis la fenêtre.",
+    ),
+    (
+        "terminal_ambiguous",
+        "Plusieurs appareils s’appellent {name}. Donnez le code de l’un d’eux après --to\u{a0}:",
+    ),
+    (
+        "terminal_closed",
+        "Tetrapod a été fermé avant la fin. Ce qui n’était pas parti est gardé pour la prochaine fois.",
+    ),
+    ("status_open", "Tetrapod tourne, port {port}."),
+    ("status_closed", "Tetrapod tourne, et rien ne peut arriver."),
+    ("status_not_running", "{name} ne tourne pas."),
+    ("status_known", "connu"),
+    ("status_away", "absent"),
+    ("status_unknown", "inconnu"),
+    ("about", "{name}\u{a0}: {text}"),
     // Quantities
     ("percent", "{value}\u{a0}%"),
     ("speed", "{size}/s"),

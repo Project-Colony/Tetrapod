@@ -29,8 +29,9 @@ use crate::desktop::{About, Desk, Said};
 use crate::engine::state::{Fate, Offer, Phase, Reception, Request, Standing, Transfer, Wait};
 use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Setup, State, Update};
 use crate::i18n::{t, t_with};
-use crate::instance::{Order, Orders};
+use crate::instance::{Asked, Order, Orders};
 use crate::preferences::{self, Prefs};
+use crate::terminal::{self, Errands};
 use crate::ui::{Look, focus};
 use crate::{NAME, places, screens, wording};
 use colony_ui::theme::{active_palette, effective_accent};
@@ -121,6 +122,8 @@ pub struct App {
     /// The device that the next press on "forget" forgets.
     pub about_to_forget: Option<Fingerprint>,
     pub notice: Option<Notice>,
+    /// What terminals asked for.
+    errands: Errands,
     number: u64,
     pub now: Option<SystemTime>,
 }
@@ -178,7 +181,9 @@ pub enum Message {
     Key(keyboard::Event),
     Desk(Said),
     /// Another launch of the program asks for something.
-    Order(Order),
+    Order(Asked),
+    /// The terminals that wait are told what is new.
+    Terminals,
     Quit,
     /// The same, although a transfer runs.
     QuitNow,
@@ -343,6 +348,30 @@ impl App {
                 self.add(files.into_iter().map(PathBuf::from).collect());
                 self.come_forward()
             }
+            // The first launch is never one of these.
+            Order::Send { .. } | Order::Status { .. } => Task::none(),
+        }
+    }
+
+    /// Another launch asks for something. A terminal gets its answers without
+    /// the window.
+    fn asked(&mut self, asked: Asked) -> Task<Message> {
+        if !asked.order.is_for_a_terminal() {
+            return self.obey(asked.order);
+        }
+        match &self.engine {
+            Some(engine) => self.errands.take(asked, &self.state, engine),
+            None => {
+                let text = t("terminal_closed").to_string();
+                asked.line.end(terminal::End::Failed, text);
+            }
+        }
+        Task::none()
+    }
+
+    fn tell_terminals(&mut self) {
+        if let Some(engine) = &self.engine {
+            self.errands.follow(&self.state, engine, true);
         }
     }
 
@@ -379,7 +408,11 @@ impl App {
             }
             Message::Key(event) => return self.key(event),
             Message::Desk(said) => return self.desk_said(said),
-            Message::Order(order) => return self.obey(order),
+            Message::Order(asked) => return self.asked(asked),
+            Message::Terminals => {
+                self.about_to_forget = about_to_forget;
+                self.tell_terminals();
+            }
             Message::Quit => return self.quit(),
             Message::QuitNow => return self.quit_now(),
             Message::Leave => return self.leave(),
@@ -744,6 +777,7 @@ impl App {
     fn changed(&mut self, state: State) -> Task<Message> {
         let before = std::mem::replace(&mut self.state, state);
         self.forget_picked();
+        self.tell_terminals();
         self.put_draft_away(&before);
         for (device, seat) in self.seats.follow(&self.state) {
             self.tell(|engine| engine.sit(device, seat));
@@ -908,6 +942,7 @@ impl App {
     }
 
     fn finished(&mut self, transfer: &Transfer) -> Task<Message> {
+        self.errands.finished(transfer);
         if cards::has_result(transfer) {
             return Task::none();
         }
@@ -1002,6 +1037,9 @@ impl App {
         ];
         if self.window.is_some() {
             all.push(iced::time::every(self.looks_every()).map(|_| Message::LookAround));
+        }
+        if !self.errands.is_empty() {
+            all.push(iced::time::every(terminal::PULSE).map(|_| Message::Terminals));
         }
         if self.aside != self.aside_goal() {
             all.push(window::frames().map(Message::Frame));

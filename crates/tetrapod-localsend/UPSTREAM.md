@@ -18,6 +18,10 @@ from LocalSend and is not endorsed by it.
 - `src/crypto/cert.rs`, one line: the random numbers for a new key come from
   `rand::rng()`, as rsa 0.10 requires. Upstream uses rsa 0.9, which has an open
   advisory (RUSTSEC-2023-0071).
+- `src/http/client/v2.rs`, one line removed: the client without a certificate no
+  longer accepts invalid ones. Tetrapod only uses it over plain HTTP, to learn
+  whether a device has its encryption switched off, and the tests of the core
+  pass without that line.
 - `Cargo.toml` is rewritten: current versions, the WebRTC dependencies and
   features removed, `http2` and `charset` left out of reqwest because the client
   speaks HTTP/1.1 and reads UTF-8. The library is still called `localsend`.

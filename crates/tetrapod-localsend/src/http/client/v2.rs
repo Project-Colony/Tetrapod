@@ -48,7 +48,6 @@ impl LsHttpClientV2 {
 
         let client = reqwest::Client::builder()
             .use_rustls_tls()
-            .danger_accept_invalid_certs(true)
             .tls_info(true)
             // Same as `create_reqwest_client`: peers are local, never proxy
             // and never redirect.

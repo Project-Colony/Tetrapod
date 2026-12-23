@@ -479,8 +479,11 @@ impl<'a> Page<'a> {
             let usual = Message::UsualFolder(id.clone());
             link(look, t("usual_folder_short"), usual)
         });
-        column![trust::choices(look, Trust::of(accept, now), choose)]
+        let habit = |completes| Message::Habit(id.clone(), completes);
+        column![self.say(t("trust_title"))]
+            .push(trust::choices(look, Trust::of(accept, now), choose))
             .push(left)
+            .push(trust::habit(look, device.completes, habit))
             .push(
                 row![
                     self.say(t_with("own_folder", &[("folder", &folder)])),

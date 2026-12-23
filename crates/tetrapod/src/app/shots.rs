@@ -12,7 +12,7 @@ use crate::engine::state::{
     Because, Count, Direction, Fate, Here, Kind, LeftOut, Odd, Offer, OfferedFile, Peer, Phase,
     Reception, Request, Search, Standing, State, Transfer, Tunnel, Unencrypted, Wait, WhyLeftOut,
 };
-use crate::engine::{Accept, Completes, Door, Event, Failure, Rule, Update, firewall};
+use crate::engine::{Accept, Door, Event, Failure, Rule, Update, firewall};
 use crate::i18n::{Locale, set_locale};
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, TextSize, set_reduced_motion};
@@ -799,13 +799,26 @@ fn shots_of_the_requests() {
             ..demo::request()
         };
         shot(app(asked(unknown.clone())), "request-unknown");
+        let details = || with(app(asked(unknown.clone())), [Message::Details]);
+        shot(details(), "request-details");
+        // The first time, there is no folder to complete yet.
+        let trusting = [Message::Options(true), Message::Trust(super::Trust::Month)];
+        shot(with(details(), trusting), "request-trusting");
+        let guest = Request {
+            is_guest: true,
+            offer: demo::offered(&[("photos.zip", 84_000_000)]),
+            ..unknown.clone()
+        };
+        shot(app(asked(guest.clone())), "request-guest");
         shot(
-            with(
-                app(asked(unknown)),
-                [Message::Details, Message::Trust(super::Trust::Month)],
-            ),
-            "request-details",
+            with(app(asked(guest)), [Message::Details]),
+            "request-guest-details",
         );
+        let last = Request {
+            until: demo::now() + Duration::from_secs(38),
+            ..demo::request()
+        };
+        shot(app(asked(last)), "request-last-minute");
         let impostor = Request {
             standing: Standing::Impostor { known_as: None },
             from: Peer {
@@ -886,10 +899,12 @@ fn shots_of_what_comes_again() {
         set_reduced_motion(true);
         let camera = || app(asked(from_phone(demo::camera())));
         shot(camera(), "request-again");
-        let into = Message::Completes(Completes::Once);
+        let into = Message::Completes(true);
         shot(with(camera(), [into.clone()]), "request-again-complete");
         let details = [into, Message::Details, Message::Tick(1)];
         shot(with(camera(), details.clone()), "request-again-details");
+        let options = details.iter().cloned().chain([Message::Options(true)]);
+        shot(with(camera(), options), "request-again-options");
         shot(with(camera(), [Message::TickAll(14)]), "request-again-all");
         let narrow = sized(with(camera(), details.clone()), 400.0, 700.0);
         shot(narrow, "narrow-request-details");
@@ -936,12 +951,22 @@ fn shots_of_what_comes_again() {
             };
             shot(app(asked(request)), name);
         }
-        let missing = Request {
+        // The folder of this phone, on a disk that is not plugged in: nothing in
+        // it can be completed, nor is anything there already.
+        let photos: Vec<_> = (1..=14)
+            .map(|number| (format!("Camera/IMG_{number:04}.jpg"), 3_200_000))
+            .collect();
+        let photos: Vec<_> = photos.iter().map(|(name, size)| (&**name, *size)).collect();
+        let mut missing = Request {
             problem: Some(Failure::FolderMissing {
                 path: "/mnt/disque/Photos".into(),
             }),
-            ..from_phone(demo::camera())
+            ..from_phone(demo::offered(&photos))
         };
+        if let Offer::Files { folder, free, .. } = &mut missing.offer {
+            *folder = "/mnt/disque/Photos".into();
+            *free = None;
+        }
         shot(app(asked(missing)), "request-no-disk");
 
         let text = "La réservation : https://example.org/reservation/4821?jour=2026-12-24\n\
@@ -967,7 +992,13 @@ fn shots_of_what_comes_again() {
             received: vec!["/home/ada/Téléchargements/Camera".into()],
             ..demo::received()
         };
-        shot(app(during(folder)), "received-folder");
+        shot(app(during(folder.clone())), "received-folder");
+        let known = Transfer {
+            known: 312,
+            refused: 2,
+            ..folder
+        };
+        shot(app(during(known)), "received-known");
 
         let phone = || Panel::Device(demo::fingerprint(PHONE));
         let mut trusted = demo::calm();
@@ -976,7 +1007,12 @@ fn shots_of_what_comes_again() {
         trusted.devices[0].folder = Some("/home/ada/Images/Téléphone".into());
         shot(opened(trusted.clone(), phone()), "card-trusted");
         trusted.devices[0].is_silenced = true;
+        trusted.devices[0].completes = true;
         shot(opened(trusted.clone(), phone()), "card-silenced");
+        let mut stranger = demo::calm();
+        stranger.devices[2].is_silenced = true;
+        let tablet = Panel::Device(demo::fingerprint(TABLET));
+        shot(opened(stranger, tablet), "card-silenced-stranger");
         shot(preferences(app(trusted), 4, &[]), "preferences-trust");
 
         let guest = |app: App| {
@@ -1001,7 +1037,7 @@ fn shots_of_what_comes_again() {
 
         set_locale(Locale::En);
         let asked = || app(english(asked(from_phone(demo::camera()))));
-        let into = Message::Completes(Completes::Once);
+        let into = Message::Completes(true);
         // In assets/screenshots.
         shot(with(asked(), [into.clone()]), "english-request");
         shot(with(asked(), [into, Message::Details]), "request-english");

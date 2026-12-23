@@ -211,6 +211,12 @@ impl Desk {
         self.root
     }
 
+    /// The program is killed: it says and writes nothing more.
+    pub fn crash(self) -> TempDir {
+        std::mem::forget(self.engine);
+        self.root
+    }
+
     pub fn port(&self) -> u16 {
         match self.state.reception {
             Reception::Open { port } => port,
@@ -324,6 +330,18 @@ impl Desk {
             _ => None,
         })
         .await
+    }
+
+    /// Waits until the engine has heard everything that it was told. It listens
+    /// to the network at the same time, in no order. `known` is any known device.
+    pub async fn is_told(&mut self, known: &Fingerprint) {
+        const SEAT: u8 = 7;
+        self.engine.sit(known.clone(), SEAT);
+        self.until("another seat", |state| {
+            let mut devices = state.devices.iter();
+            devices.any(|device| device.fingerprint == *known && device.seat == Some(SEAT))
+        })
+        .await;
     }
 
     /// Waits until `device` has this standing.
@@ -459,6 +477,20 @@ impl Phone {
 
     pub fn fingerprint(&self) -> Fingerprint {
         Fingerprint::parse(&self.identity.fingerprint).unwrap()
+    }
+
+    /// Finds this computer again, on the port that it has now.
+    pub fn follow(&mut self, desk: &Desk) {
+        self.port = desk.port();
+    }
+
+    /// Leaves a transfer before its end.
+    pub async fn cancel(&self, session: &Session) {
+        let host = "127.0.0.1";
+        let cancel = self
+            .client
+            .cancel(ProtocolType::Https, host, self.port, &session.id);
+        assert!(cancel.await.is_ok());
     }
 
     pub fn rename(&mut self, name: &str) {

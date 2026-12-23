@@ -3,6 +3,7 @@
 
 mod desk;
 mod finding;
+mod going_on;
 #[cfg(target_os = "linux")]
 mod official;
 mod outbox;
@@ -10,4 +11,5 @@ mod outbox;
 mod program;
 mod protections;
 mod receiving;
+mod strangers;
 mod transfers;

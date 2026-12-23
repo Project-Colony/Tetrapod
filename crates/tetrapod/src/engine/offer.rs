@@ -1,12 +1,12 @@
 //! What a device offers, compared with what is already here: which files are new,
 //! which may not come in, and where the others would go.
 
+use super::begun;
 use super::computer::Computer;
 use super::failure::Failure;
 use super::fingerprint::Fingerprint;
 use super::landing::{self, Old};
 use super::ledger::{self, Ledger};
-use super::made::{self, Begun};
 use super::settings::Rule;
 use super::state::{Here, Odd, Offer, OfferedFile, OldFolder};
 use super::{clean, names};
@@ -93,11 +93,15 @@ pub struct Ways {
     pub rules: Vec<Rule>,
     /// The lists of what was received.
     pub lists: PathBuf,
-    pub made: Vec<(Old, bool)>,
+    pub made: Vec<Old>,
+    /// The device completes its folders, unless the user says otherwise.
+    pub completes: bool,
     /// Whether the device is known, and is who it says it is.
     pub is_known: bool,
     /// The user has chosen the folder: nothing goes on elsewhere.
     pub is_chosen: bool,
+    /// The user wants all of it this time, what is here already too.
+    pub is_again: bool,
 }
 
 /// One file of an offer, once it was looked at.
@@ -119,18 +123,21 @@ pub struct Look {
     pub folder: PathBuf,
     /// What is free in each folder that would be written to.
     pub free: HashMap<PathBuf, Option<u64>>,
-    /// The folders of the offer that the device can complete, and whether it
-    /// does so without a question.
-    pub old: Vec<(Old, bool)>,
+    /// The folders of the offer that the device can complete, each with the name
+    /// of the one that would be made instead.
+    pub old: Vec<(Old, String)>,
+    /// The files go there, unless the user says otherwise.
+    pub completes: bool,
     /// It is the rest of a transfer.
-    pub rest: Option<Rest>,
+    pub rest: Option<Cut>,
 }
 
-/// How the transfer was accepted, of which this is the rest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rest {
-    Asked,
-    Alone,
+/// The transfer of which this is the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    pub session: String,
+    /// The user had said yes to it, and not only to the device.
+    pub was_asked: bool,
 }
 
 /// Compares an offer with the disk. Thousands of files can be looked at, so not
@@ -147,7 +154,7 @@ pub fn look(files: &HashMap<String, Expected>, ways: Ways, computer: &dyn Comput
             id: id.clone(),
             here: if names::is_in_repository(&file.parts) {
                 Here::Refused
-            } else if ledger.has(file) {
+            } else if !ways.is_again && ledger.has(file) {
                 Here::Already
             } else {
                 Here::New
@@ -158,23 +165,22 @@ pub fn look(files: &HashMap<String, Expected>, ways: Ways, computer: &dyn Comput
         .collect();
     lines.sort_by(|a, b| (a.here, &a.file.parts).cmp(&(b.here, &b.file.parts)));
 
-    let is_new = |line: &&Line| line.here == Here::New;
-    let begun = Begun::read(&made::rest_path(&ways.lists, &ways.device));
-    let begun = begun.filter(|begun| {
-        let new = lines.iter().filter(is_new).map(|line| &line.file);
-        ways.is_known && !ways.is_chosen && begun.covers(new, SystemTime::now())
-    });
-    let rest = begun.as_ref().map(|begun| match begun.alone {
-        true => Rest::Alone,
-        false => Rest::Asked,
+    let new = lines.iter().filter(|line| line.here == Here::New);
+    let new: Vec<&Expected> = new.map(|line| &line.file).collect();
+    // What seems to be here has arrived since, or before, and is not missing.
+    let may_go_on = ways.is_known
+        && !ways.is_chosen
+        && !ways.is_again
+        && !new.iter().any(|file| ledger.may_have(file));
+    let begun = may_go_on.then(|| begun::read(&ways.lists, &ways.device));
+    let mut begun = begun.into_iter().flatten().rev();
+    let begun = begun.find(|begun| begun.covers(new.iter().copied(), SystemTime::now()));
+    let rest = begun.as_ref().map(|begun| Cut {
+        session: begun.session.clone(),
+        was_asked: !begun.alone,
     });
     let (folder, made) = match begun {
-        Some(begun) => {
-            let always = |old: &Old| ways.made.iter().any(|one| one.0 == *old && one.1);
-            let folders = begun.folders.into_iter().map(|old| (always(&old), old));
-            let folders = folders.map(|(always, old)| (old, always)).collect();
-            (begun.folder, folders)
-        }
+        Some(begun) => (begun.folder, begun.folders),
         None => (ways.folder, ways.made),
     };
     let old = completed(&lines, &folder, made);
@@ -183,6 +189,8 @@ pub fn look(files: &HashMap<String, Expected>, ways: Ways, computer: &dyn Comput
         folder,
         free: HashMap::new(),
         old,
+        // Taken again, it would be there twice under other names.
+        completes: !ways.is_again && (ways.completes || rest.is_some()),
         rest,
     };
     look.measure(computer);
@@ -200,9 +208,9 @@ fn elsewhere<'a>(file: &Expected, rules: &'a [Rule]) -> Option<&'a Path> {
 }
 
 /// The folders of the offer that are in `folder` already, from the same device.
-fn completed(lines: &[Line], folder: &Path, made: Vec<(Old, bool)>) -> Vec<(Old, bool)> {
-    let mut found: Vec<(Old, bool)> = Vec::new();
-    for (old, always) in made {
+fn completed(lines: &[Line], folder: &Path, made: Vec<Old>) -> Vec<(Old, String)> {
+    let mut found: Vec<(Old, String)> = Vec::new();
+    for old in made {
         let is_offered = |line: &Line| line.file.parts.len() > 1 && line.file.parts[0] == old.sent;
         let is_first = !found.iter().any(|(other, _)| other.sent == old.sent);
         // The last one that was made is the one that the user means.
@@ -211,7 +219,8 @@ fn completed(lines: &[Line], folder: &Path, made: Vec<(Old, bool)>) -> Vec<(Old,
             && lines.iter().any(is_offered)
             && landing::can_complete(&old)
         {
-            found.push((old, always));
+            let new = landing::free_name(folder, &old.sent);
+            found.push((old, new));
         }
     }
     found
@@ -260,12 +269,6 @@ impl Look {
         Some(Failure::NoRoom { needed, free })
     }
 
-    /// Whether the files of a folder go into the one that is there, unless the
-    /// user says otherwise.
-    pub fn is_usual(&self, always: bool) -> bool {
-        always || self.rest.is_some()
-    }
-
     pub fn count(&self, here: Here) -> usize {
         self.lines.iter().filter(|line| line.here == here).count()
     }
@@ -291,11 +294,11 @@ impl Look {
             old: self
                 .old
                 .iter()
-                .map(|(old, always)| OldFolder {
+                .map(|(old, new)| OldFolder {
                     sent: old.sent.clone(),
                     name: clean::name(&old.at.file_name().unwrap_or_default().to_string_lossy()),
-                    is_usual: self.is_usual(*always),
-                    always: *always,
+                    new: clean::name(new),
+                    is_usual: self.completes,
                 })
                 .collect(),
         }
@@ -427,8 +430,10 @@ mod tests {
             }],
             lists: root.path().join("received"),
             made: Vec::new(),
+            completes: false,
             is_known: true,
             is_chosen: false,
+            is_again: false,
         };
         let look = look(&files, ways, &Disks(books.clone()));
         let lines: Vec<_> = look

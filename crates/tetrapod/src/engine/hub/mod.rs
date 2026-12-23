@@ -19,7 +19,7 @@ use super::identity::Identity;
 use super::journal::{Journal, Step};
 use super::known::{Accept, Known, KnownDevice};
 use super::link::{self, Link};
-use super::made::{self, Folders};
+use super::made::Folders;
 use super::network::{self, Card, CardKind};
 use super::offer::Look;
 use super::outbox::Outbox;
@@ -33,8 +33,8 @@ use super::state::{
     Tunnel, Unencrypted,
 };
 use super::{
-    Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, clean, files, landing,
-    ledger, sleep,
+    Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, begun, clean, files,
+    landing, ledger, sleep,
 };
 use awake::Lock;
 use closing::Goodbye;
@@ -48,9 +48,10 @@ use localsend::http::state::ClientInfo;
 use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType};
 use outgoing::Trip;
 use radar::{Radar, Visit};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -175,8 +176,10 @@ struct Hub {
     parcel: Preparing,
     request: Option<Pending>,
     receiving: Vec<Receiving>,
-    /// The folders that came from each device.
-    made: Folders,
+    /// The folders that came from each device. The transfers note theirs.
+    made: Arc<Mutex<Folders>>,
+    /// The devices whose next offer is taken whole, and since when.
+    again: HashMap<Fingerprint, Instant>,
     /// Those who are not heard for a while.
     quiet: Quiet,
     transfers: Vec<Transfer>,
@@ -305,7 +308,8 @@ pub async fn run(
         parcel,
         request: None,
         receiving: Vec::new(),
-        made,
+        made: Arc::new(Mutex::new(made)),
+        again: HashMap::new(),
         quiet: Quiet::default(),
         transfers: Vec::new(),
         trips: Vec::new(),
@@ -432,6 +436,13 @@ impl Hub {
             Command::PutIn(device, folder) => {
                 let put = self.known.put_in(&device, folder);
                 self.report(put);
+            }
+            Command::Complete(device, completes) => {
+                let changed = self.known.complete(&device, completes);
+                self.report(changed);
+            }
+            Command::TakeAgain(device) => {
+                self.again.insert(device, Instant::now());
             }
             Command::ListenAgain(device) => self.listen_again(&device),
             Command::Refuse(request) => self.refuse(request),
@@ -805,6 +816,7 @@ impl Hub {
             typed,
             seat: None,
             folder: None,
+            completes: false,
             taken: Vec::new(),
         });
         self.report(kept);
@@ -819,10 +831,16 @@ impl Hub {
     /// Forgets which files and folders came from a device. They stay where they
     /// are.
     fn forget_received(&mut self, device: &Fingerprint) {
+        self.again.remove(device);
+        for receiving in &self.receiving {
+            receiving.forget(device);
+        }
         let lists = self.places.received();
+        let mut made = self.made.lock().expect("no panic while it is held");
         let forgotten = files::remove(&ledger::path(&lists, device))
-            .and(files::remove(&made::rest_path(&lists, device)))
-            .and(self.made.forget(device));
+            .and(files::remove(&begun::path(&lists, device)))
+            .and(made.forget(device));
+        drop(made);
         self.report(forgotten.map_err(|error| Failure::storage(&lists, &error)));
     }
 

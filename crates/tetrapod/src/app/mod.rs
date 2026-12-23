@@ -28,11 +28,9 @@ use crate::computer::{self, ThisComputer};
 use crate::desktop::clipboard::{self, Copied};
 use crate::desktop::files::{self, Picked};
 use crate::desktop::{About, Desk, Said};
-use crate::engine::state::{Fate, Offer, OfferedFile, Phase, Reception, Standing, Transfer, Wait};
+use crate::engine::state::{Fate, Offer, Phase, Reception, Request, Standing, Transfer, Wait};
 use crate::engine::weblink::WebLink;
-use crate::engine::{
-    Accept, Completes, Engine, Event, Failure, Fingerprint, Settings, Setup, State, Update,
-};
+use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Settings, Setup, State, Update};
 use crate::i18n::{t, t_with};
 use crate::instance::{Asked, Order, Orders};
 use crate::preferences::{self, Prefs};
@@ -63,6 +61,9 @@ const TRY_AGAIN: Duration = Duration::from_secs(8);
 /// A request cannot be answered in its first moments: the card may come under a
 /// click or a key that was for something else.
 const TOO_SOON: Duration = Duration::from_millis(800);
+
+/// How often the card of a request looks at the time that is left.
+const COUNTS: Duration = Duration::from_secs(5);
 
 /// The texts and the missed requests kept for the user. A device can send many.
 const MOST_LETTERS: usize = 50;
@@ -231,6 +232,8 @@ pub enum Message {
     PickOwnFolder(Fingerprint),
     OwnFolder(Fingerprint, Picked),
     UsualFolder(Fingerprint),
+    /// Whether a folder that it sends again goes into the one that is here.
+    Habit(Fingerprint, bool),
     ListenAgain(Fingerprint),
     Forget(Fingerprint),
     CancelTransfer(u64),
@@ -248,12 +251,17 @@ pub enum Message {
     // A request, and what arrived
     Ready(u64),
     Details,
+    /// The details of the folder and of the device, or the files.
+    Options(bool),
     /// One file of the offer, by its place in it.
     Tick(usize),
     /// All of them from there on.
     TickAll(usize),
-    Completes(Completes),
+    Completes(bool),
+    /// The same for the next times.
+    NextCompletes(bool),
     Trust(Trust),
+    KeepDevice,
     KeepFolder,
     OtherFolder(u64),
     FolderPicked(u64, Picked),
@@ -263,6 +271,8 @@ pub enum Message {
     CopyLetter,
     CloseLetter,
     OpenLink(WebLink),
+    /// The next offer of the device of this transfer is taken whole.
+    TakeAgain(u64),
     /// What a transfer brought, in the file manager.
     ShowReceived(u64),
     CopyReceived(u64),
@@ -284,7 +294,7 @@ pub fn run(order: Order, orders: Orders) -> iced::Result {
     let start = Mutex::new(Some((order, orders)));
     // The Colony fonts: JetBrainsMono Nerd Font for the interface and its
     // glyphs, OpenDyslexic for the accessibility swap, Font Awesome.
-    colony_ui::fonts::BYTES
+    let ran = colony_ui::fonts::BYTES
         .into_iter()
         .fold(
             iced::daemon(
@@ -300,7 +310,9 @@ pub fn run(order: Order, orders: Orders) -> iced::Result {
         .default_font(colony_ui::ui_font())
         // The radar is made of slanted lines and circles.
         .antialiasing(true)
-        .run()
+        .run();
+    clipboard::let_go();
+    ran
 }
 
 impl App {
@@ -525,7 +537,17 @@ impl App {
 
             Message::Send(device) => self.send(device),
             Message::Accept(device, accept) => {
-                self.tell(|engine| engine.set_accept(device, accept));
+                let known = self.device(&device);
+                let was_asked =
+                    known.is_some_and(|one| one.standing == Standing::Known(Accept::Ask));
+                self.tell(|engine| engine.set_accept(device.clone(), accept));
+                // As on the card of a request. The choice is just below.
+                if was_asked && accept != Accept::Ask {
+                    self.tell(|engine| engine.complete(device, true));
+                }
+            }
+            Message::Habit(device, completes) => {
+                self.tell(|engine| engine.complete(device, completes));
             }
             Message::PickOwnFolder(device) => {
                 let title = t("pick_received").to_string();
@@ -569,14 +591,17 @@ impl App {
                 self.answer.ready = Some(id);
             }
             Message::Details => self.answer.details = !self.answer.details,
+            Message::Options(is_open) => self.answer.options = is_open,
             Message::Tick(at) => self.answer.tick(at),
             Message::TickAll(from) => {
-                if let Some(files) = self.offered() {
-                    self.answer.tick_all(&files, from);
+                if let Some(request) = &self.state.request {
+                    self.answer.tick_all(answer::files(request), from);
                 }
             }
             Message::Completes(completes) => self.answer.completes = Some(completes),
+            Message::NextCompletes(completes) => self.answer.habit = Some(completes),
             Message::Trust(trust) => self.answer.trust = Some(trust),
+            Message::KeepDevice => self.answer.keeps_device = !self.answer.keeps_device,
             Message::KeepFolder => self.answer.keeps_folder = !self.answer.keeps_folder,
             Message::OtherFolder(id) => {
                 let title = t("pick_received").to_string();
@@ -617,6 +642,12 @@ impl App {
                 if let Err(error) = files::open(&link) {
                     tracing::warn!("cannot open a link: {error}");
                     self.fail(t("link_not_opened").to_string());
+                }
+            }
+            Message::TakeAgain(id) => {
+                if let Some(peer) = self.transfer(id).map(|one| one.peer.clone()) {
+                    self.tell(|engine| engine.take_again(peer.fingerprint));
+                    return self.say(t_with("take_again", &[("name", &peer.name)]));
                 }
             }
             Message::ShowReceived(id) => return self.show_received(id),
@@ -1095,31 +1126,34 @@ impl App {
         chosen.unwrap_or_else(computer::downloads)
     }
 
-    /// The files of the request.
-    fn offered(&self) -> Option<Arc<[OfferedFile]>> {
-        match &self.state.request.as_ref()?.offer {
-            Offer::Files { files, .. } => Some(files.clone()),
-            Offer::Text(_) => None,
-        }
+    /// Whether the device of a request completes its folders now.
+    pub fn is_completing(&self, request: &Request) -> bool {
+        let device = self.device(&request.from.fingerprint);
+        device.is_some_and(|device| device.completes)
     }
 
-    /// Accepts the request with what was chosen on its card.
-    fn say_yes(&mut self, id: u64) {
-        let files = self.offered().unwrap_or_default();
-        if !files.is_empty() && self.answer.taken(&files).files.is_empty() {
-            return;
+    /// Accepts the request with what was chosen on its card. Says whether that
+    /// makes sense: without a tick, there is nothing to accept.
+    fn say_yes(&mut self, id: u64) -> bool {
+        let Some(request) = self.state.request.clone().filter(|one| one.id == id) else {
+            return false;
+        };
+        let files = answer::files(&request);
+        if !files.is_empty() && self.answer.taken(files).files.is_empty() {
+            return false;
         }
         let now = self.now.unwrap_or_else(SystemTime::now);
-        let yes = self.answer.yes(&files, now);
+        let yes = self.answer.yes(&request, self.is_completing(&request), now);
         self.tell(|engine| engine.accept(id, yes));
         if self.answer.keeps_folder
-            && let Some(request) = &self.state.request
-            && let Offer::Files { folder, .. } = &request.offer
+            && self.answer.keeps(&request)
+            && let Offer::Files { folder, .. } = request.offer
         {
             // The device is known once it is accepted.
-            let (device, folder) = (request.from.fingerprint.clone(), folder.clone());
+            let device = request.from.fingerprint;
             self.tell(|engine| engine.put_in(device, Some(folder)));
         }
+        true
     }
 
     /// What a transfer brought, of which something is still there.
@@ -1194,6 +1228,9 @@ impl App {
         }
         if self.prefs.transfers.open_until.is_some() {
             all.push(iced::time::every(Duration::from_secs(20)).map(|_| Message::Passed));
+        }
+        if self.state.request.is_some() {
+            all.push(iced::time::every(COUNTS).map(|_| Message::Passed));
         }
         if self.aside != self.aside_goal() {
             all.push(window::frames().map(Message::Frame));

@@ -15,6 +15,10 @@ use std::time::{Duration, SystemTime};
 /// The files kept for one device, the last ones.
 const MOST: usize = 100_000;
 
+/// The length at which a list is made shorter. Reading it takes time, so not
+/// much more than the line above, and writing it again too, so not the same.
+const LONGEST: usize = 110_000;
+
 /// The dates that some disks keep are rounded to two seconds.
 const ROUNDED: Duration = Duration::from_secs(2);
 
@@ -59,9 +63,8 @@ pub fn path(folder: &Path, device: &Fingerprint) -> PathBuf {
 /// What a device has sent until now.
 #[derive(Default)]
 pub struct Ledger {
-    entries: Vec<Entry>,
-    named: HashMap<(String, u64), Vec<usize>>,
-    summed: HashMap<String, Vec<usize>>,
+    /// By the path that was sent and the size.
+    named: HashMap<(String, u64), Vec<Entry>>,
 }
 
 impl Ledger {
@@ -76,33 +79,34 @@ impl Ledger {
         };
         let mut ledger = Self::default();
         for entry in entries {
-            let at = ledger.entries.len();
             let name = (entry.sent.clone(), entry.bytes);
-            ledger.named.entry(name).or_default().push(at);
-            let sum = entry.sha256.clone();
-            ledger.summed.entry(sum).or_default().push(at);
-            ledger.entries.push(entry);
+            ledger.named.entry(name).or_default().push(entry);
         }
         ledger
     }
 
     /// Whether this file was received from the device and is still here as it
     /// came. Its name and its size are not enough: without a date and without a
-    /// checksum, it is a new one.
+    /// checksum, it is a new one. Nor is its content: the same licence belongs in
+    /// each folder that has it.
     pub fn has(&self, file: &Expected) -> bool {
-        let found = |list: Option<&Vec<usize>>| {
-            let entries = list.into_iter().flatten().rev();
-            entries.map(|at| &self.entries[*at]).collect::<Vec<_>>()
-        };
-        if let Some(sum) = &file.sha256 {
+        self.any(file, |entry| match &file.sha256 {
             // Of two proofs that disagree, the stronger one counts.
-            let same = found(self.summed.get(&sum.to_ascii_lowercase()));
-            return same.iter().any(|entry| entry.is_there());
-        }
-        let same = found(self.named.get(&(file.name(), file.bytes)));
-        same.iter().any(|entry| {
-            file.modified.is_some() && entry.dated == file.modified && entry.is_there()
+            Some(sum) => entry.sha256.eq_ignore_ascii_case(sum),
+            None => file.modified.is_some() && entry.dated == file.modified,
         })
+    }
+
+    /// Whether something that says the same of itself is here. No proof that it
+    /// is the same file, but enough for a doubt.
+    pub fn may_have(&self, file: &Expected) -> bool {
+        self.any(file, |entry| entry.dated == file.modified)
+    }
+
+    fn any(&self, file: &Expected, is_it: impl Fn(&Entry) -> bool) -> bool {
+        let same = self.named.get(&(file.name(), file.bytes));
+        let mut same = same.into_iter().flatten().rev();
+        same.any(|entry| is_it(entry) && entry.is_there())
     }
 }
 
@@ -131,7 +135,7 @@ impl Pen {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        shorten(path, MOST)?;
+        shorten(path, MOST, LONGEST)?;
         let mut file = files::open_private(File::options().create(true).append(true), path)?;
         // After a line that was cut.
         file.write_all(b"\n")?;
@@ -153,11 +157,11 @@ impl Pen {
     }
 }
 
-/// Keeps the last `most` files of a list that has grown to twice as many, each
+/// Keeps the last `most` files of a list that has grown to the `longest`, each
 /// once.
-fn shorten(path: &Path, most: usize) -> io::Result<()> {
+fn shorten(path: &Path, most: usize, longest: usize) -> io::Result<()> {
     let entries = read(path)?;
-    if entries.len() < 2 * most {
+    if entries.len() < longest {
         return Ok(());
     }
     let mut seen = HashSet::new();
@@ -251,11 +255,15 @@ mod tests {
         }
 
         let sum = |text: &str| Some(localsend::crypto::hash::sha256_hex(text.as_bytes()));
-        let renamed = Expected {
+        let again = |name| Expected {
             sha256: sum("two").map(|sum| sum.to_uppercase()),
-            ..offered("Album/renamed.jpg", 3, None)
+            ..offered(name, 3, None)
         };
-        assert!(shelf.has(&renamed));
+        assert!(shelf.has(&again("Camera/2.jpg")));
+        assert!(
+            !shelf.has(&again("Album/2.jpg")),
+            "that folder needs its own"
+        );
         let replaced = Expected {
             sha256: sum("eno"),
             ..offered("Camera/1.jpg", 3, Some(5_000))
@@ -305,9 +313,9 @@ mod tests {
         for number in 0..12 {
             shelf.receive(&format!("{}.txt", number % 5), "x", Some(number));
         }
-        shorten(&shelf.list, 7).unwrap();
+        shorten(&shelf.list, 7, 14).unwrap();
         assert_eq!(read(&shelf.list).unwrap().len(), 12, "not long enough yet");
-        shorten(&shelf.list, 6).unwrap();
+        shorten(&shelf.list, 6, 12).unwrap();
         let kept = read(&shelf.list).unwrap();
         let dates: Vec<_> = kept.iter().map(|entry| entry.dated).collect();
         // The last of each, in their order.

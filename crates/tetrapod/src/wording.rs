@@ -4,7 +4,7 @@ use crate::app::{Answer, Taken};
 use crate::engine::state::{
     Because, Here, Offer, OfferedFile, OldFolder, Phase, Request, Transfer,
 };
-use crate::engine::{Accept, Completes, Failure, MOST_FILES, RESERVE};
+use crate::engine::{Accept, Failure, MOST_FILES, RESERVE};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -269,20 +269,15 @@ pub fn asked(request: &Request) -> String {
 }
 
 /// The folders that the files go to, by their last names.
-pub fn destination(
-    taken: &Taken<'_>,
-    folder: &Path,
-    old: &[OldFolder],
-    completes: Completes,
-) -> String {
+pub fn destination(taken: &Taken<'_>, folder: &Path, old: &[OldFolder], completes: bool) -> String {
     let mut names: Vec<String> = Vec::new();
     for file in &taken.files {
         let top = file.name.split_once('/').map(|(top, _)| top);
-        let old = old.iter().filter(|_| completes != Completes::No);
-        let old = old.into_iter().find(|old| Some(old.sent.as_str()) == top);
+        let old = old.iter().find(|old| Some(old.sent.as_str()) == top);
         let name = match (&file.elsewhere, old) {
             (Some(elsewhere), _) => folder_name(elsewhere),
-            (None, Some(old)) => old.name.clone(),
+            (None, Some(old)) if completes => old.name.clone(),
+            (None, Some(old)) => old.new.clone(),
             (None, None) => folder_name(folder),
         };
         if !names.contains(&name) {
@@ -302,11 +297,70 @@ pub fn already(files: &[OfferedFile]) -> Option<String> {
     (count > 0).then(|| counted("already_one", "already_many", count))
 }
 
+/// The same once the transfer has begun.
+pub fn known_left(count: u64) -> String {
+    counted("known_left_one", "known_left_many", count)
+}
+
 /// How many of them never come in.
 pub fn refused_files(files: &[OfferedFile]) -> Option<String> {
     let refused = files.iter().filter(|file| file.here == Here::Refused);
-    let count = refused.count() as u64;
+    refused_count(refused.count() as u64)
+}
+
+pub fn refused_count(count: u64) -> Option<String> {
     (count > 0).then(|| counted("repository_one", "repository_many", count))
+}
+
+/// What a transfer left out on this side, on a line each. Nobody may have been
+/// asked about it.
+pub fn left_here(transfer: &Transfer) -> String {
+    let known = (transfer.known > 0).then(|| known_left(transfer.known));
+    let left = [known, refused_count(transfer.refused)];
+    let left: Vec<String> = left.into_iter().flatten().collect();
+    left.join("\n")
+}
+
+/// The folder that holds all of these files, when there is one.
+pub fn top_of(files: &[OfferedFile]) -> Option<&str> {
+    let (top, _) = files.first()?.name.split_once('/')?;
+    let is_in = |file: &OfferedFile| file.name.split_once('/').is_some_and(|(one, _)| one == top);
+    files.iter().all(is_in).then_some(top)
+}
+
+/// Where the files of a transfer are: the folder that came, when it is all that
+/// came, else the folders they were put in.
+pub fn landed(transfer: &Transfer, folder: &Path) -> String {
+    if let [one] = transfer.received.as_slice()
+        && transfer.files.total > 1
+    {
+        return folder_name(one);
+    }
+    let mut names: Vec<String> = Vec::new();
+    for path in &transfer.received {
+        let name = folder_name(path.parent().unwrap_or(folder));
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return folder_name(folder);
+    }
+    some_of(&names)
+}
+
+pub fn characters(count: u64) -> String {
+    counted("characters_one", "characters_many", count)
+}
+
+/// How long the user still has to answer, in the last minute. In steps, so that
+/// it does not run under the eyes.
+pub fn ends_in(until: SystemTime, now: Option<SystemTime>) -> Option<String> {
+    let left = until.duration_since(now?).unwrap_or_default();
+    let left = Duration::from_secs(left.as_secs_f32().ceil() as u64);
+    let left = Duration::from_secs(left.as_secs().next_multiple_of(10).max(10));
+    let is_last = left <= Duration::from_secs(60);
+    is_last.then(|| t_with("ends_in", &[("time", &lasting(left))]))
 }
 
 /// The names of the files that deserve a second look.
@@ -463,6 +517,15 @@ mod tests {
         assert_eq!(lasting(Duration::from_secs(61)), "2 min");
         assert_eq!(ago(Duration::from_secs(7_300)), "2 h ago");
         assert_eq!(percent(0.999), "99%");
+        assert_eq!(characters(1), "1 character");
+        let now = SystemTime::now();
+        let ends = |seconds| ends_in(now + Duration::from_secs(seconds), Some(now));
+        assert_eq!(ends(61), None);
+        let soon = "Refused by itself in 50 s.";
+        assert_eq!(
+            (ends(50).as_deref(), ends(41).as_deref()),
+            (Some(soon), Some(soon))
+        );
 
         let offered = |names: &[&str]| {
             let file = |name: &&str| OfferedFile {

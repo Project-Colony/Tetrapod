@@ -5,7 +5,7 @@ use super::{Answer, App, Message, cards};
 use crate::NAME;
 use crate::desktop::{About, Choice, Face, Notice, Said};
 use crate::engine::state::{Direction, Offer, Phase, Request, Standing, Transfer};
-use crate::engine::{Door, Engine, Event, Yes};
+use crate::engine::{Door, Engine, Event};
 use crate::i18n::{t, t_with};
 use crate::screens::{self, preferences::door_label};
 use crate::wording;
@@ -50,8 +50,9 @@ impl App {
             // The notification has been read: no need to wait, as for a card
             // that comes under the hand.
             Said::Chosen(_, Choice::Accept(id)) => {
-                if self.request_is(id) {
-                    self.tell(|engine: &Engine| engine.accept(id, Yes::default()));
+                // With what was chosen on the card, if it was open.
+                if self.request_is(id) && !self.say_yes(id) {
+                    return self.come_forward();
                 }
                 Task::none()
             }
@@ -164,7 +165,7 @@ fn asked(request: &Request) -> Notice {
             let answer = Answer::default();
             let taken = answer.taken(files);
             let (what, size) = wording::offer(&taken);
-            let folder = wording::destination(&taken, folder, old, answer.completes(old));
+            let folder = wording::destination(&taken, folder, old, answer.completes(request));
             let vars = [("name", name), ("what", &what)];
             let vars_body = [("size", &*size), ("folder", &folder)];
             let body = [
@@ -183,7 +184,13 @@ fn asked(request: &Request) -> Notice {
     match &request.standing {
         Standing::Known(_) => {}
         Standing::Unknown => {
-            body = format!("{}\n{body}", t_with("unknown_device", &[("code", code)]));
+            let guest = if request.is_guest {
+                t("guest_desc")
+            } else {
+                ""
+            };
+            let who = t_with("unknown_device", &[("code", code)]);
+            body = format!("{who}\n{body}\n{guest}");
         }
         Standing::Impostor { known_as } => {
             body = screens::cards::impostor_warning(known_as.as_deref());
@@ -250,8 +257,8 @@ fn notice(event: &Event) -> Option<Notice> {
         )),
         Event::Silenced(peer) => Some(plain(
             About::Trouble,
-            t_with("silenced", &[("name", &peer.name)]),
-            String::new(),
+            t_with("silenced_title", &[("name", &peer.name)]),
+            t("silenced_desc").to_string(),
         )),
         Event::NothingNew { peer, count } => Some(plain(
             About::Trouble,
@@ -282,7 +289,8 @@ fn started(transfer: &Transfer, why: String) -> Notice {
     let what = wording::what(transfer);
     let vars = [("name", transfer.peer.name.as_str()), ("what", &what)];
     let size = [("size", &*wording::size(transfer.bytes.total))];
-    let body = format!("{}\n{why}", t_with("receiving", &size));
+    let left = wording::left_here(transfer);
+    let body = format!("{}\n{why}\n{left}", t_with("receiving", &size));
     Notice {
         about: About::Transfer(transfer.id),
         title: t_with("asks_files", &vars),
@@ -312,11 +320,12 @@ fn finished(transfer: &Transfer) -> Option<Notice> {
         ),
         Phase::Done => {
             let key = if is_sending { "sent" } else { "received" };
-            let body = match transfer.failures.len() as u64 {
-                0 => String::new(),
-                missing => wording::missing(missing),
-            };
-            (t_with(key, &vars), body)
+            let mut body = wording::left_here(transfer);
+            if !transfer.failures.is_empty() {
+                let missing = wording::missing(transfer.failures.len() as u64);
+                body = format!("{missing}\n{body}");
+            }
+            (t_with(key, &vars), body.trim().to_string())
         }
         _ => return None,
     };

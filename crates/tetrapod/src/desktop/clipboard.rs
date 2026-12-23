@@ -2,6 +2,7 @@
 //! copies files.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Copied {
@@ -10,11 +11,25 @@ pub enum Copied {
     Nothing,
 }
 
+/// Holds what was copied here: under X11, it is gone with the program that has
+/// it.
+static HELD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+/// Gives what was copied to the desktop, where one keeps it. To call before the
+/// end of the program.
+pub fn let_go() {
+    drop(HELD.lock().ok().and_then(|mut held| held.take()));
+}
+
 /// Puts files in the clipboard, as a file manager does. Says whether it worked.
 pub async fn put_files(paths: Vec<PathBuf>) -> bool {
     let put = tokio::task::spawn_blocking(move || {
         let mut clipboard = arboard::Clipboard::new()?;
-        clipboard.set().file_list(&paths)
+        clipboard.set().file_list(&paths)?;
+        if let Ok(mut held) = HELD.lock() {
+            *held = Some(clipboard);
+        }
+        Ok::<_, arboard::Error>(())
     });
     match put.await {
         Ok(Ok(())) => true,

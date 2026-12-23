@@ -12,7 +12,7 @@ use crate::desktop::{About, Choice, Desk, Order, Said};
 use crate::engine::state::{
     Count, Fate, Offer, Phase, Reception, Request, Standing, State, Transfer, Wait,
 };
-use crate::engine::{Accept, Command, Completes, Door, Engine, Event, Failure, Update, Yes};
+use crate::engine::{Accept, Command, Door, Engine, Event, Failure, Update, Yes};
 use crate::i18n::{Locale, set_locale, t};
 use crate::preferences::{self, OnClose};
 use colony_ui::preferences::Change;
@@ -158,6 +158,7 @@ fn a_request_is_not_answered_in_its_first_moments() {
         bench.driver.click_on(super::CARD);
         let yes = Yes {
             trust: Some(Accept::Always),
+            habit: Some(true),
             ..Yes::default()
         };
         let yes = Command::Accept(request.id, yes);
@@ -904,6 +905,92 @@ fn a_notification_answers_while_the_window_is_closed() {
 }
 
 #[test]
+fn a_notification_takes_what_was_chosen_on_the_card() {
+    with_globals(|| {
+        let mut bench = Bench::new(again());
+        let id = demo::request().id;
+        let accept = Said::Chosen(About::Transfer(id), Choice::Accept(id));
+        for message in [Message::Tick(0), Message::Completes(true)] {
+            bench.update(message);
+        }
+        bench.update(Message::Desk(accept.clone()));
+        let yes = Yes {
+            files: Some((1..14).collect()),
+            completes: Some(true),
+            ..Yes::default()
+        };
+        assert_eq!(bench.asked(), [Command::Accept(id, yes)]);
+
+        // Without a tick there is nothing to accept: the card says it.
+        bench.update(Message::TickAll(0));
+        bench.update(Message::TickAll(0));
+        bench.update(Message::Desk(accept));
+        let asked = bench.asked();
+        let is_yes = |command: &Command| matches!(command, Command::Accept(..));
+        assert!(!asked.iter().any(is_yes), "{asked:?}");
+    });
+}
+
+#[test]
+fn a_guest_stays_unknown_unless_the_user_keeps_it() {
+    with_globals(|| {
+        let guest = || Request {
+            from: demo::peer(TABLET),
+            standing: Standing::Unknown,
+            is_guest: true,
+            ..demo::request()
+        };
+        let mut bench = Bench::new(State {
+            request: Some(guest()),
+            ..demo::calm()
+        });
+        let id = demo::request().id;
+        bench.update(Message::Yes(id));
+        assert_eq!(bench.asked(), [Command::Accept(id, Yes::default())]);
+        bench.update(Message::KeepDevice);
+        bench.update(Message::Yes(id));
+        let yes = Yes {
+            trust: Some(Accept::Ask),
+            ..Yes::default()
+        };
+        assert_eq!(bench.asked(), [Command::Accept(id, yes)]);
+    });
+}
+
+#[test]
+fn what_was_left_out_is_told_and_can_be_taken_again() {
+    with_globals(|| {
+        let transfer = Transfer {
+            known: 312,
+            ..demo::received()
+        };
+        let mut bench = Bench::new(State {
+            transfers: vec![transfer.clone()],
+            ..demo::calm()
+        });
+        bench.driver.app.focused = false;
+        let id = transfer.id;
+        bench.event(Event::AcceptedAlone {
+            transfer: transfer.clone(),
+            goes_on: false,
+        });
+        bench.event(Event::Finished(transfer));
+        let told = bench.told();
+        assert_eq!(told.len(), 2);
+        for order in &told {
+            let Order::Show(notice) = order else {
+                panic!("{order:?}");
+            };
+            assert!(notice.body.contains("312 fichiers"), "{}", notice.body);
+        }
+        bench.update(Message::TakeAgain(id));
+        let laptop = fingerprint(LAPTOP);
+        assert_eq!(bench.asked(), [Command::TakeAgain(laptop)]);
+        assert!(bench.app().notice.is_some());
+    });
+}
+
+#[test]
 fn a_device_accepted_without_a_question_is_always_told() {
     with_globals(|| {
         let mut bench = Bench::new(demo::calm());
@@ -1009,17 +1096,31 @@ fn trust_is_changed_on_the_card_and_in_preferences() {
         let mut bench = Bench::new(demo::calm());
         let always = Message::Accept(fingerprint(PHONE), Accept::Always);
         bench.update(always);
-        assert_eq!(
-            bench.asked(),
-            [Command::SetAccept(fingerprint(PHONE), Accept::Always)]
-        );
+        let phone = || fingerprint(PHONE);
+        // Nobody will be asked any more: its folders are not to be split.
+        let both = [
+            Command::SetAccept(phone(), Accept::Always),
+            Command::Complete(phone(), true),
+        ];
+        assert_eq!(bench.asked(), both);
+        let mut trusting = demo::calm();
+        trusting.devices[0].standing = Standing::Known(Accept::Always);
+        bench.state(trusting);
+        bench.update(Message::Habit(phone(), false));
+        let month = Trust::Month.accept(demo::now());
+        bench.update(Message::Accept(phone(), month));
+        let kept = [
+            Command::Complete(phone(), false),
+            Command::SetAccept(phone(), month),
+        ];
+        assert_eq!(bench.asked(), kept, "what was chosen stays");
         bench.update(Message::TogglePreferences);
         bench.update(Message::Edit(Edit::Category(4)));
         // Every control of the page is reached: the name, Close, seven
-        // categories, and for each known device the four ways to accept it, its
-        // folder and the way to forget it.
+        // categories, and for each known device the four ways to accept it, the
+        // two for its folders, their place and the way to forget it.
         let stops = bench.driver.stops();
-        assert_eq!(stops.len(), 1 + 1 + 7 + 2 * 6);
+        assert_eq!(stops.len(), 1 + 1 + 7 + 2 * 8);
 
         // In the order they are read: the drop-down lists are the kit's, the
         // fields are not.
@@ -1295,7 +1396,7 @@ fn what_is_ticked_on_the_card_goes_with_the_answer() {
         for message in [
             Message::Tick(0),
             Message::Tick(14),
-            Message::Completes(Completes::Always),
+            Message::NextCompletes(true),
             Message::Trust(Trust::Month),
         ] {
             bench.update(message);
@@ -1304,8 +1405,9 @@ fn what_is_ticked_on_the_card_goes_with_the_answer() {
         let month = demo::now() + Duration::from_secs(30 * 86_400);
         let yes = Yes {
             files: Some((1..15).collect()),
-            completes: Some(Completes::Always),
+            completes: Some(true),
             trust: Some(Accept::Until(month)),
+            habit: Some(true),
         };
         assert_eq!(bench.asked(), [Command::Accept(id, yes)]);
 

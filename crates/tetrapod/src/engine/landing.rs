@@ -7,6 +7,7 @@
 //! that Tetrapod made for the same device. What it may add there is limited,
 //! see [`Tree`].
 
+use super::diary::Diary;
 use super::failure::Failure;
 use super::folder::{Folder, Mark};
 use super::{files, names};
@@ -15,8 +16,8 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The start of the name of the hidden folders.
 const HIDDEN: &str = ".tetrapod-";
@@ -33,6 +34,8 @@ pub struct Landing {
     /// The list of the hidden folders in use, for [`sweep`].
     list: PathBuf,
     next: AtomicU64,
+    /// Hears of the folders that are made.
+    diary: Option<Arc<Diary>>,
     placed: Mutex<Placed>,
 }
 
@@ -104,6 +107,7 @@ impl Landing {
         mark: &str,
         list: &Path,
         completed: &[Old],
+        diary: Option<Arc<Diary>>,
     ) -> Result<Self, Failure> {
         let missing = || Failure::FolderMissing {
             path: folder.into(),
@@ -149,6 +153,7 @@ impl Landing {
             hidden,
             list: list.into(),
             next: AtomicU64::new(0),
+            diary,
             placed: Mutex::new(placed),
         })
     }
@@ -207,7 +212,20 @@ impl Landing {
         }
         let folder = match found {
             Some(folder) => folder,
-            None => new.folder(&self.folder, numbers, folders)?,
+            None => {
+                let top = folders.get(..1).unwrap_or_default();
+                let before = new.names.get(top).cloned();
+                let folder = new.folder(&self.folder, numbers, folders)?;
+                let after = new.names.get(top);
+                // Before a file is in it: after a crash, the others go there.
+                if let Some(diary) = &self.diary
+                    && let Some(name) = after.filter(|after| before.as_ref() != Some(after))
+                    && let Some(made) = self.top(&top[0], name)
+                {
+                    diary.made(&made);
+                }
+                folder
+            }
         };
         let name = first_free(numbers, &folder, name, |name| {
             self.staging.publish(staged, &folder, name)
@@ -249,18 +267,30 @@ impl Landing {
         received.retain(|path| path.exists());
         let folders = [&placed.new, &placed.old].into_iter().flat_map(|tree| {
             let tops = tree.names.iter().filter(|(sent, _)| sent.len() == 1);
-            tops.filter_map(|(sent, name)| {
-                let at = self.folder().join(name);
-                Some(Old {
-                    sent: sent[0].clone(),
-                    mark: Mark::at(&at)?,
-                    at,
-                })
-            })
+            tops.filter_map(|(sent, name)| self.top(&sent[0], name))
         });
         Landed {
             folders: folders.filter(|old| received.contains(&old.at)).collect(),
             received,
+        }
+    }
+}
+
+impl Landing {
+    /// The top folder that is here as `name`.
+    fn top(&self, sent: &str, name: &str) -> Option<Old> {
+        let at = self.folder().join(name);
+        Some(Old {
+            sent: sent.to_string(),
+            mark: Mark::at(&at)?,
+            at,
+        })
+    }
+
+    /// Waits until what arrived is safe from a power cut. Slow.
+    pub fn sync(&self) {
+        if let Err(error) = self.folder.sync() {
+            tracing::warn!("cannot wait for the disk: {error}");
         }
     }
 }
@@ -341,6 +371,13 @@ fn first_free(
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The name that a new folder would get in `folder` now.
+pub fn free_name(folder: &Path, name: &str) -> String {
+    let mut names = (0..).map(|number| names::numbered(name, number));
+    let is_free = |name: &String| fs::symlink_metadata(folder.join(name)).is_err();
+    names.find(is_free).expect("the numbers do not run out")
 }
 
 /// Removes what a crash or a power cut left behind: only the folders that
@@ -434,7 +471,7 @@ mod tests {
 
         /// The same, which completes the folders of `old`.
         fn land_on(&self, mark: &str, old: &[Old]) -> Landing {
-            Landing::open(&self.folder, mark, &self.ledger, old).unwrap()
+            Landing::open(&self.folder, mark, &self.ledger, old, None).unwrap()
         }
 
         fn names(&self) -> Vec<String> {
@@ -743,7 +780,7 @@ mod tests {
         let desk = desk();
         let gone = desk.folder.join("disk");
         assert_eq!(
-            Landing::open(&gone, "1", &desk.ledger, &[]).err(),
+            Landing::open(&gone, "1", &desk.ledger, &[], None).err(),
             Some(Failure::FolderMissing { path: gone.clone() })
         );
         assert!(!gone.exists());

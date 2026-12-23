@@ -11,12 +11,10 @@ use std::time::{Duration, SystemTime};
 use tetrapod::engine::state::{
     Because, Here, Odd, Offer, OfferedFile, Phase, Request, Standing, Transfer,
 };
-use tetrapod::engine::{
-    Accept, Completes, Door, Event, Failure, RESERVE, Rule, Settings, State, Yes,
-};
+use tetrapod::engine::{Accept, Door, Event, Failure, RESERVE, Rule, Settings, State, Yes};
 
 /// A photo as a phone offers it, with its date.
-fn photo(number: u8) -> FileDto {
+pub fn photo(number: u8) -> FileDto {
     FileDto {
         metadata: Some(FileMetadata {
             modified: Some(format!("2026-12-{:02}T10:00:00Z", number + 1)),
@@ -30,11 +28,11 @@ fn photo(number: u8) -> FileDto {
     }
 }
 
-fn content(number: u8) -> String {
+pub fn content(number: u8) -> String {
     format!("photo {number}")
 }
 
-fn photos(numbers: std::ops::Range<u8>) -> Vec<FileDto> {
+pub fn photos(numbers: std::ops::Range<u8>) -> Vec<FileDto> {
     numbers.map(photo).collect()
 }
 
@@ -45,13 +43,13 @@ fn files_of(request: &Request) -> &[OfferedFile] {
     }
 }
 
-fn count(request: &Request, here: Here) -> usize {
+pub fn count(request: &Request, here: Here) -> usize {
     let files = files_of(request).iter();
     files.filter(|file| file.here == here).count()
 }
 
 /// Sends every photo that was accepted, and says how many these were.
-async fn upload(phone: &Phone, session: &Session) -> usize {
+pub async fn upload(phone: &Phone, session: &Session) -> usize {
     for id in session.files.keys() {
         let number = id.parse().unwrap();
         phone.upload(session, id, content(number)).await.unwrap();
@@ -60,7 +58,7 @@ async fn upload(phone: &Phone, session: &Session) -> usize {
 }
 
 /// Offers photos, which the user takes with `yes`. Gives what was asked.
-async fn send(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>, yes: Yes) -> Request {
+pub async fn send(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>, yes: Yes) -> Request {
     let accept = async {
         let request = desk.request().await;
         desk.engine.accept(request.id, yes);
@@ -71,8 +69,29 @@ async fn send(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>, yes: Yes) -
     request
 }
 
+/// Offers files that the user takes, and sends only some of them.
+pub async fn send_part(
+    desk: &mut Desk,
+    phone: &Phone,
+    offered: Vec<FileDto>,
+    sent: &[&str],
+    yes: Yes,
+) -> Session {
+    let accept = async {
+        let request = desk.request().await;
+        desk.engine.accept(request.id, yes);
+    };
+    let (session, ()) = tokio::join!(phone.offer(offered), accept);
+    let session = session.unwrap().unwrap();
+    for id in sent {
+        let content = content(id.parse().unwrap());
+        phone.upload(&session, id, content).await.unwrap();
+    }
+    session
+}
+
 /// Offers what comes in without a question.
-async fn send_alone(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Transfer {
+pub async fn send_alone(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Transfer {
     let session = phone.offer(offered).await.unwrap().unwrap();
     upload(phone, &session).await;
     desk.event(|event| match event {
@@ -84,7 +103,7 @@ async fn send_alone(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Tr
 }
 
 /// Offers something that is asked about, and refuses it.
-async fn ask(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Request {
+pub async fn ask(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Request {
     let refuse = async {
         let request = desk.request().await;
         desk.engine.refuse(request.id);
@@ -95,7 +114,7 @@ async fn ask(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Request {
     request
 }
 
-fn text(content: &str) -> Vec<FileDto> {
+pub fn text(content: &str) -> Vec<FileDto> {
     vec![FileDto {
         file_type: "text/plain".to_string(),
         preview: Some(content.to_string()),
@@ -123,7 +142,7 @@ async fn the_same_folder_twice_then_with_more_photos() {
 
     // With 14 more, which go into the same folder.
     let yes = Yes {
-        completes: Some(Completes::Once),
+        completes: Some(true),
         ..Yes::default()
     };
     let request = send(&mut desk, &phone, photos(0..26), yes).await;
@@ -133,9 +152,11 @@ async fn the_same_folder_twice_then_with_more_photos() {
     let Offer::Files { old, .. } = &request.offer else {
         panic!();
     };
-    assert_eq!((&*old[0].name, old[0].is_usual), ("Camera", false));
+    assert_eq!((&*old[0].name, &*old[0].new), ("Camera", "Camera (1)"));
+    assert!(!old[0].is_usual);
     let second = desk.finished().await;
     assert_eq!((second.files.done, second.files.total), (14, 14));
+    assert_eq!(second.known, 12);
     assert_eq!(second.received, [desk.downloads().join("Camera")]);
     let all: Vec<_> = (0..26).map(|one| format!("Camera/{one:02}.jpg")).collect();
     assert_eq!(desk.received(), all);
@@ -158,7 +179,7 @@ async fn a_photo_that_was_edited_or_deleted_here_comes_again() {
     fs::remove_file(camera.join("02.jpg")).unwrap();
 
     let yes = Yes {
-        completes: Some(Completes::Once),
+        completes: Some(true),
         ..Yes::default()
     };
     let request = send(&mut desk, &phone, photos(0..4), yes).await;
@@ -220,12 +241,13 @@ async fn a_repository_never_comes_in() {
     assert_eq!(count(&request, Here::Refused), 1);
     desk.finished().await;
     // In the same one, for this time and for good.
-    for (numbers, completes) in [(2..3, Completes::Once), (3..4, Completes::Always)] {
+    for (numbers, habit) in [(2..3, None), (3..4, Some(true))] {
         desk.engine.set_accept(phone.fingerprint(), Accept::Ask);
         desk.regards(&phone.fingerprint(), Standing::Known(Accept::Ask))
             .await;
         let yes = Yes {
-            completes: Some(completes),
+            completes: Some(true),
+            habit,
             ..Yes::default()
         };
         send(&mut desk, &phone, with_hook(numbers), yes).await;
@@ -330,8 +352,26 @@ async fn trust_has_an_end_and_two_limits() {
 
     // 7 bytes each: 14, then 35 at once, then 28 more than a day allows.
     send_alone(&mut desk, &phone, photos(0..2)).await;
-    let request = ask(&mut desk, &phone, photos(2..7)).await;
-    assert_eq!(request.because, Some(Because::Large));
+    let other = desk.root.path().join("Other");
+    fs::create_dir(&other).unwrap();
+    let move_and_refuse = async {
+        let request = desk.request().await;
+        desk.engine.put_request_in(request.id, other.clone());
+        desk.until("another folder", |state| {
+            let request = state.request.as_ref();
+            request.is_some_and(|request| match &request.offer {
+                Offer::Files { folder, .. } => *folder == other,
+                Offer::Text(_) => false,
+            })
+        })
+        .await;
+        desk.engine.refuse(request.id);
+        [request, desk.state.request.clone().unwrap()]
+    };
+    let (_, asked) = tokio::join!(phone.offer(photos(2..7)), move_and_refuse);
+    for request in asked {
+        assert_eq!(request.because, Some(Because::Large), "said until the end");
+    }
     let request = ask_again(&mut desk, &phone, photos(2..6)).await;
     assert_eq!(request.because, Some(Because::Day));
     send_alone(&mut desk, &phone, photos(2..3)).await;
@@ -346,7 +386,7 @@ async fn trust_has_an_end_and_two_limits() {
 }
 
 /// The same after two refusals, which silenced the device.
-async fn ask_again(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Request {
+pub async fn ask_again(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Request {
     let is_silenced = |state: &State, is: bool| {
         let mut devices = state.devices.iter();
         let device = devices.find(|one| one.fingerprint == phone.fingerprint());
@@ -556,16 +596,24 @@ async fn forgetting_a_device_forgets_what_it_sent() {
     desk.finished().await;
     let lists = desk.root.path().join("data/received");
     assert_eq!(fs::read_dir(&lists).unwrap().count(), 1);
+    // And one of which something is missing, that is cut by it.
+    let session = send_part(&mut desk, &phone, photos(2..4), &["2"], Yes::default()).await;
+    assert_eq!(fs::read_dir(&lists).unwrap().count(), 2);
     desk.regards(&phone.fingerprint(), Standing::Known(Accept::Ask))
         .await;
     desk.engine.forget(phone.fingerprint());
     desk.regards(&phone.fingerprint(), Standing::Unknown).await;
     assert_eq!(fs::read_dir(&lists).unwrap().count(), 0);
     let folders = desk.root.path().join("data/folders.json");
-    assert_eq!(fs::read_to_string(folders).unwrap(), "[]");
+    assert_eq!(fs::read_to_string(&folders).unwrap(), "[]");
+    // What still comes of it is not noted either.
+    phone.upload(&session, "3", content(3)).await.unwrap();
+    desk.finished().await;
+    assert_eq!(fs::read_dir(&lists).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&folders).unwrap(), "[]");
     let request = ask(&mut desk, &phone, photos(0..2)).await;
     assert_eq!(count(&request, Here::New), 2);
-    assert_eq!(desk.received().len(), 2, "the files stay");
+    assert_eq!(desk.received().len(), 4, "the files stay");
 }
 
 /// A log that a test can read.

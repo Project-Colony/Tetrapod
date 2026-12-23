@@ -80,12 +80,7 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
     let size = wording::size(transfer.bytes.done);
     let detail = match &transfer.folder {
         Some(folder) if !is_sending => {
-            // The folder that came, when it is all that came.
-            let came = match transfer.received.as_slice() {
-                [one] if transfer.files.total > 1 => one,
-                _ => folder,
-            };
-            let folder = wording::folder_name(came);
+            let folder = wording::landed(transfer, folder);
             t_with("size_in", &[("size", &size), ("folder", &folder)])
         }
         _ => size,
@@ -94,6 +89,18 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
     // The choice of the other user, not something that went wrong.
     let left = transfer.left_there();
     let left = (is_sending && left > 0).then(|| desk.below(wording::left_there(left)));
+    // Nobody may have been asked about these.
+    let known = (transfer.known > 0).then(|| {
+        row![
+            words(look, wording::known_left(transfer.known), 12.0, look.muted),
+            link(look, t("take_all"), Message::TakeAgain(transfer.id)),
+        ]
+        .spacing(look.px(8.0))
+        .align_y(iced::alignment::Vertical::Center)
+        .wrap()
+        .vertical_spacing(0.0)
+    });
+    let refused = wording::refused_count(transfer.refused).map(|text| desk.below(text));
     let has_files = !is_sending && !transfer.received.is_empty();
     let show = has_files.then(|| {
         let show = Some(Message::ShowReceived(transfer.id));
@@ -129,6 +136,8 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
         .push(desk.head(&what, close()))
         .push(desk.below(detail))
         .push(left)
+        .push(known)
+        .push(refused)
         .push(renewed)
         .push(failures)
         .push(

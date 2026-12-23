@@ -74,6 +74,7 @@ pub fn device(number: u8) -> Device {
         kept,
         seat: kept.then(|| number - 1),
         folder: None,
+        completes: false,
         is_silenced: false,
     }
 }
@@ -140,6 +141,8 @@ pub fn sending() -> Transfer {
         silent: None,
         phase: Phase::Moving,
         failures: Vec::new(),
+        known: 0,
+        refused: 0,
         folder: None,
         received: Vec::new(),
         renewed: Vec::new(),
@@ -206,8 +209,8 @@ pub fn camera() -> Offer {
         old: [OldFolder {
             sent: "Camera".to_string(),
             name: "Camera".to_string(),
+            new: "Camera (1)".to_string(),
             is_usual: false,
-            always: false,
         }]
         .into(),
     }
@@ -220,6 +223,8 @@ pub fn request() -> Request {
         standing: Standing::Known(Accept::Ask),
         offer: offered(&[("photos.zip", 84_000_000)]),
         since: now(),
+        until: now() + Duration::from_secs(180),
+        is_guest: false,
         because: None,
         problem: None,
     }

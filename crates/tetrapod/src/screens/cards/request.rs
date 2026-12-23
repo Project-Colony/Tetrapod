@@ -1,17 +1,15 @@
 //! Another device asks to send something.
 
 use super::{Desk, Sheet, trust};
-use crate::app::{Answer, CARD, Message, Missed};
-use crate::engine::Completes;
+use crate::app::{Answer, CARD, Message, Missed, Trust};
 use crate::engine::state::{Here, Offer, OfferedFile, OldFolder, Request, Standing};
 use crate::i18n::{t, t_with};
 use crate::ui::controls::{choice, link, one_line, pill, plain, tick, tick_with, words};
 use crate::ui::fit::{fit, measure};
 use crate::wording;
 use iced::alignment::Vertical;
-use iced::widget::{Column, column, container, row};
+use iced::widget::{Row, column, container, row};
 use iced::{Element, Length, Padding};
-use std::path::Path;
 
 /// The most lines shown: a window that draws ten thousand of them freezes.
 pub const MOST_LINES: usize = 200;
@@ -54,11 +52,11 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
     match &request.offer {
         // What it says stays hidden: anybody can send one.
         Offer::Text(text) => {
-            let length = text.chars().count() as u64;
+            let length = wording::characters(text.chars().count() as u64);
             content = content
                 .push(above)
                 .push(desk.title(t("text_title"), desk.width))
-                .push(desk.below(t_with("characters", &[("count", &wording::number(length))])));
+                .push(desk.below(length));
         }
         Offer::Files {
             files, folder, old, ..
@@ -66,7 +64,7 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
             let taken = answer.taken(files);
             count = taken.files.len() as u64;
             is_all = taken.files.len() == files.len();
-            let completes = answer.completes(old);
+            let completes = answer.completes(request);
             let into = wording::destination(&taken, folder, old, completes);
             let (what, size) = wording::offer(&taken);
             let label = if answer.details {
@@ -84,7 +82,7 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
                 .push(desk.title(&what, desk.width))
                 .push(desk.below(t_with("size_into", &[("size", &size), ("folder", &into)])))
                 .push(here_already(desk, files))
-                .push(old_folders(desk, request, old, completes))
+                .push(old_folders(desk, old, completes))
                 .push(wording::odd(files).map(|odd| words(look, odd, 12.0, look.warning)))
                 .push(wording::refused_files(files).map(|text| desk.below(text)));
         }
@@ -94,6 +92,9 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
         Standing::Known(_) => {}
         Standing::Unknown => {
             content = content.push(desk.below(t_with("unknown_device", &code)));
+            if request.is_guest {
+                content = content.push(desk.below(t("guest_desc")));
+            }
         }
         Standing::Impostor { known_as } => {
             content = content.push(desk.error(impostor_warning(known_as.as_deref())));
@@ -105,21 +106,10 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
     if let Some(problem) = &request.problem {
         content = content.push(desk.error(wording::explain(problem)));
     }
-    if answer.details
-        && let Offer::Files {
-            files,
-            folder,
-            free,
-            old,
-        } = &request.offer
-    {
-        // The folder itself, when all goes into one that is there.
-        let into = match old.as_ref() {
-            [one] if answer.completes(old) != Completes::No => folder.join(&one.name),
-            _ => folder.clone(),
-        };
-        content = content.push(more_about(desk, request, files, &into, *free));
+    if answer.details {
+        content = content.push(details(desk, request));
     }
+    content = content.push(wording::ends_in(request.until, app.now).map(|text| desk.below(text)));
     Sheet {
         foot: Some(actions(desk, request, count, is_all)),
         content,
@@ -195,124 +185,144 @@ fn here_already<'a>(desk: &Desk<'a>, files: &'a [OfferedFile]) -> Option<Element
 /// Whether the files go into the folder that is there.
 fn old_folders<'a>(
     desk: &Desk<'a>,
-    request: &Request,
     old: &[OldFolder],
-    completes: Completes,
+    completes: bool,
 ) -> Option<Element<'a, Message>> {
     let look = &desk.look;
-    let (first, others) = old.split_first()?;
-    let name = if others.is_empty() {
-        first.name.clone()
-    } else {
-        wording::some_of(&old.iter().map(|old| old.name.clone()).collect::<Vec<_>>())
+    if old.is_empty() {
+        return None;
+    }
+    let names = |name: fn(&OldFolder) -> &String| {
+        let names: Vec<String> = old.iter().map(|old| name(old).clone()).collect();
+        wording::some_of(&names)
     };
-    let is_new = completes == Completes::No;
-    let into = t_with("complete", &[("folder", &name)]);
     // Not wider than the card, whatever the name.
-    let into = fit(
-        &into,
-        look.typo.regular,
-        look.px(12.0).round(),
-        desk.width - look.px(20.0),
-        1,
-    );
+    let label = |key, name: String| {
+        fit(
+            &t_with(key, &[("folder", &name)]),
+            look.typo.regular,
+            look.px(12.0).round(),
+            desk.width - look.px(20.0),
+            1,
+        )
+    };
+    let new = label("new_folder", names(|old| &old.new));
+    let into = label("complete", names(|old| &old.name));
     let choices = row![
-        choice(
-            look,
-            t("new_folder"),
-            is_new,
-            Message::Completes(Completes::No)
-        ),
-        choice(
-            look,
-            &into,
-            !is_new,
-            Message::Completes(match completes {
-                Completes::Always => Completes::Always,
-                _ => Completes::Once,
-            })
-        ),
+        choice(look, &new, !completes, Message::Completes(false)),
+        choice(look, &into, completes, Message::Completes(true)),
     ]
     .spacing(look.px(4.0))
     .wrap()
     .vertical_spacing(look.px(4.0));
-    // A device in doubt gets no habit.
-    let may_always = !is_new && !is_warned(request) && desk.app.answer.details;
-    let always = may_always.then(|| {
-        let is_always = completes == Completes::Always;
-        let next = if is_always {
-            Completes::Once
-        } else {
-            Completes::Always
-        };
-        tick(
-            look,
-            t("complete_always"),
-            is_always,
-            Message::Completes(next),
-        )
-    });
-    let desc = (!is_new).then(|| desk.below(t("complete_desc")));
+    let desc = completes.then(|| desk.below(t("complete_desc")));
     Some(
         column![container(choices).padding(Padding::ZERO.top(look.px(4.0)))]
             .push(desc)
-            .push(always)
             .spacing(look.px(3.0))
             .into(),
     )
 }
 
-/// The list, the folder and the trust.
-fn more_about<'a>(
-    desk: &Desk<'a>,
-    request: &'a Request,
-    files: &'a [OfferedFile],
-    folder: &Path,
-    free: Option<u64>,
-) -> Element<'a, Message> {
+/// The files, then what is about the folder and the device: the list needs the
+/// room of the card.
+fn details<'a>(desk: &Desk<'a>, request: &'a Request) -> Option<Element<'a, Message>> {
+    let look = &desk.look;
+    let Offer::Files { files, .. } = &request.offer else {
+        return None;
+    };
+    let is_open = desk.app.answer.options;
+    let content = column![].spacing(look.px(5.0));
+    let content = if files.len() < 2 {
+        content.push(options(desk, request))
+    } else {
+        let pages = [("details_files", false), ("details_options", true)];
+        let pages = pages.map(|(key, page)| {
+            choice(look, t(key), is_open == page, Message::Options(page)).into()
+        });
+        content
+            .push(Row::with_children(pages).spacing(look.px(4.0)))
+            .push(if is_open {
+                options(desk, request)
+            } else {
+                list(desk, files)
+            })
+    };
+    let content = content.padding(Padding::ZERO.top(look.px(6.0)));
+    Some(content.into())
+}
+
+/// The folder, and what the device may do from now on.
+fn options<'a>(desk: &Desk<'a>, request: &'a Request) -> Element<'a, Message> {
     let look = &desk.look;
     let answer = &desk.app.answer;
-    let list = (files.len() > 1).then(|| list(desk, files));
+    let Offer::Files {
+        files,
+        folder,
+        free,
+        old,
+    } = &request.offer
+    else {
+        return column![].into();
+    };
+    // The folder itself, when all goes into one.
+    let into = match old.as_ref() {
+        [one] if answer.completes(request) => folder.join(&one.name),
+        [one] => folder.join(&one.new),
+        _ => folder.clone(),
+    };
     let taken = answer.taken(files);
     let room = free
         .filter(|_| request.problem.is_none())
         .and_then(|free| free.checked_sub(taken.bytes))
         .map(|left| desk.below(t_with("free_after", &[("size", &wording::size(left))])));
-    let path = folder.display().to_string();
+    let path = into.display().to_string();
     let path = one_line(look, &path, 12.0, look.text, desk.width);
     // Already the main button when the usual folder does not do.
     let other_folder = request.problem.is_none().then(|| {
         let message = Message::OtherFolder(request.id);
         link(look, t("other_folder"), message)
     });
-    let can_be_trusted = !is_warned(request);
-    let keeps = (can_be_trusted && answer.has_moved).then(|| {
+    let guest = request.is_guest.then(|| {
+        let ticked = answer.keeps_device;
+        tick(look, t("keep_known"), ticked, Message::KeepDevice)
+    });
+    // What is chosen for a device needs one that is known.
+    let stays = answer.keeps(request);
+    let keeps = (stays && answer.has_moved).then(|| {
         let ticked = answer.keeps_folder;
         tick(look, t("keep_folder"), ticked, Message::KeepFolder)
     });
-    let trust = can_be_trusted.then(|| {
-        let now = match &request.standing {
-            Standing::Known(accept) => *accept,
-            _ => Default::default(),
-        };
-        let chosen = answer.trust.unwrap_or_else(|| trust::now(desk, now));
-        column![
-            desk.below(t("trust_next")),
-            trust::choices(look, chosen, Message::Trust),
-        ]
-        .spacing(look.px(3.0))
-    });
-    container(
-        column![]
-            .push(list)
-            .push(path)
-            .push(room)
-            .push(other_folder)
-            .push(keeps)
-            .push(trust)
-            .spacing(look.px(5.0)),
-    )
-    .padding(Padding::ZERO.top(look.px(6.0)))
+    column![]
+        .push(path)
+        .push(room)
+        .push(other_folder)
+        .push(keeps)
+        .push(guest)
+        .push(stays.then(|| next_times(desk, request)))
+        .spacing(look.px(5.0))
+        .into()
+}
+
+/// What happens the next times that this device sends something.
+fn next_times<'a>(desk: &Desk<'a>, request: &'a Request) -> Element<'a, Message> {
+    let look = &desk.look;
+    let answer = &desk.app.answer;
+    let accept = match &request.standing {
+        Standing::Known(accept) => *accept,
+        _ => Default::default(),
+    };
+    let chosen = answer.trust.unwrap_or_else(|| trust::now(desk, accept));
+    let habit = answer.habit(request, desk.app.is_completing(request));
+    // Nobody would be asked where a folder goes.
+    let is_told = chosen != Trust::Ask || habit || answer.habit.is_some();
+    let habit = is_told.then(|| trust::habit(look, habit, Message::NextCompletes));
+    column![
+        desk.below(t("trust_next")),
+        trust::choices(look, chosen, Message::Trust)
+    ]
+    .push(habit)
+    .spacing(look.px(3.0))
     .into()
 }
 
@@ -324,6 +334,12 @@ fn list<'a>(desk: &Desk<'a>, files: &'a [OfferedFile]) -> Element<'a, Message> {
         let label = words(look, t("all_files"), 12.0, look.text).width(Length::Fill);
         let ticked = answer.are_ticked(files, 0);
         tick_with(look, label, ticked, Some(Message::TickAll(0)))
+    };
+    // Said once, above.
+    let top = wording::top_of(files).map(|top| format!("{top}/"));
+    let name = move |file: &'a OfferedFile| {
+        let inside = top.as_ref().and_then(|top| file.name.strip_prefix(top));
+        inside.unwrap_or(&file.name)
     };
     let rows = files.iter().take(MOST_LINES).enumerate().map(|(at, file)| {
         let detail = match (file.here, &file.elsewhere) {
@@ -345,7 +361,7 @@ fn list<'a>(desk: &Desk<'a>, files: &'a [OfferedFile]) -> Element<'a, Message> {
             _ => look.text,
         };
         let label = row![
-            one_line(look, &file.name, 12.0, ink, room.max(look.px(60.0))).width(Length::Fill),
+            one_line(look, name(file), 12.0, ink, room.max(look.px(60.0))).width(Length::Fill),
             words(look, detail, 12.0, look.muted),
         ]
         .spacing(look.px(8.0));
@@ -358,9 +374,9 @@ fn list<'a>(desk: &Desk<'a>, files: &'a [OfferedFile]) -> Element<'a, Message> {
         let ticked = answer.are_ticked(files, MOST_LINES);
         tick_with(look, label, ticked, Some(Message::TickAll(MOST_LINES)))
     });
-    let lines = Column::with_children(rows).push(others);
-    let height = desk.line(12.0) + 2.0 * look.px(5.0);
-    column![all, desk.lines(lines, height)].into()
+    // It scrolls with the whole card, which leaves it more room than a list of
+    // its own would have.
+    column![all].extend(rows).push(others).into()
 }
 
 /// Nobody answered in time.

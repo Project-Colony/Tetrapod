@@ -203,6 +203,15 @@ impl Plan {
         }
     }
 
+    /// Where the name of the program ends, in a window whose cards take the whole
+    /// width. A window too low for both keeps the card.
+    pub fn name_height(&self, look: &Look) -> f32 {
+        if self.window.height < 420.0 {
+            return 14.0;
+        }
+        18.0 + look.px(34.0)
+    }
+
     /// The width of a card, `wide` for one with a list or a long text.
     pub fn card_width(&self, wide: bool) -> f32 {
         let (right, _) = self.card_margins();

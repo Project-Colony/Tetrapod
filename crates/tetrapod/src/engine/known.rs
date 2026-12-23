@@ -42,6 +42,9 @@ pub struct KnownDevice {
     /// Where its files go. `None`: the usual folder.
     #[serde(default)]
     pub folder: Option<PathBuf>,
+    /// The user wants a folder that it sends again in the one that is here.
+    #[serde(default)]
+    pub completes: bool,
     /// What it has sent without a question in the last 24 hours.
     #[serde(default)]
     pub taken: Vec<Taken>,
@@ -192,6 +195,17 @@ impl Known {
         match self.position(fingerprint) {
             Some(at) if self.devices[at].folder != folder => {
                 self.devices[at].folder = folder;
+                self.save()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Changes whether a device completes the folders that it sends again.
+    pub fn complete(&mut self, fingerprint: &Fingerprint, completes: bool) -> Result<(), Failure> {
+        match self.position(fingerprint) {
+            Some(at) if self.devices[at].completes != completes => {
+                self.devices[at].completes = completes;
                 self.save()
             }
             _ => Ok(()),
@@ -351,6 +365,7 @@ mod tests {
             typed: false,
             seat: None,
             folder: None,
+            completes: false,
             taken: Vec::new(),
         }
     }
@@ -534,7 +549,7 @@ mod tests {
         assert_eq!(failure, None);
         let device = known.trusted(&fingerprint('A')).unwrap();
         assert_eq!((&*device.name, device.accept), ("Phone", Accept::Always));
-        assert_eq!(device.seat, None);
+        assert_eq!((device.seat, device.completes), (None, false));
         assert_eq!(device.links[0].address, address(1));
         assert_eq!(device.links[0].answered, Some(device.last_seen));
         assert_eq!(

@@ -33,7 +33,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.size.width - 28.0
         };
         let message = container(message(&look, notice, width))
-            .padding(14)
+            // Two lines leave the circle that adds a device alone.
+            .padding(Padding::new(14.0).top(8.0))
             .center_x(Length::Fill);
         if is_above {
             message.align_top(Length::Fill)

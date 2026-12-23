@@ -77,12 +77,16 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
     // A list takes what the rest of the card, the longest one, leaves in the
     // window.
     let rest = match first {
-        Card::Request(_) => 420.0,
         Card::Result(transfer) if !transfer.renewed.is_empty() => 310.0,
         Card::Result(_) => 260.0,
         _ => 220.0,
     };
-    let most = app.size.height - bottom - 14.0;
+    let above = if plan.narrow {
+        plan.name_height(look)
+    } else {
+        14.0
+    };
+    let most = app.size.height - bottom - above;
     let room = most - look.px(rest);
     let desk = Desk {
         app,
@@ -128,12 +132,18 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         None => padding,
     };
     // The whole card scrolls in a window too low for it.
+    // Its mark begins under the round corner.
+    let corner = look.px(10.0);
+    let above = above.top(above.top - corner);
     let content = scroll(&desk.look, container(sheet.content).padding(above))
         .width(width)
         .height(Length::Shrink);
     let foot = foot.map(|foot| container(foot).padding(padding.top(0.0)));
     let room = (most - below - foot.as_ref().map_or(0.0, |_| padding.bottom)).max(0.0);
-    let content = column![container(content).max_height(room)].push(foot);
+    let content = container(content)
+        .padding(Padding::ZERO.top(corner))
+        .max_height(room);
+    let content = column![content].push(foot);
     let card = controls::card(look, content, sheet.warns)
         .width(width)
         .max_height(most);

@@ -9,9 +9,11 @@
 
 pub mod address;
 mod admit;
+mod begun;
 pub mod cause;
 pub mod clean;
 pub mod computer;
+mod diary;
 pub mod failure;
 mod files;
 pub mod fingerprint;
@@ -182,21 +184,14 @@ impl Setup {
 pub struct Yes {
     /// The files, by their place in the offer. `None`: all the new ones.
     pub files: Option<Vec<usize>>,
+    /// Whether a folder goes into the one that the same device sent before.
     /// `None`: as [`state::OldFolder::is_usual`] says.
-    pub completes: Option<Completes>,
-    /// Changes how the device is accepted from now on. No effect on one that has
-    /// the name of another.
+    pub completes: Option<bool>,
+    /// Changes how the device is accepted from now on, and makes a known one of
+    /// a guest. No effect on one that has the name of another.
     pub trust: Option<Accept>,
-}
-
-/// Whether files go into the folder that the same device sent before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Completes {
-    /// They get a new one.
-    No,
-    Once,
-    /// This time and the next ones, without a question.
-    Always,
+    /// The same as `completes`, for the next times.
+    pub habit: Option<bool>,
 }
 
 /// What the window asks of the engine.
@@ -232,6 +227,8 @@ pub(crate) enum Command {
     Accept(u64, Yes),
     PutRequestIn(u64, PathBuf),
     PutIn(Fingerprint, Option<PathBuf>),
+    Complete(Fingerprint, bool),
+    TakeAgain(Fingerprint),
     ListenAgain(Fingerprint),
     Refuse(u64),
     SetAccept(Fingerprint, Accept),
@@ -427,13 +424,26 @@ impl Engine {
         self.order(Command::PutIn(device, folder));
     }
 
-    /// Hears a device again, before the end of its silence.
+    /// Chooses whether a folder that a known device sends again goes into the one
+    /// that is here. What may go there is limited, see [`landing`].
+    pub fn complete(&self, device: Fingerprint, completes: bool) {
+        self.order(Command::Complete(device, completes));
+    }
+
+    /// The next offer of a device, if it comes within 10 minutes, is taken whole:
+    /// what is here already comes again, in a new folder.
+    pub fn take_again(&self, device: Fingerprint) {
+        self.order(Command::TakeAgain(device));
+    }
+
+    /// Hears a device again, before the end of its silence, whatever its
+    /// certificate was when it was refused.
     pub fn listen_again(&self, device: Fingerprint) {
         self.order(Command::ListenAgain(device));
     }
 
     /// Refuses a request. A device that is refused twice in a row is not heard
-    /// for 10 minutes.
+    /// for 10 minutes, nor is a stranger that leaves twice before the answer.
     pub fn refuse(&self, request: u64) {
         self.order(Command::Refuse(request));
     }

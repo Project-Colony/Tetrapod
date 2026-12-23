@@ -126,7 +126,10 @@ pub struct Device {
     pub seat: Option<u8>,
     /// Where its files go, when it is not the usual folder.
     pub folder: Option<PathBuf>,
-    /// It was refused twice, and is not heard for a while.
+    /// A folder that it sends again goes into the one that is here.
+    pub completes: bool,
+    /// It was refused twice, or something at its address was, and is not heard
+    /// for a while.
     pub is_silenced: bool,
 }
 
@@ -258,6 +261,11 @@ pub struct Request {
     pub standing: Standing,
     pub offer: Offer,
     pub since: SystemTime,
+    /// When it is refused by itself.
+    pub until: SystemTime,
+    /// A stranger that can ask only because the door is open for a moment. It
+    /// stays one, unless the user says otherwise.
+    pub is_guest: bool,
     /// Why it is asked, for a device that usually is not.
     pub because: Option<Because>,
     /// Why the last attempt to accept did not work: the request still waits.
@@ -327,10 +335,10 @@ pub struct OldFolder {
     pub sent: String,
     /// Its name on the disk.
     pub name: String,
+    /// The one that would be made instead.
+    pub new: String,
     /// What happens unless the user chooses: the files go into it.
     pub is_usual: bool,
-    /// The user has said so once and for all.
-    pub always: bool,
 }
 
 /// Why a device that comes in without a question is asked about.
@@ -362,6 +370,10 @@ pub struct Transfer {
     pub phase: Phase,
     /// The files that did not go through.
     pub failures: Vec<FailedFile>,
+    /// The files of the offer that were here already, and were not taken again.
+    pub known: u64,
+    /// Those that never come in, because git would run them.
+    pub refused: u64,
     /// Where the received files are: the folder made for them, or the one they
     /// were put in.
     pub folder: Option<PathBuf>,
@@ -395,6 +407,8 @@ impl Transfer {
             silent: None,
             phase: Phase::Waiting(wait),
             failures: Vec::new(),
+            known: 0,
+            refused: 0,
             folder: None,
             received: Vec::new(),
             renewed: Vec::new(),

@@ -60,6 +60,17 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         }
         Standing::Known(_) => {}
     }
+    if device.is_silenced {
+        content = content.push(
+            row![
+                words(look, t("silenced_now"), 12.0, look.warning),
+                link(look, t("listen_again"), Message::ListenAgain(id.clone())),
+            ]
+            .spacing(look.px(8.0))
+            .wrap()
+            .vertical_spacing(0.0),
+        );
+    }
     let parcels = app.waiting_for(id);
     let is_waited = !parcels.is_empty();
     if let Some(waiting) = waiting::list(desk, &parcels) {
@@ -132,7 +143,11 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             let accept = Message::Accept(id.clone(), Accept::Ask);
             Some(link(look, t(label), accept))
         }
-        _ => None,
+        Standing::Unknown => {
+            let accept = Message::Accept(id.clone(), Accept::Ask);
+            Some(link(look, t("keep_known"), accept))
+        }
+        Standing::Known(_) => None,
     };
     let forget = (device.kept && is_whole).then(|| {
         let is_asked = app.about_to_forget.as_ref() == Some(id);
@@ -170,15 +185,6 @@ fn coming_in<'a>(desk: &Desk<'a>, device: &'a Device, accept: Accept) -> Element
         Message::Accept(id.clone(), accept)
     };
     let left = wording::trusted_for(accept, app.now).map(|left| desk.below(left));
-    let silenced = device.is_silenced.then(|| {
-        row![
-            words(look, t("silenced_now"), 12.0, look.warning),
-            link(look, t("listen_again"), Message::ListenAgain(id.clone())),
-        ]
-        .spacing(look.px(8.0))
-        .wrap()
-        .vertical_spacing(0.0)
-    });
     let own = device.folder.as_ref();
     let folder = own.cloned().unwrap_or_else(|| app.received_folder());
     let folder = wording::folder_name(&folder);
@@ -186,11 +192,12 @@ fn coming_in<'a>(desk: &Desk<'a>, device: &'a Device, accept: Accept) -> Element
         let usual = Message::UsualFolder(id.clone());
         link(look, t("usual_folder_short"), usual)
     });
+    let habit = |completes| Message::Habit(id.clone(), completes);
     column![]
-        .push(silenced)
         .push(desk.below(t("trust_title")))
         .push(trust::choices(look, trust::now(desk, accept), choose))
         .push(left)
+        .push(trust::habit(look, device.completes, habit))
         .push(
             row![
                 desk.below(t_with("own_folder", &[("folder", &folder)])),

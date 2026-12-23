@@ -5,7 +5,7 @@ use crate::desk::Desk;
 use std::fs;
 use std::process::{Child, Command, Stdio};
 use tetrapod::engine::state::{Here, Offer, Phase};
-use tetrapod::engine::{Completes, Event, USUAL_PORT, Yes};
+use tetrapod::engine::{Event, USUAL_PORT, Yes};
 
 /// The command line on a terminal of its own, with its files in `desk`.
 fn localsend(desk: &Desk, arguments: &str) -> Child {
@@ -63,7 +63,7 @@ async fn localsend_sends_to_tetrapod() {
     assert_eq!((new.len(), new[0].name.as_str()), (1, "Camera/3.jpg"));
     assert_eq!(old[0].name, "Camera");
     let yes = Yes {
-        completes: Some(Completes::Once),
+        completes: Some(true),
         ..Yes::default()
     };
     desk.engine.accept(request.id, yes);

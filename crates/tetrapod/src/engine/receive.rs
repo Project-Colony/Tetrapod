@@ -1,9 +1,11 @@
 //! One file on its way from the network to the disk.
 
 use super::computer::Computer;
+use super::diary::Diary;
 use super::failure::Failure;
+use super::folder::SYNCS_AT_ONCE;
 use super::landing::{self, Landing};
-use super::ledger::{Entry, Pen};
+use super::ledger::Entry;
 use super::offer::Expected;
 use super::progress::Progress;
 use super::stop::Stop;
@@ -25,8 +27,8 @@ const LOOK: u64 = 64_000_000;
 /// Where a file goes, and who hears about it on the way.
 pub struct Way {
     pub landing: Arc<Landing>,
-    /// The list of what the device has sent. `None` when it cannot be written.
-    pub pen: Option<Arc<Pen>>,
+    /// `None` for a device of which nothing is kept.
+    pub diary: Option<Arc<Diary>>,
     pub computer: Arc<dyn Computer>,
     pub progress: Arc<Progress>,
     pub stop: Stop,
@@ -150,6 +152,11 @@ async fn write(
     if *written < expected.bytes {
         return Err(Failure::Cut);
     }
+    // Its name must not be on the disk before what it holds: the sender would
+    // not send it again after a power cut.
+    if !SYNCS_AT_ONCE {
+        file.get_ref().sync_all().await.map_err(failed)?;
+    }
     if let Some(modified) = expected.modified {
         let file = file.into_inner().into_std().await;
         // A disk that keeps no date does not lose the file.
@@ -171,11 +178,11 @@ async fn place(
     staged: String,
     sha256: String,
 ) -> Result<PathBuf, Wrong> {
-    let (landing, pen) = (way.landing.clone(), way.pen.clone());
+    let (landing, diary) = (way.landing.clone(), way.diary.clone());
     let placed = tokio::task::spawn_blocking(move || {
         let at = landing.place(&staged, &expected.parts)?;
-        if let Some(pen) = pen {
-            pen.note(&Entry {
+        if let Some(diary) = diary {
+            diary.arrived(&Entry {
                 sent: expected.name(),
                 bytes: expected.bytes,
                 dated: expected.modified,

@@ -582,12 +582,12 @@ fn control_enter_sends_the_text_when_there_is_one_choice() {
         bench.update(Message::Open(Panel::Write(None)));
         bench.driver.app.draft = text_editor::Content::with_text("Hi");
         bench.driver.focus(super::DRAFT);
-        bench.named(Named::Enter, Modifiers::CTRL);
+        bench.named(Named::Enter, Modifiers::COMMAND);
         assert_eq!(bench.asked(), [], "two known devices are there");
 
         bench.update(Message::Open(Panel::Write(Some(fingerprint(PHONE)))));
         bench.driver.focus(super::DRAFT);
-        bench.named(Named::Enter, Modifiers::CTRL);
+        bench.named(Named::Enter, Modifiers::COMMAND);
         let asked = bench.asked();
         assert!(
             matches!(&asked[..], [Command::SendText(to, _)] if *to == fingerprint(PHONE)),
@@ -697,7 +697,7 @@ fn a_window_without_room_for_the_devices_still_leads_to_them() {
 fn the_keyboard_has_a_way_to_everything() {
     with_globals(|| {
         let mut bench = Bench::new(demo::calm());
-        let control = Modifiers::CTRL;
+        let control = Modifiers::COMMAND;
         for (key, code, panel) in [
             ("t", Code::KeyT, Panel::Write(None)),
             ("l", Code::KeyL, Panel::Others),

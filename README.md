@@ -14,19 +14,20 @@ network, without an account or a server in between. It speaks the LocalSend
 protocol (v2), so a phone that has the LocalSend app, 1.18 or newer, needs
 nothing else. Tetrapod is a separate project from LocalSend.
 
-> **Status:** 0.1.0 is not released yet. It is written for Linux first. It builds
-> and its tests pass on Windows and macOS.
+> **Status:** 0.1.0 is not released yet. It is written for Linux first. CI also
+> builds it and runs its tests on Windows and macOS.
 
 ![The radar: this computer in the middle, files on their way to a phone, and a laptop that asks to send photos.zip](assets/screenshot.png)
 
 ## What it does
 
 - Shows this computer in the middle and the devices around it. A known device
-  has a full outline, an unknown one a dashed outline and the first four signs of
-  its certificate. Click a known device and the files leave. The ring around it
-  is the progress. An unknown device first shows its card.
+  has a full outline, an unknown one a dashed outline and the first four
+  characters of its certificate. Click a known device and the files leave. The
+  ring around it is the progress. An unknown device first shows its card.
 - Finds devices by multicast, at the addresses of known devices, at the 254
-  neighbouring addresses on request, and at an address you type.
+  neighbouring addresses on request, and at an address you type. While the
+  window is open, it looks again every two and a half minutes.
 - Sends files, whole folders or a text, with speed, time left and cancel. Asks
   for the PIN when the other device has one. Add files with the file picker, with
   Ctrl+V after a copy in the file manager, or with `tetrapod send FILE...`.
@@ -35,14 +36,17 @@ nothing else. Tetrapod is a separate project from LocalSend.
   size you choose, and you are still notified each time.
 - Never replaces a file: a second `photo.jpg` becomes `photo (1).jpg`.
 - Recognises a device by its certificate. Another device that takes the name of
-  a known one is shown in red, and is always asked about.
+  a known one is shown in red, and is always asked about. That includes a known
+  device that changes its name, and names written with letters of another
+  alphabet that look the same.
 - On Linux, keeps receiving when the window is closed, with an icon beside the
   clock, and can start with the session (Preferences, General).
 
 What a sender cannot do: write outside the folder, whatever the name it sends;
-fill the disk (1 GB stays free); send more than 10,000 files at once; keep the
-place by staying silent for more than 60 seconds. Received files are never
-opened or unpacked.
+fill the disk (the transfer stops when less than 1 GB would stay free, which is
+checked before it starts, at each file and every 64 MB); send more than 10,000
+files at once; keep the place by staying silent for more than 60 seconds.
+Received files are never opened or unpacked.
 
 ### Firewall
 
@@ -53,7 +57,8 @@ that undo them. It does not run them.
 ### Limits
 
 - Files dropped on the window are ignored under Wayland, because iced 0.14 does
-  not report them. It does under X11, Windows and macOS.
+  not report them. The window says so. Dropping works under X11, Windows and
+  macOS.
 - The icon beside the clock, the notifications and the start with the session
   exist on Linux only. Without the icon, closing the window quits.
 - Hyprland, Sway and niri do not read the autostart folder by themselves.

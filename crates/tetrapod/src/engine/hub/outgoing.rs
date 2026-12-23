@@ -438,6 +438,7 @@ impl Hub {
             address: None,
         });
         let errand = Errand {
+            going: Default::default(),
             id,
             identity: self.identity.clone(),
             me,
@@ -567,15 +568,41 @@ impl Hub {
             }
             News::Load(load) => self.loaded(at, *load),
             News::Declined(places) => {
+                // Those whose answer was lost are there already.
+                let (done, declined) = places
+                    .into_iter()
+                    .partition(|place| trip.settled.unsure.contains(place));
                 let settled = Settled {
-                    declined: places,
+                    done,
+                    declined,
                     ..Settled::default()
                 };
+                trip.settled.done.extend(&settled.done);
                 trip.settled.declined.extend(&settled.declined);
                 let weight = trip.weigh();
+                let progress = trip
+                    .running
+                    .as_ref()
+                    .map(|running| running.progress.clone());
+                if let Some(progress) = progress {
+                    let files = settled
+                        .done
+                        .iter()
+                        .filter_map(|place| trip.files.get(*place));
+                    progress.add(files.map(|file| file.bytes).sum());
+                }
                 if let Some(transfer) = self.transfer(id) {
                     transfer.bytes.total = weight.total;
+                    transfer.files.done += settled.done.len() as u64;
                 }
+                self.mark(id, &settled);
+            }
+            News::Unsure(places) => {
+                let settled = Settled {
+                    unsure: places,
+                    ..Settled::default()
+                };
+                trip.settled.unsure.extend(&settled.unsure);
                 self.mark(id, &settled);
             }
             News::Tried { address, answered } => {

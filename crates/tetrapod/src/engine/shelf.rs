@@ -84,6 +84,9 @@ pub struct Settled {
     pub done: BTreeSet<usize>,
     /// The device did not want them.
     pub declined: BTreeSet<usize>,
+    /// All of it left, and the answer was lost in a cut. They leave again. When
+    /// the device then does not want one, it has it.
+    pub unsure: BTreeSet<usize>,
 }
 
 impl Settled {
@@ -130,6 +133,7 @@ pub struct Left {
 
 const DONE: char = '+';
 const DECLINED: char = '-';
+const UNSURE: char = '?';
 
 impl Shelf {
     pub fn new(folder: PathBuf) -> Self {
@@ -247,6 +251,7 @@ impl Shelf {
             match (mark, place.filter(|place| *place < count)) {
                 (Some(DONE), Some(place)) => settled.done.insert(place),
                 (Some(DECLINED), Some(place)) => settled.declined.insert(place),
+                (Some(UNSURE), Some(place)) => settled.unsure.insert(place),
                 _ => false,
             };
         }
@@ -274,7 +279,9 @@ impl Shelf {
             let lines = places.iter().map(|place| format!("{mark}{place}\n"));
             lines.collect()
         };
-        let text = lines(DONE, &settled.done) + &lines(DECLINED, &settled.declined);
+        let text = lines(DONE, &settled.done)
+            + &lines(DECLINED, &settled.declined)
+            + &lines(UNSURE, &settled.unsure);
         if text.is_empty() {
             return Ok(());
         }
@@ -374,6 +381,7 @@ mod tests {
         Settled {
             done: done.iter().copied().collect(),
             declined: declined.iter().copied().collect(),
+            unsure: BTreeSet::new(),
         }
     }
 
@@ -386,6 +394,11 @@ mod tests {
         shelf.write(3, &waybill(0)).unwrap();
         shelf.mark(12, &settled(&[2], &[])).unwrap();
         shelf.mark(12, &settled(&[0], &[3])).unwrap();
+        let lost = || Settled {
+            unsure: [1].into(),
+            ..settled(&[0, 2], &[3])
+        };
+        shelf.mark(12, &lost()).unwrap();
         #[cfg(unix)]
         for name in ["12.json", "12.marks"] {
             use std::os::unix::fs::PermissionsExt;
@@ -402,7 +415,7 @@ mod tests {
         assert_eq!((failures, last_id), (vec![], 12));
         assert_eq!((found[0].id, found[1].id), (3, 12));
         assert_eq!(found[1].waybill, waybill(4));
-        assert_eq!(found[1].settled, settled(&[0, 2], &[3]));
+        assert_eq!(found[1].settled, lost());
 
         shelf.clear(12);
         shelf.clear(3);

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt;
@@ -87,6 +87,8 @@ pub struct Errand {
     pub pin: Option<String>,
     pub pins: mpsc::UnboundedReceiver<String>,
     pub progress: Arc<Progress>,
+    /// The files on their way: the bytes that left, and all of them.
+    pub going: Mutex<BTreeMap<usize, (Arc<AtomicU64>, u64)>>,
     pub stop: Stop,
     pub notes: Notes,
     pub patience: Patience,
@@ -100,6 +102,8 @@ pub enum News {
     Load(Box<Load>),
     /// The device did not want these files.
     Declined(BTreeSet<usize>),
+    /// The whole of these files left, and no answer came for them.
+    Unsure(BTreeSet<usize>),
     /// Whether the device answered at this address.
     Tried {
         address: Address,
@@ -218,6 +222,14 @@ impl Errand {
             self.tell(News::Open(None));
             return Err(why);
         }
+        let going = self
+            .going
+            .lock()
+            .expect("no panic while it is held")
+            .clone();
+        let has_left = |(left, all): &(Arc<AtomicU64>, u64)| left.load(Ordering::Relaxed) == *all;
+        let unsure = going.iter().filter(|(_, file)| has_left(file));
+        self.tell(News::Unsure(unsure.map(|(place, _)| *place).collect()));
         // Before the files stop: cut first, they would look like an accident
         // over there. Without a word, the device stays busy.
         let goodbye = close(&session.client, &session.address, &session.id);
@@ -447,6 +459,8 @@ impl Errand {
                 }
             }
         };
+        let going = || self.going.lock().expect("no panic while it is held");
+        going().insert(place, (counted.clone(), parcel.listed.bytes));
         let result = session
             .client
             .upload(
@@ -470,6 +484,7 @@ impl Errand {
                 if let Some(content) = &parcel.content {
                     self.progress.add(content.len() as u64);
                 }
+                going().remove(&place);
                 self.tell(News::FileSent(place));
                 return;
             }
@@ -487,6 +502,7 @@ impl Errand {
                 }
             },
         };
+        going().remove(&place);
         self.progress.take_back(counted.load(Ordering::Relaxed));
         self.tell(News::FileFailed {
             name: parcel.listed.sent_as.clone(),

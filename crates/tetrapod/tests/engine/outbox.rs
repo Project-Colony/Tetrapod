@@ -1,17 +1,17 @@
 //! Parcels that wait: a device that is away, busy, or cut in the middle.
 
 use crate::desk::{Cable, ClosedPhone, Desk, Phone, ReceivingPhone, file, is_in, names_of};
-use localsend::http::server::v2::PrepareUploadDecisionV2;
+use localsend::http::server::common::save::FileUploadTarget;
+use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use tetrapod::engine::Yes;
 use tetrapod::engine::state::{Fate, Phase, Standing, Wait};
-use tetrapod::engine::{Accept, Event, Failure, Fingerprint, State, TakeUp, at_rest};
-use tokio::sync::oneshot;
+use tetrapod::engine::{Accept, Event, Failure, Fingerprint, State, TakeUp, Yes, at_rest};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 /// 300 files of 20 KB, each different.
@@ -901,4 +901,40 @@ async fn a_computer_with_another_address_does_not_trust_the_answer_to_its_goodby
             ada.until("it heard", |_| !unclosed.exists()).await;
         }
     }
+}
+
+/// The last byte arrived, and the answer was lost in the cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_the_device_has_after_all_counts_as_sent() {
+    let mut ada = Desk::behind_a_firewall(tempdir().unwrap(), "Ada").await;
+    let mut phone = ReceivingPhone::new("Phone", None).await;
+    let cable = Cable::to(phone.handle.port()).await;
+    let to = ada.know(cable.port).await;
+    let path = ada.make(&[("a.txt", b"abc")]);
+    ada.send(&to, vec![path]).await;
+    let (files, answer) = phone.offer().await;
+    let all = files.iter().map(|file| file.id.clone()).collect();
+    answer.send(PrepareUploadDecisionV2::Accept(all)).unwrap();
+    let target = loop {
+        if let ServerEventV2::FileUpload { target_tx, .. } = phone.events.recv().await.unwrap() {
+            break target_tx;
+        }
+    };
+    let (binary_tx, mut chunks) = mpsc::channel(4);
+    let (_never, result_rx) = oneshot::channel();
+    let target_is = FileUploadTarget::Stream {
+        binary_tx,
+        result_rx,
+    };
+    assert!(target.send(target_is).is_ok());
+    while chunks.recv().await.is_some() {}
+    cable.cut();
+    ada.waits(Wait::Cut).await;
+    cable.mend();
+    let (_, answer) = phone.offer().await;
+    let nothing = PrepareUploadDecisionV2::Accept(Default::default());
+    answer.send(nothing).unwrap();
+    let sent = ada.finished().await;
+    assert_eq!((sent.files.done, sent.is_whole()), (1, true), "{sent:?}");
+    assert_eq!(sent.bytes.done, 3);
 }

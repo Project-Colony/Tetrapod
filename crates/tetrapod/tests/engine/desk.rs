@@ -47,6 +47,8 @@ pub struct Place {
     pub asked_awake: AtomicUsize,
     /// What is free on every disk. The truth when it is not said.
     pub room: Mutex<Option<u64>>,
+    /// How long it takes to know, as on a disk that wakes up.
+    pub slow: Mutex<Duration>,
 }
 
 /// Lets go of the computer when it is dropped.
@@ -110,6 +112,8 @@ impl Computer for Place {
 
     fn room(&self, folder: &Path) -> Option<u64> {
         let said = *self.room.lock().unwrap();
+        let slow = *self.slow.lock().unwrap();
+        std::thread::sleep(slow);
         said.or_else(|| fs4::available_space(folder).ok())
     }
 }
@@ -490,21 +494,19 @@ impl Phone {
             .into_iter()
             .map(|file| (file.id.clone(), file))
             .collect();
-        let result = self
-            .client
-            .prepare_upload(
-                ProtocolType::Https,
-                "127.0.0.1",
-                self.port,
-                None,
-                PrepareUploadRequestDtoV2 {
-                    info: self.info(),
-                    files,
-                },
-                None,
-                CancellationToken::new(),
-            )
-            .await;
+        let asking = self.client.prepare_upload(
+            ProtocolType::Https,
+            "127.0.0.1",
+            self.port,
+            None,
+            PrepareUploadRequestDtoV2 {
+                info: self.info(),
+                files,
+            },
+            None,
+            CancellationToken::new(),
+        );
+        let result = timeout(LONG, asking).await.expect("an answer");
         match result {
             Ok(result) => Ok(result.response.map(|session| Session {
                 id: session.session_id,

@@ -171,6 +171,7 @@ fn asked(request: &Request) -> Notice {
                 Some(t_with("size_into", &vars_body)),
                 wording::already(files),
                 wording::odd(files),
+                wording::refused_files(files),
                 request.because.map(wording::because),
             ];
             let body: Vec<String> = body.into_iter().flatten().collect();

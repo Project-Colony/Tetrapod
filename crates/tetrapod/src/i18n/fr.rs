@@ -683,7 +683,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Deux refus de suite\u{a0}: ses demandes sont refusées pendant 10 minutes.",
     ),
     ("listen_again", "Les autoriser"),
-    ("nothing_new", "{name} proposait {files}, déjà tous là."),
+    (
+        "nothing_new_one",
+        "{name} proposait {files}, qui est déjà là.",
+    ),
+    (
+        "nothing_new_many",
+        "{name} proposait {files}, déjà tous là.",
+    ),
     ("missed", "Demande manquée de {name}"),
     (
         "missed_desc",

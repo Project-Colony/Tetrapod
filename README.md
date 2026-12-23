@@ -75,9 +75,16 @@ replaces the computer's side only, and differs on these points:
 - Keeps the computer awake during a transfer, with one logind lock on Linux. The
   screen still locks.
 - Receives after you accept, in the window or with the two buttons of the
-  notification. A device you trust can be accepted without a question, up to a
-  size you choose, and you are still notified each time.
-- Never replaces a file: a second `photo.jpg` becomes `photo (1).jpg`.
+  notification. The card can show each file with a box to tick, the real folder
+  and what stays free on the disk. Without an answer for 3 minutes the request is
+  refused, so that other devices can ask, and stays on screen as missed.
+- Takes only the new files when a device sends the same folder again, and never
+  replaces one: a second `photo.jpg` becomes `photo (1).jpg`.
+- Shows a text from a known device at once. One from a stranger stays hidden until
+  you ask for it. A link in it is shown whole, with the name of its site, and only
+  `http` and `https` can be opened.
+- After a transfer, shows the files selected in the file manager, copies them, or
+  copies their paths.
 - Recognises a device by its certificate. Another device that takes the name of
   a known one is shown in red, and is always asked about, even if it is a known
   device itself. Names that look the same because they use letters of another
@@ -92,16 +99,49 @@ replaces the computer's side only, and differs on these points:
 
 ![No device found: what to do on the phone, a word about the firewall, and links to search again, to add an address and to write a report](assets/screenshots/nobody.png)
 
-A click on the program's name opens Preferences: who can send, the folder and the
-size limit, the known devices, the port, the start with the session, the Colony
+A click on the program's name opens Preferences: who can send, the folders and the
+size limits, the known devices, the port, the start with the session, the Colony
 themes, text size, high contrast, a dyslexia-friendly font, reduced motion, and
 English or French.
 
-What a sender cannot do: write outside the folder, whatever the name it sends;
-fill the disk (the transfer stops when less than 1 GB would stay free, which is
-checked before it starts, at each file and every 64 MB); send more than 10,000
-files at once; keep the place by staying silent for more than 60 seconds.
-Received files are never opened or unpacked.
+What a sender cannot do: write outside the folder, whatever the name it sends or
+the links that lie there; fill the disk (the transfer stops when less than 1 GB
+would stay free, which is checked before it starts, at each file and every 64 MB);
+send more than 10,000 files at once; keep the place by staying silent for more than
+60 seconds; put anything in a `.git` folder, since git runs programs from there.
+Received files are never opened, unpacked or made executable.
+
+### The same folder again
+
+![A phone offers its Camera folder a second time: 312 files are here already, 14 are new, and they can join the folder of the first time](assets/screenshots/request.png)
+
+A file is known when the same device sent it before with the same path, size and
+date, or with the same SHA-256, and the file saved then is still there, unchanged.
+Known files are left out, and one click takes them again. When everything is known,
+nobody is asked and nothing travels. A file without a date and without a checksum
+always counts as new.
+
+A received folder is a new one: `Camera`, then `Camera (1)`. You can choose to
+complete the first one instead, this time or always for that device. Tetrapod then
+adds files and replaces none. It only offers this for a folder that it made for the
+same device. Files that would go through a link, into a hidden folder or into a
+Git repository get a new folder.
+
+The rest of a transfer that was cut goes on in the same folder without another
+question, for 7 days, if it holds nothing but files you had accepted.
+
+### Who comes in
+
+| What you choose | What it means |
+|---|---|
+| Who can send | Everyone with your agreement, known devices, or nobody. The icon beside the clock opens the door to everyone for 10 minutes, and it closes by itself, also after a restart |
+| For each device | Ask each time, or accept without a question for 24 hours, for 30 days or always |
+| Limits without a question | 5 GB for one transfer and 20 GB in 24 hours for each device. Above them you are asked. You can change both |
+| Where files go | The download folder, another one for a device, and one for each kind of file, such as `cbz`. This last rule is only for files sent without a folder |
+
+A device that you refuse twice within 10 minutes is not heard for the next 10. A
+stranger is told by its certificate and its address, so a new certificate does not
+help it. A device that has the name of a known one is asked about every time.
 
 ### A device that is away, or a transfer that is cut
 
@@ -127,8 +167,8 @@ changed go as they are then and are named, those that are gone are named too.
 
 A file that was cut in the middle starts again from its beginning, because the
 protocol sends whole files. If the connection breaks between the last byte of a
-file and its confirmation, that file arrives twice. When the other side is
-Tetrapod too, the rest of a folder arrives in a second folder, `Camera (1)`.
+file and its confirmation, that file is offered again. Another Tetrapod knows it and
+leaves it; LocalSend saves it a second time.
 
 At the end there is one result for the whole parcel: what arrived, the files that
 did not with the reason for each, and one button that tries those again.
@@ -296,8 +336,9 @@ refuses a device that has encryption switched off.
 | Files you receive | stored on this computer | the download folder, or the one you choose |
 | Texts you receive | in memory only | gone when Tetrapod closes |
 | The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
-| Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, and when each one worked | stored on this computer | `known.json` in the data folder, readable by you only |
+| Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, when each one worked, its folder, how it is accepted and what it sent without a question in the last 24 hours | stored on this computer | `known.json` in the data folder, readable by you only |
 | The firewall commands you copied: zone, local network and port | stored on this computer | `firewall.json` in the data folder, readable by you only, to show how to undo them. The last 8 rules |
+| What each device sent: path, size, date and SHA-256 of the files, and where they are | stored on this computer | `received` and `folders.json` in the data folder, readable by you only, to know a file that is offered again. At most about 200,000 files for each device. "Forget this device" removes its lists and leaves the files |
 | Parcels that wait or were cut: the device, the paths, sizes and dates of the files, and which ones arrived | stored on this computer | the `outbox` folder in the data folder, readable by you only, until the parcel arrives or you cancel it. Never a text or a PIN |
 | Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
 | Files or text in the clipboard | read on this computer | only when you press Ctrl+V or Paste |

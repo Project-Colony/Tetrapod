@@ -691,7 +691,16 @@ impl Hub {
                 if let Failure::NoRoom { free, .. } = why {
                     let total: u64 = receiving.files.values().map(|(file, _)| file.bytes).sum();
                     let needed = total.saturating_sub(receiving.progress.bytes());
-                    self.stop_receiving(id, Failure::NoRoom { needed, free });
+                    let why = Failure::NoRoom { needed, free };
+                    // It was the last one, and the core has said already that
+                    // the transfer is over.
+                    if let Some(over) = &mut receiving.over {
+                        if over.is_ok() {
+                            *over = Err(why);
+                        }
+                    } else {
+                        self.stop_receiving(id, why);
+                    }
                 }
             }
         }

@@ -651,7 +651,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Two refusals in a row: its requests are refused for 10 minutes.",
     ),
     ("listen_again", "Allow them again"),
-    ("nothing_new", "{name} offered {files}, all here already."),
+    (
+        "nothing_new_one",
+        "{name} offered {files}, which is here already.",
+    ),
+    (
+        "nothing_new_many",
+        "{name} offered {files}, all here already.",
+    ),
     ("missed", "Missed request from {name}"),
     (
         "missed_desc",

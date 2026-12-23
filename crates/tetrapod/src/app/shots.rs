@@ -999,11 +999,11 @@ fn shots_of_what_comes_again() {
         shot(sized(receiving, 1160.0, 860.0), "preferences-rules");
 
         set_locale(Locale::En);
-        let english = with(
-            camera(),
-            [Message::Completes(Completes::Once), Message::Details],
-        );
-        shot(english, "request-english");
+        let asked = || app(english(asked(from_phone(demo::camera()))));
+        let into = Message::Completes(Completes::Once);
+        // In assets/screenshots.
+        shot(with(asked(), [into.clone()]), "english-request");
+        shot(with(asked(), [into, Message::Details]), "request-english");
     });
 }
 
@@ -1086,6 +1086,34 @@ fn shots_of_the_windows() {
     });
 }
 
+/// The invented network, for a reader of English.
+fn english(mut state: State) -> State {
+    let named = |name: &mut String| {
+        let words = [
+            ("Téléphone", "Phone"),
+            ("PC portable", "Laptop"),
+            ("Tablette", "Tablet"),
+        ];
+        let found = words.iter().find(|(french, _)| french == name);
+        if let Some((_, english)) = found {
+            *name = english.to_string();
+        }
+    };
+    for device in &mut state.devices {
+        named(&mut device.name);
+    }
+    for transfer in &mut state.transfers {
+        named(&mut transfer.peer.name);
+    }
+    if let Some(request) = &mut state.request {
+        named(&mut request.from.name);
+        if let Offer::Files { folder, .. } = &mut request.offer {
+            *folder = "/home/ada/Downloads".into();
+        }
+    }
+    state
+}
+
 #[test]
 fn shots_of_preferences_and_english() {
     with_globals(|| {
@@ -1111,25 +1139,9 @@ fn shots_of_preferences_and_english() {
         theme("stellar_blade", "kaya");
 
         set_locale(Locale::En);
-        let english = |mut state: State| {
-            for (device, name) in state.devices.iter_mut().zip(["Phone", "Laptop", "Tablet"]) {
-                device.name = name.to_string();
-            }
-            for transfer in &mut state.transfers {
-                transfer.peer.name = "Phone".to_string();
-            }
-            state
-        };
         let state = || english(behind_a_firewall(demo::calm()));
         // The first three are in assets/screenshots.
-        let mut busy = english(demo::busy());
-        if let Some(request) = &mut busy.request {
-            request.from.name = "Laptop".to_string();
-            if let Offer::Files { folder, .. } = &mut request.offer {
-                *folder = "/home/ada/Downloads".into();
-            }
-        }
-        shot(app(busy), "english");
+        shot(app(english(demo::busy())), "english");
         shot(app(behind_a_firewall(demo::alone())), "english-nobody");
         let mut parked = english(waiting(Wait::Cut, 5, true));
         let phone = Panel::Device(demo::fingerprint(PHONE));

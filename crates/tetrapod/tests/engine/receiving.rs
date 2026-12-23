@@ -287,7 +287,7 @@ async fn a_text_of_a_known_device_leaves_the_way_free() {
     desk.engine.set_accept(phone.fingerprint(), Accept::Ask);
     desk.regards(&phone.fingerprint(), Standing::Known(Accept::Ask))
         .await;
-    for content in ["one", "two"] {
+    for content in ["first text", "second text"] {
         assert_eq!(phone.offer(text(content)).await, Ok(None));
         let read = desk
             .event(|event| match event {
@@ -323,8 +323,7 @@ async fn trust_has_an_end_and_two_limits() {
     let phone = Phone::new("Phone", &desk);
     // Seen once, so that it can be let in.
     ask(&mut desk, &phone, photos(0..1)).await;
-    let soon = SystemTime::now() + Duration::from_secs(3);
-    let until = Accept::Until(soon);
+    let until = Accept::Until(SystemTime::now() + Duration::from_secs(3_600));
     desk.engine.set_accept(phone.fingerprint(), until);
     desk.regards(&phone.fingerprint(), Standing::Known(until))
         .await;
@@ -337,15 +336,25 @@ async fn trust_has_an_end_and_two_limits() {
     assert_eq!(request.because, Some(Because::Day));
     send_alone(&mut desk, &phone, photos(2..3)).await;
 
+    let soon = SystemTime::now() + Duration::from_millis(500);
+    desk.engine
+        .set_accept(phone.fingerprint(), Accept::Until(soon));
     let ask_again_now = Standing::Known(Accept::Ask);
     desk.regards(&phone.fingerprint(), ask_again_now).await;
-    let request = ask_again(&mut desk, &phone, photos(3..4)).await;
+    let request = ask(&mut desk, &phone, photos(3..4)).await;
     assert_eq!((request.because, request.problem), (None, None));
 }
 
-/// The same after the user has refused before, which would silence the device.
+/// The same after two refusals, which silenced the device.
 async fn ask_again(desk: &mut Desk, phone: &Phone, offered: Vec<FileDto>) -> Request {
+    let is_silenced = |state: &State, is: bool| {
+        let mut devices = state.devices.iter();
+        let device = devices.find(|one| one.fingerprint == phone.fingerprint());
+        device.is_some_and(|device| device.is_silenced == is)
+    };
+    desk.until("silent", |state| is_silenced(state, true)).await;
     desk.engine.listen_again(phone.fingerprint());
+    desk.until("heard", |state| is_silenced(state, false)).await;
     ask(desk, phone, offered).await
 }
 
@@ -405,16 +414,8 @@ async fn who_is_refused_twice_is_not_heard() {
         .await;
     let request = ask(&mut desk, &first, photos(0..1)).await;
     assert_eq!(request.from.name, "Stranger", "the others made no noise");
-    let is_silenced = |state: &State, is: bool| {
-        let mut devices = state.devices.iter();
-        let device = devices.find(|one| one.fingerprint == first.fingerprint());
-        device.is_some_and(|device| device.is_silenced == is)
-    };
-    desk.until("silent", |state| is_silenced(state, true)).await;
     assert_eq!(first.offer(photos(0..1)).await, Err(403));
-    desk.engine.listen_again(first.fingerprint());
-    desk.until("heard", |state| is_silenced(state, false)).await;
-    ask(&mut desk, &first, photos(0..1)).await;
+    ask_again(&mut desk, &first, photos(0..1)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -493,6 +494,7 @@ async fn a_folder_for_a_device_and_one_for_a_kind() {
         assert_eq!(request.problem, Some(Failure::FolderMissing { path }));
         // The user picks one place for all, and says yes before the engine has
         // looked at it.
+        *desk.place.slow.lock().unwrap() = Duration::from_millis(300);
         desk.engine.put_request_in(request.id, other.clone());
         desk.engine.accept(request.id, Yes::default());
     };

@@ -331,7 +331,12 @@ pub fn because(why: Because) -> String {
 
 pub fn nothing_new(name: &str, count: u64) -> String {
     let files = files(count);
-    t_with("nothing_new", &[("name", name), ("files", &files)])
+    let key = if count == 1 {
+        "nothing_new_one"
+    } else {
+        "nothing_new_many"
+    };
+    t_with(key, &[("name", name), ("files", &files)])
 }
 
 pub fn copy_paths(count: usize) -> String {

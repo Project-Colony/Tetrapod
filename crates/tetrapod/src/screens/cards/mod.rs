@@ -123,7 +123,10 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         Some((foot, height)) => (Some(foot), height),
         None => (None, 0.0),
     };
-    let above = padding.bottom(if foot.is_some() { 0.0 } else { padding.bottom });
+    let above = match foot {
+        Some(_) => padding.bottom(look.px(4.0)),
+        None => padding,
+    };
     // The whole card scrolls in a window too low for it.
     let content = scroll(&desk.look, container(sheet.content).padding(above))
         .width(width)
@@ -212,8 +215,8 @@ impl<'a> Desk<'a> {
             .into()
     }
 
-    /// The same, to stay in sight: with their height, for buttons that have these
-    /// words on them.
+    /// The same, to stay in sight: with their height, for a pill and then plain
+    /// buttons that have these words on them.
     fn foot<const N: usize>(
         &self,
         labels: [&str; N],
@@ -223,11 +226,15 @@ impl<'a> Desk<'a> {
         let gap = look.px(12.0);
         let mut rows = 1.0;
         let mut taken = 0.0;
-        for label in labels {
+        for (index, label) in labels.into_iter().enumerate() {
+            // As `pill` and `plain` draw them.
+            let (font, side) = match index {
+                0 => (look.typo.bold, 19.0),
+                _ => (look.typo.regular, 16.0),
+            };
             let size = look.px(13.0).round();
-            let words = measure(label, look.typo.bold, size, f32::INFINITY).width;
-            // The wider of the margins of `pill` and `plain`.
-            let button = words + 2.0 * look.px(19.0);
+            let words = measure(label, font, size, f32::INFINITY).width;
+            let button = words + 2.0 * look.px(side);
             if taken > 0.0 && taken + gap + button > self.width {
                 rows += 1.0;
                 taken = 0.0;

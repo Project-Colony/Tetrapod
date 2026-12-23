@@ -75,6 +75,9 @@ async fn files_and_folders_arrive_whole_with_their_dates() {
     let ask = Standing::Known(Accept::Ask);
     ada.regards(&bob.fingerprint(), ask.clone()).await;
     bob.regards(&ada.fingerprint(), ask.clone()).await;
+    // The address that worked is the one the radar had: written once.
+    let known = fs::read_to_string(ada.root.path().join("data/known.json")).unwrap();
+    assert_eq!(known.matches("\"host\"").count(), 1, "{known}");
 
     // The same again: nothing is replaced.
     ada.send(&to.fingerprint, vec![camera]).await;

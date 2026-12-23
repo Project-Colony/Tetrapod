@@ -132,9 +132,7 @@ impl Known {
         }
         device.kind = kind;
         if let Some(address) = address {
-            device.addresses.retain(|other| *other != address);
-            device.addresses.insert(0, address);
-            device.addresses.truncate(MOST_ADDRESSES);
+            put_first(&mut device.addresses, address);
         }
         let stale = now
             .duration_since(device.last_seen)
@@ -156,6 +154,13 @@ impl Known {
     fn save(&self) -> Result<(), Failure> {
         files::save(&self.path, &self.devices).map_err(|error| Failure::storage(&self.path, &error))
     }
+}
+
+/// Notes the address that worked last, which may be on the list already.
+pub fn put_first(addresses: &mut Vec<Address>, address: Address) {
+    addresses.retain(|other| *other != address);
+    addresses.insert(0, address);
+    addresses.truncate(MOST_ADDRESSES);
 }
 
 /// Whether two names look the same to someone in a hurry: without their case,

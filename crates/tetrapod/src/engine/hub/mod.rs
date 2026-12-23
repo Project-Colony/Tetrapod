@@ -11,7 +11,7 @@ use super::address::Address;
 use super::failure::Failure;
 use super::firewall::{self, FirewallHelp};
 use super::identity::Identity;
-use super::known::{Accept, Known, KnownDevice};
+use super::known::{Accept, Known, KnownDevice, put_first};
 use super::network::{self, Lan};
 use super::parcel::Preparing;
 use super::send::{Cargo, News};
@@ -537,10 +537,10 @@ impl Hub {
             return;
         }
         let now = SystemTime::now();
-        let addresses = address
-            .into_iter()
-            .chain(self.radar.addresses(&peer.fingerprint))
-            .collect();
+        let mut addresses = self.radar.addresses(&peer.fingerprint);
+        if let Some(address) = address {
+            put_first(&mut addresses, address);
+        }
         let remembered = self.known.remember(KnownDevice {
             fingerprint: peer.fingerprint.clone(),
             name: peer.name.clone(),

@@ -135,13 +135,17 @@ impl Landing {
         let Some((name, parents)) = sent.split_last() else {
             return Ok(self.folder.clone());
         };
-        if let Some(folder) = placed.folders.get(sent) {
+        // The user can have renamed or removed it during the transfer.
+        if let Some(folder) = placed.folders.get(sent).filter(|folder| folder.is_dir()) {
             return Ok(folder.clone());
         }
-        let parent = self.folder_for(placed, parents)?;
-        let folder = placed.first_free(parent.join(name), |path| fs::create_dir(path))?;
+        let wanted = self.folder_for(placed, parents)?.join(name);
+        if placed.folders.contains_key(sent) {
+            placed.numbers.remove(&wanted);
+        }
+        let folder = placed.first_free(wanted, |path| fs::create_dir(path))?;
         placed.folders.insert(sent.to_vec(), folder.clone());
-        if parents.is_empty() {
+        if parents.is_empty() && !placed.received.contains(&folder) {
             placed.received.push(folder.clone());
         }
         Ok(folder)
@@ -163,7 +167,9 @@ impl Landing {
             }
         }
         let mut placed = self.placed.lock().expect("no panic while it is held");
-        std::mem::take(&mut placed.received)
+        let mut received = std::mem::take(&mut placed.received);
+        received.retain(|path| path.exists());
+        received
     }
 }
 
@@ -310,6 +316,23 @@ mod tests {
         let staged = landing.staged();
         fs::write(&staged, content).unwrap();
         landing.place(&staged, &names::parts(sent)).unwrap()
+    }
+
+    #[test]
+    fn a_folder_renamed_meanwhile_does_not_lose_the_rest() {
+        let desk = desk();
+        let landing = desk.land("1");
+        receive(&landing, "Camera/sub/1.jpg", "one");
+        let renamed = desk.folder.join("Rome");
+        fs::rename(desk.folder.join("Camera"), renamed).unwrap();
+        receive(&landing, "Camera/sub/2.jpg", "two");
+        receive(&landing, "Camera/3.jpg", "three");
+
+        assert_eq!(landing.close(), [desk.folder.join("Camera")]);
+        assert_eq!(
+            desk.names(),
+            ["Camera/3.jpg", "Camera/sub/2.jpg", "Rome/sub/1.jpg"]
+        );
     }
 
     #[test]

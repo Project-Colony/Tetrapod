@@ -12,10 +12,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// Whether [`Folder::sync`] waits for everything that was written on its disk.
-/// Elsewhere, each file has to be waited for.
-pub const SYNCS_AT_ONCE: bool = cfg!(any(target_os = "linux", target_os = "android"));
-
 /// What tells a folder from another one that has its path later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
@@ -230,14 +226,22 @@ impl Folder {
         &self.path
     }
 
-    /// Waits until everything written on this disk is really there.
+    /// Waits until what was written on this disk, these files among it, is
+    /// really there.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub fn sync(&self) -> io::Result<()> {
+    pub fn sync(&self, _files: &[PathBuf]) -> io::Result<()> {
         Ok(rustix::fs::syncfs(&self.handle)?)
     }
 
+    /// Here each file is waited for, one after the other.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    pub fn sync(&self) -> io::Result<()> {
+    pub fn sync(&self, files: &[PathBuf]) -> io::Result<()> {
+        for file in files {
+            // The user may have moved it since.
+            if let Ok(file) = File::options().write(true).open(file) {
+                file.sync_all()?;
+            }
+        }
         Ok(())
     }
 

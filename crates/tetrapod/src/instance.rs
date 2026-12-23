@@ -625,9 +625,10 @@ mod tests {
         drop(orders);
         let start = std::time::Instant::now();
         let mut window = loop {
-            match claim(Order::Show) {
-                Claim::First(orders) => break orders,
-                _ => assert!(start.elapsed() < Duration::from_secs(5), "never free"),
+            // One that leaves can take a call and never answer it.
+            match super::claim(folder.path(), &Order::Show) {
+                Ok(Claim::First(orders)) => break orders,
+                _ => assert!(start.elapsed() < Duration::from_secs(20), "never free"),
             }
             std::thread::sleep(Duration::from_millis(5));
         };

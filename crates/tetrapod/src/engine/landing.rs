@@ -50,6 +50,8 @@ struct Placed {
     numbers: HashMap<PathBuf, u32>,
     /// What appeared in the folder of the user.
     received: Vec<PathBuf>,
+    /// Every file that has its name.
+    files: Vec<PathBuf>,
 }
 
 /// The folders on the disk for those that were sent: their path there, and the
@@ -200,6 +202,7 @@ impl Landing {
             old,
             numbers,
             received,
+            files,
         } = placed;
         let completed = folders.first().is_some_and(|top| {
             let is_hidden = parts.iter().any(|part| part.starts_with('.'));
@@ -231,6 +234,7 @@ impl Landing {
             self.staging.publish(staged, &folder, name)
         })?;
         let target = folder.path().join(name);
+        files.push(target.clone());
         match folders.len().checked_sub(1) {
             None => received.push(target.clone()),
             Some(above) => {
@@ -287,9 +291,13 @@ impl Landing {
         })
     }
 
-    /// Waits until what arrived is safe from a power cut. Slow.
+    /// Waits until what arrived is safe from a power cut: the sender will not
+    /// send it again. Slow.
     pub fn sync(&self) {
-        if let Err(error) = self.folder.sync() {
+        let mut placed = self.placed.lock().expect("no panic while it is held");
+        let files = std::mem::take(&mut placed.files);
+        drop(placed);
+        if let Err(error) = self.folder.sync(&files) {
             tracing::warn!("cannot wait for the disk: {error}");
         }
     }

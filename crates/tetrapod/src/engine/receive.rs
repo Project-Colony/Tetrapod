@@ -3,7 +3,6 @@
 use super::computer::Computer;
 use super::diary::Diary;
 use super::failure::Failure;
-use super::folder::SYNCS_AT_ONCE;
 use super::landing::{self, Landing};
 use super::ledger::Entry;
 use super::offer::Expected;
@@ -151,11 +150,6 @@ async fn write(
     file.flush().await.map_err(failed)?;
     if *written < expected.bytes {
         return Err(Failure::Cut);
-    }
-    // Its name must not be on the disk before what it holds: the sender would
-    // not send it again after a power cut.
-    if !SYNCS_AT_ONCE {
-        file.get_ref().sync_all().await.map_err(failed)?;
     }
     if let Some(modified) = expected.modified {
         let file = file.into_inner().into_std().await;

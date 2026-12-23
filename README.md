@@ -41,6 +41,10 @@ replaces the computer's side only, and differs on these points:
   devices are told apart by their certificate.
 - Devices, files and progress are on one screen: you click the device, and its
   ring fills.
+- Files for a device that is away wait for it, and a transfer that was cut goes
+  on with the files that had not arrived. LocalSend 1.19 has neither
+  ([sending later](https://github.com/localsend/localsend/issues/2201),
+  [resuming](https://github.com/localsend/localsend/issues/1191)).
 
 ## What it does
 
@@ -66,6 +70,10 @@ replaces the computer's side only, and differs on these points:
 - Sends files, whole folders or a text, with speed, time left and cancel. Asks
   for the PIN when the other device has one. Add files with the file picker, with
   Ctrl+V after a copy in the file manager, or with `tetrapod send FILE...`.
+- Sends to several devices: Shift+click, or Shift+Enter, picks them, then a click
+  on one of them sends to all. Two transfers run at once, the others wait.
+- Keeps the computer awake during a transfer, with one logind lock on Linux. The
+  screen still locks.
 - Receives after you accept, in the window or with the two buttons of the
   notification. A device you trust can be accepted without a question, up to a
   size you choose, and you are still notified each time.
@@ -94,6 +102,63 @@ fill the disk (the transfer stops when less than 1 GB would stay free, which is
 checked before it starts, at each file and every 64 MB); send more than 10,000
 files at once; keep the place by staying silent for more than 60 seconds.
 Received files are never opened or unpacked.
+
+### A device that is away, or a transfer that is cut
+
+Click a known device that is away and the files wait on the middle ring. They
+leave when it calls this computer or answers the question that Tetrapod sends to
+its last addresses every 30 seconds. On a phone, LocalSend has to be open for
+that. A parcel is kept for 7 days, then Tetrapod asks once whether it still has to
+go. Only its paths are kept, so the files are read when they leave: those that
+changed go as they are then and are named, those that are gone are named too.
+
+![A phone that is away: the ring shows that 62% had arrived, and the card says what happens to the rest](assets/screenshots/waiting.png)
+
+| What happens | What Tetrapod does |
+|---|---|
+| The connection breaks, or nothing moves for 60 seconds | Tries again when the device answers, with the files it has not confirmed. After a try that brings nothing over it waits 30 seconds, then 2 and 10 minutes |
+| The device receives something else | Tries every 15 seconds for 10 minutes |
+| The device still waits for the rest of a cut transfer, because this computer has another address now | Says so: its receiving screen has to be closed |
+| The user of the device refuses or cancels | Stops. You can send again |
+| The device wants a PIN | Asks you, three times at most. The PIN is never written on the disk |
+| The device no longer listens, after wrong PINs | Tries every minute for 10 minutes. Its app has to be started again |
+| Its user does not answer | Asks four times in all, for 5 minutes each |
+
+A file that was cut in the middle starts again from its beginning, because the
+protocol sends whole files. If the connection breaks between the last byte of a
+file and its confirmation, that file arrives twice. When the other side is
+Tetrapod too, the rest of a folder arrives in a second folder, `Camera (1)`.
+
+At the end there is one result for the whole parcel: what arrived, the files that
+did not with the reason for each, and one button that tries those again.
+
+A text also waits, but only as long as Tetrapod runs, since texts are never
+written on the disk.
+
+### Command line
+
+```bash
+tetrapod send FILE...                       # puts them in the window
+tetrapod send --to "My phone" FILE...       # sends, and waits for the end
+tetrapod send --to "My phone" --later FILE...
+tetrapod status [--json]
+```
+
+`--to` takes the name of a known device or its four-character code. It uses the
+Tetrapod that runs. When none does, it sends by itself, without a window and
+without a desktop, and refuses what others try to send meanwhile. Ctrl+C cancels.
+`--later` puts the files in the outbox and ends at once; they leave when a
+Tetrapod runs and the device is there.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every file arrived, or the device needed none |
+| 1 | nothing arrived |
+| 2 | the device refused |
+| 3 | no known device has this name, or it does not answer |
+| 4 | a part arrived |
+| 5 | several known devices have this name; their codes are listed |
+| 64 | the command line is wrong |
 
 ### Firewall
 
@@ -125,8 +190,6 @@ soon as it is free, or listens on another one if you ask.
   exist on Linux only. Without the icon, closing the window quits.
 - Hyprland, Sway and niri do not read the autostart folder by themselves.
   Preferences then shows the line to add to their configuration.
-- A transfer that was cut starts again from the beginning. Files that had
-  arrived whole stay, and the second time they get another name.
 - The window needs Vulkan, Metal or DirectX 12. Without them it is drawn by the
   processor, because iced leaves shapes out with OpenGL. `WGPU_BACKEND` overrides
   this.
@@ -216,6 +279,7 @@ refuses a device that has encryption switched off.
 | The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
 | Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, and when each one worked | stored on this computer | `known.json` in the data folder, readable by you only |
 | The firewall commands you copied: zone, local network and port | stored on this computer | `firewall.json` in the data folder, readable by you only, to show how to undo them. The last 8 rules |
+| Parcels that wait or were cut: the device, the paths, sizes and dates of the files, and which ones arrived | stored on this computer | the `outbox` folder in the data folder, readable by you only, until the parcel arrives or you cancel it. Never a text or a PIN |
 | Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
 | Files or text in the clipboard | read on this computer | only when you press Ctrl+V or Paste |
 | An entry to start with the session | stored on this computer | `~/.config/autostart/tetrapod.desktop`, only while you ask for it in Preferences |

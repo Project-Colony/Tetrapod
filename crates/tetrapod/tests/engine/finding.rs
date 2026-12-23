@@ -239,6 +239,20 @@ async fn a_change_of_network_or_a_sleep_opens_everything_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_search_that_meets_another_network_opens_the_port_again_too() {
+    let slow = |setup: &mut Setup| setup.patience.glance = Duration::from_secs(600);
+    let mut desk = Desk::with("Desk", slow).await;
+    let before = desk.port();
+    desk.place.connect();
+    desk.engine.search();
+    desk.until("another port", |state| {
+        state.me.addresses == ["127.0.0.1"]
+            && matches!(state.reception, Reception::Open { port } if port != before)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_report_never_says_who_or_where() {
     let mut desk = Desk::new("Secret desk").await;
     desk.place.connect();

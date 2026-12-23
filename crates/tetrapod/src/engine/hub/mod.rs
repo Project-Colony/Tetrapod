@@ -427,6 +427,19 @@ impl Hub {
             self.woke().await;
         }
 
+        if self.read_network() && self.is_receiving() {
+            self.search(false).await;
+        }
+        if let Reception::PortTaken { port, .. } = self.reception
+            && is_free(port)
+        {
+            self.reopen = true;
+        }
+    }
+
+    /// Looks at the network cards. Another network makes everything start again,
+    /// and forgets what was learnt about the one before.
+    fn read_network(&mut self) -> bool {
         let cards = self.computer.cards();
         let lans = |cards: &[Card]| -> Vec<Card> {
             let lans = cards.iter().filter(|card| card.is_lan());
@@ -436,19 +449,13 @@ impl Hub {
         let has_moved = networks != lans(&self.cards);
         self.cards = cards;
         if has_moved {
-            tracing::info!("the network has changed, searching again");
+            tracing::info!("the network has changed");
             let networks = networks.len();
             self.journal.note(Step::NetworkChanged { networks });
-            // What was learnt was about the other network.
             self.reached = false;
-            self.start_again().await;
+            self.start_again();
         }
-
-        if let Reception::PortTaken { port, .. } = self.reception
-            && is_free(port)
-        {
-            self.reopen = true;
-        }
+        has_moved
     }
 
     async fn woke(&mut self) {
@@ -457,18 +464,18 @@ impl Hub {
             tracing::info!("the computer woke up, searching again");
             self.woke = Some(std::time::Instant::now());
             self.journal.note(Step::Woke);
-            self.start_again().await;
+            self.start_again();
+            if self.is_receiving() {
+                self.search(false).await;
+            }
         }
     }
 
     /// Opens the port and the search again: the old sockets can be deaf. The
     /// port waits for what is being received.
-    async fn start_again(&mut self) {
+    fn start_again(&mut self) {
         self.radar.knocked = 0;
         self.reopen = true;
-        if self.is_receiving() {
-            self.search(false).await;
-        }
     }
 
     fn lans(&self) -> impl Iterator<Item = &Card> {

@@ -378,7 +378,7 @@ impl Hub {
 
     /// The search, without showing it.
     pub(super) async fn look_around(&mut self) {
-        self.cards = self.computer.cards();
+        self.read_network();
         self.ask_firewall();
 
         let mut asked: Vec<(Fingerprint, Address)> = Vec::new();

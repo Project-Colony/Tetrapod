@@ -898,7 +898,14 @@ async fn a_computer_with_another_address_does_not_trust_the_answer_to_its_goodby
             tokio::time::sleep(Duration::from_millis(800)).await;
             assert!(unclosed.exists(), "nothing proves that it is closed");
         } else {
-            ada.until("it heard", |_| !unclosed.exists()).await;
+            // The window hears nothing of it: only the file tells.
+            let closed = async {
+                while unclosed.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let closed = timeout(Duration::from_secs(20), closed).await;
+            closed.expect("it heard");
         }
     }
 }

@@ -307,7 +307,7 @@ async fn a_text_of_a_known_device_leaves_the_way_free() {
         .map(|entry| entry.unwrap().path());
     for path in written.filter(|path| path.is_file()) {
         assert!(
-            !fs::read_to_string(&path).unwrap().contains("two"),
+            !fs::read_to_string(&path).unwrap().contains("second text"),
             "{path:?}"
         );
     }

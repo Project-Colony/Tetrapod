@@ -29,11 +29,21 @@ pub(super) struct Sending {
 
 impl Hub {
     pub(super) fn send_parcel(&mut self, to: Fingerprint) {
-        self.send(to, Cargo::Paths(self.parcel.paths()));
+        self.send(to, Cargo::Files(self.parcel.chosen()));
     }
 
     pub(super) fn send_text(&mut self, to: Fingerprint, text: String) {
-        self.send(to, Cargo::Text(text));
+        self.send(to, Cargo::Text(text.into()));
+    }
+
+    pub(super) fn send_again(&mut self, id: u64) {
+        let over = self.transfer(id).filter(|transfer| transfer.is_over());
+        if let Some(to) = over.map(|transfer| transfer.peer.fingerprint.clone())
+            && let Some(cargo) = self.cargoes.get(&id).cloned()
+        {
+            self.dismiss(id);
+            self.send(to, cargo);
+        }
     }
 
     fn send(&mut self, to: Fingerprint, cargo: Cargo) {
@@ -49,7 +59,10 @@ impl Hub {
             direction: Direction::Sending,
             peer: peer.clone(),
             title: String::new(),
-            is_text: matches!(cargo, Cargo::Text(_)),
+            text: match &cargo {
+                Cargo::Text(text) => Some(text.clone()),
+                Cargo::Files(_) => None,
+            },
             files: Count::default(),
             bytes: Count::default(),
             speed: None,
@@ -69,6 +82,7 @@ impl Hub {
             session: None,
             address: None,
         });
+        self.cargoes.insert(id, cargo.clone());
         let errand = Errand {
             id,
             identity: self.identity.clone(),
@@ -133,6 +147,11 @@ impl Hub {
                     transfer.bytes.total = bytes;
                 }
             }
+            News::Taken(bytes) => {
+                if let Some(transfer) = self.transfer(id) {
+                    transfer.bytes.total = bytes;
+                }
+            }
             News::Tried { address, answered } => {
                 let peer = &self.sending[at].peer.fingerprint;
                 self.radar.tried(peer, address.clone(), answered);
@@ -161,6 +180,10 @@ impl Hub {
                     self.remember(&sending.peer, None, sending.address);
                 }
                 self.finish(id, result);
+                let is_whole = self.transfer(id).is_some_and(|sent| sent.is_whole());
+                if let (true, Some(Cargo::Files(went))) = (is_whole, self.cargoes.get(&id)) {
+                    self.parcel.arrived(went);
+                }
             }
         }
     }

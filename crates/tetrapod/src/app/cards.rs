@@ -76,7 +76,7 @@ impl Card<'_> {
 /// under its device, and what the user stopped is not told at all.
 pub fn has_result(transfer: &Transfer) -> bool {
     match &transfer.phase {
-        Phase::Done => transfer.direction == Direction::Receiving || !transfer.failures.is_empty(),
+        Phase::Done => transfer.direction == Direction::Receiving || !transfer.is_whole(),
         Phase::Stopped(why) => *why != Failure::Cancelled,
         _ => false,
     }

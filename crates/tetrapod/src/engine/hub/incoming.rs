@@ -233,7 +233,7 @@ impl Hub {
         };
         let peer = pending.shown.from.clone();
         let address = pending.address.clone();
-        let is_impostor = pending.shown.standing == Standing::Impostor;
+        let is_impostor = matches!(pending.shown.standing, Standing::Impostor { .. });
         match self.take(pending, folder) {
             Ok(_) if is_impostor => {}
             Ok(_) => self.remember(&peer, always.then_some(Accept::Always), Some(address)),
@@ -319,7 +319,7 @@ impl Hub {
                 done: 0,
                 total: bytes,
             },
-            is_text: false,
+            text: None,
             speed: None,
             silent: None,
             phase: Phase::Moving,

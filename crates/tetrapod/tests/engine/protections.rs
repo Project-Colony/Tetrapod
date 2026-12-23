@@ -268,7 +268,7 @@ async fn the_name_of_a_known_device_opens_nothing() {
     let thief = Phone::new("ADA’s phone ", &desk);
     let decide = async {
         let request = desk.request().await;
-        assert_eq!(request.standing, Standing::Impostor);
+        assert_eq!(request.standing, Standing::Impostor { known_as: None });
         assert_eq!(request.from.fingerprint, thief.fingerprint());
         // Even a wrong click does not make it trusted.
         desk.engine.accept(request.id, true, None);
@@ -276,7 +276,7 @@ async fn the_name_of_a_known_device_opens_nothing() {
     assert_eq!(tokio::join!(thief.offer(hello()), decide).0, Ok(None));
     let again = async {
         let request = desk.request().await;
-        assert_eq!(request.standing, Standing::Impostor);
+        assert_eq!(request.standing, Standing::Impostor { known_as: None });
         desk.engine.refuse(request.id);
     };
     assert_eq!(tokio::join!(thief.offer(hello()), again).0, Err(403));
@@ -297,6 +297,51 @@ async fn the_name_of_a_known_device_opens_nothing() {
         desk.engine.refuse(request.id);
     };
     assert_eq!(tokio::join!(phone.offer(hello()), asked).0, Err(403));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_device_that_takes_the_name_of_another_is_announced() {
+    let mut desk = Desk::new("Desk").await;
+    let mine = Phone::new("My phone", &desk);
+    let mut tom = Phone::new("Tom", &desk);
+    for phone in [&mine, &tom] {
+        let accept = async {
+            let request = desk.request().await;
+            assert_eq!(request.standing, Standing::Unknown);
+            desk.engine.accept(request.id, false, None);
+        };
+        let (session, ()) = tokio::join!(phone.offer(vec![file("1", "a", 1)]), accept);
+        let session = session.unwrap().unwrap();
+        phone.upload(&session, "1", "x").await.unwrap();
+        desk.finished().await;
+    }
+    // Not even one that enters without a question keeps that right.
+    desk.engine.set_accept(tom.fingerprint(), Accept::Always);
+    desk.regards(&tom.fingerprint(), Standing::Known(Accept::Always))
+        .await;
+
+    tom.rename("My phone");
+    let known_as = Some("Tom".to_string());
+    // Twice: seeing it once must not make its new name the usual one.
+    for _ in 0..2 {
+        let refuse = async {
+            let request = desk.request().await;
+            let known_as = known_as.clone();
+            assert_eq!(request.standing, Standing::Impostor { known_as });
+            desk.engine.refuse(request.id);
+        };
+        let offer = tom.offer(vec![file("1", "b", 1)]);
+        assert_eq!(tokio::join!(offer, refuse).0, Err(403));
+    }
+    desk.regards(&tom.fingerprint(), Standing::Impostor { known_as })
+        .await;
+    desk.regards(&mine.fingerprint(), Standing::Known(Accept::Ask))
+        .await;
+
+    // The user says that it is fine.
+    desk.engine.set_accept(tom.fingerprint(), Accept::Ask);
+    desk.regards(&tom.fingerprint(), Standing::Known(Accept::Ask))
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

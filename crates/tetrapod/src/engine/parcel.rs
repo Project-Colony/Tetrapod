@@ -126,6 +126,16 @@ pub fn why_not_read(error: &io::Error) -> Failure {
 pub struct Preparing {
     entries: Vec<Entry>,
     next_id: u64,
+    /// See [`Parcel::sent`].
+    sent: bool,
+}
+
+/// A file or a folder of the parcel on its way out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen {
+    /// Its number in the parcel, which is never given to another one.
+    pub item: u64,
+    pub path: PathBuf,
 }
 
 struct Entry {
@@ -147,9 +157,19 @@ impl Drop for Entry {
 }
 
 impl Preparing {
+    /// Adds files and folders, to another parcel when this one was sent.
+    pub fn add(&mut self, paths: &[PathBuf], notes: &Notes) {
+        if self.sent {
+            self.clear();
+        }
+        for path in paths {
+            self.add_one(path, notes);
+        }
+    }
+
     /// Adds a file or a folder and starts to count it. What is already in the
     /// parcel, alone or inside a folder of it, is not added twice.
-    pub fn add(&mut self, path: &Path, notes: &Notes) {
+    fn add_one(&mut self, path: &Path, notes: &Notes) {
         let path = match std::path::absolute(path) {
             Ok(path) => path,
             Err(_) => path.into(),
@@ -227,20 +247,36 @@ impl Preparing {
 
     pub fn remove(&mut self, id: u64) {
         self.entries.retain(|entry| entry.item.id != id);
+        self.sent &= !self.entries.is_empty();
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.sent = false;
+    }
+
+    /// The items `went` have arrived. Those added while they travelled stay,
+    /// alone: they have not been sent.
+    pub fn arrived(&mut self, went: &[Chosen]) {
+        let has_gone = |entry: &Entry| went.iter().any(|one| one.item == entry.item.id);
+        if self.entries.iter().all(has_gone) {
+            self.sent = !self.entries.is_empty();
+        } else {
+            self.entries.retain(|entry| !has_gone(entry));
+        }
     }
 
     pub fn is_counting(&self) -> bool {
         self.entries.iter().any(|entry| entry.item.counting)
     }
 
-    pub fn paths(&self) -> Vec<PathBuf> {
+    pub fn chosen(&self) -> Vec<Chosen> {
         self.entries
             .iter()
-            .map(|entry| entry.item.path.clone())
+            .map(|entry| Chosen {
+                item: entry.item.id,
+                path: entry.item.path.clone(),
+            })
             .collect()
     }
 
@@ -251,6 +287,7 @@ impl Preparing {
                 .iter()
                 .map(|entry| entry.item.clone())
                 .collect(),
+            sent: self.sent,
         }
     }
 }
@@ -310,6 +347,46 @@ mod tests {
         );
     }
 
+    fn paths(parcel: &Preparing) -> Vec<PathBuf> {
+        parcel.chosen().into_iter().map(|one| one.path).collect()
+    }
+
+    #[tokio::test]
+    async fn only_what_arrived_counts_as_sent() {
+        let (notes, _inbox) = mpsc::unbounded_channel();
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|name| root.path().join(name));
+        let mut parcel = Preparing::default();
+        let add = |parcel: &mut Preparing, path: &PathBuf| {
+            parcel.add(std::slice::from_ref(path), &notes);
+        };
+
+        add(&mut parcel, &a);
+        let first = parcel.chosen();
+        // Added while the first one travels.
+        add(&mut parcel, &b);
+        parcel.arrived(&first);
+        assert_eq!(paths(&parcel), [b.as_path()], "it has not left yet");
+        assert!(!parcel.shown().sent);
+
+        parcel.arrived(&parcel.chosen());
+        assert!(parcel.shown().sent && paths(&parcel) == [b.as_path()]);
+        add(&mut parcel, &c);
+        assert_eq!(paths(&parcel), [c.as_path()], "another parcel");
+        assert!(!parcel.shown().sent);
+
+        // Emptied and filled again meanwhile, even with the same file.
+        let gone = parcel.chosen();
+        parcel.clear();
+        add(&mut parcel, &c);
+        parcel.arrived(&gone);
+        assert!(!parcel.shown().sent && paths(&parcel) == [c.as_path()]);
+
+        parcel.arrived(&parcel.chosen());
+        parcel.remove(parcel.chosen()[0].item);
+        assert!(!parcel.shown().sent, "nothing is left to call sent");
+    }
+
     #[tokio::test]
     async fn nothing_is_in_the_parcel_twice() {
         let root = tempfile::tempdir().unwrap();
@@ -320,14 +397,13 @@ mod tests {
         let (notes, mut inbox) = mpsc::unbounded_channel();
         let mut parcel = Preparing::default();
 
-        parcel.add(&folder.join("inside"), &notes);
-        parcel.add(&folder.join("inside"), &notes);
-        assert_eq!(parcel.paths(), [folder.join("inside")]);
-        parcel.add(&folder, &notes);
-        parcel.add(&folder.join("inside"), &notes);
-        assert_eq!(parcel.paths(), [folder.as_path()], "the folder has it");
-        parcel.add(&root.path().join("folder.txt"), &notes);
-        parcel.add(&root.path().join("gone"), &notes);
+        let inside = folder.join("inside");
+        parcel.add(&[inside.clone(), inside.clone()], &notes);
+        assert_eq!(paths(&parcel), [inside.as_path()]);
+        parcel.add(&[folder.clone(), inside], &notes);
+        assert_eq!(paths(&parcel), [folder.as_path()], "the folder has it");
+        let others = ["folder.txt", "gone"].map(|name| root.path().join(name));
+        parcel.add(&others, &notes);
         assert!(parcel.is_counting());
 
         let mut gone = Vec::new();

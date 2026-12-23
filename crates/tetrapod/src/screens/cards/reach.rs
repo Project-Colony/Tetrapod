@@ -5,7 +5,7 @@ use crate::app::{ADDRESS, CARD, Knock, Message};
 use crate::engine::state::Reception;
 use crate::i18n::{t, t_with};
 use crate::screens::header;
-use crate::ui::controls::{field, outline, pill, plain};
+use crate::ui::controls::{field, outline, pill, plain, sample};
 use crate::wording;
 
 pub fn address<'a>(desk: &Desk<'a>) -> Sheet<'a> {
@@ -56,7 +56,7 @@ pub fn firewall<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         let commands = help.open.join("\n");
         content
             .push(desk.below(t("firewall_desc")))
-            .push(desk.sample(commands.clone()))
+            .push(sample(look, &help.open, 11.0))
             .push(desk.below(t("firewall_after")))
             .push(desk.actions([
                 pill(look, t("copy"), Some(Message::Copy(commands))).id(CARD),
@@ -76,7 +76,7 @@ pub fn guide<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let content = desk
         .column()
         .spacing(look.px(7.0))
-        .push(desk.head(t("nobody_found"), Message::ClosePanel))
+        .push(desk.head(t(header::nobody(desk.app)), Message::ClosePanel))
         .push(header::guide(desk.app, look, desk.width));
     Sheet {
         content,

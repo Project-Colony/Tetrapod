@@ -7,12 +7,12 @@ mod reach;
 mod request;
 mod write;
 
-pub use request::is_warned;
+pub use request::{impostor_warning, is_warned};
 
 use crate::app::{App, CARD, Card, Message, Panel};
-use crate::i18n::{t, t_with};
+use crate::i18n::t;
 use crate::ui::arrive::Arrive;
-use crate::ui::controls::{self, Sign, bold, plain, scroll, sign, title, words};
+use crate::ui::controls::{self, bold, cross, plain, scroll, title, words};
 use crate::ui::press::Press;
 use crate::ui::{Look, Plan};
 use iced::alignment::Vertical;
@@ -41,22 +41,42 @@ struct Desk<'a> {
     list: f32,
 }
 
+/// Whether the card has a list or a long text.
+fn is_wide(app: &App, card: Card<'_>) -> bool {
+    match card {
+        Card::Request(_) => app.answer.details || is_long(app),
+        Card::Result(transfer) => !transfer.failures.is_empty(),
+        Card::Panel(Panel::Quit) | Card::Pin { .. } => false,
+        Card::Panel(_) | Card::Letter(_) => true,
+    }
+}
+
+/// Whether the card would cover devices.
+pub fn needs_room(app: &App) -> bool {
+    let has_devices = !app.state.devices.is_empty() || !app.state.unencrypted.is_empty();
+    let cards = app.cards();
+    has_devices && cards.first().is_some_and(|first| is_wide(app, *first))
+}
+
 pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
     let cards = app.cards();
     let first = *cards.first()?;
-    let is_wide = match first {
-        Card::Request(_) => app.answer.details || is_long(app),
-        Card::Panel(Panel::Quit) | Card::Pin { .. } | Card::Result(_) => false,
-        Card::Panel(_) | Card::Letter(_) => true,
-    };
+    let is_wide = is_wide(app, first);
     let width = plan.card_width(is_wide);
     let (right, bottom) = plan.card_margins();
+    // A list takes what the rest of the card, the longest one, leaves in the
+    // window.
+    let rest = match first {
+        Card::Request(_) => 300.0,
+        _ => 220.0,
+    };
+    let most = app.size.height - bottom - 14.0;
+    let room = most - look.px(rest);
     let desk = Desk {
         app,
         look: look.over(look.body),
         width: width - 2.0 * look.px(SIDE),
-        // A device above the card stays in sight.
-        list: (app.size.height * 0.21).max(look.px(60.0)),
+        list: room.min(app.size.height * 0.45).max(look.px(60.0)),
     };
     let sheet = match first {
         Card::Request(request) => request::view(&desk, request),
@@ -83,7 +103,6 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         bottom: look.px(14.0),
         left: look.px(SIDE),
     };
-    let most = app.size.height - 2.0 * bottom.min(24.0);
     // The whole card scrolls in a window too low for it.
     let content = scroll(&desk.look, container(sheet.content).padding(padding))
         .width(width)
@@ -136,20 +155,29 @@ impl<'a> Desk<'a> {
         words(&self.look, text, 12.0, self.look.muted).into()
     }
 
+    /// With a sign: some themes have an accent close to the colour of errors.
     fn error(&self, text: impl Into<String>) -> Element<'a, Message> {
-        words(&self.look, text, 12.0, self.look.error).into()
+        let color = self.look.error;
+        let sign = iced::widget::text(WARNING)
+            .size(self.look.px(11.0).round())
+            .font(colony_ui::fonts::glyph_font())
+            .color(color);
+        let sign = container(sign).padding(Padding::ZERO.top(self.look.px(1.5)));
+        row![
+            sign,
+            words(&self.look, text, 12.0, color).width(Length::Fill)
+        ]
+        .spacing(self.look.px(8.0))
+        .into()
     }
 
     /// A title with a cross at its end.
     fn head(&self, text: &str, close: Message) -> Element<'a, Message> {
-        self.title_with(text, sign(&self.look, Sign::Cross, close))
-    }
-
-    /// A title with a sign at its end.
-    fn title_with(&self, text: &str, sign: Press<'a, Message>) -> Element<'a, Message> {
         let room = self.width - self.look.px(24.0 + 8.0);
         let title = container(self.title(text, room)).width(Length::Fill);
-        row![title, sign].spacing(self.look.px(8.0)).into()
+        row![title, cross(&self.look, close)]
+            .spacing(self.look.px(8.0))
+            .into()
     }
 
     /// The actions at the bottom of a card.
@@ -175,27 +203,32 @@ impl<'a> Desk<'a> {
 
     /// A list that scrolls when it is long.
     fn scrolled(&self, list: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-        container(scroll(&self.look, list))
-            .max_height(self.list)
+        self.scrolled_to(list, self.list)
+    }
+
+    /// The same for lines of one height, of which none is cut in two.
+    fn lines(&self, list: impl Into<Element<'a, Message>>, line: f32) -> Element<'a, Message> {
+        self.scrolled_to(list, (self.list / line).floor().max(1.0) * line)
+    }
+
+    fn scrolled_to(
+        &self,
+        list: impl Into<Element<'a, Message>>,
+        most: f32,
+    ) -> Element<'a, Message> {
+        container(container(scroll(&self.look, list)).max_height(most))
+            .padding(Padding::ZERO.bottom(self.look.px(4.0)))
             .into()
     }
 
-    /// Commands or a text of another program, to read and to copy.
-    fn sample(&self, text: String) -> Element<'a, Message> {
-        let look = self.look;
-        let text = words(&look, text, 11.0, look.heading).width(Length::Fill);
-        let most = self.app.size.height * 0.3;
-        container(container(scroll(&look, text)).max_height(most))
-            .padding(look.px(9.0))
-            .width(Length::Fill)
-            .style(move |_theme| container::Style {
-                background: Some(controls::field_fill(&look).into()),
-                border: border::rounded(8),
-                ..container::Style::default()
-            })
-            .into()
+    /// The height of a line of text of this size.
+    fn line(&self, size: f32) -> f32 {
+        self.look.px(size).round() * 1.3
     }
 }
+
+/// The sign in front of what went wrong.
+const WARNING: &str = "\u{f071}";
 
 fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let look = &desk.look;
@@ -204,19 +237,12 @@ fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .push(bold(look, t("quit_title"), 18.0, look.heading))
         .push(desk.below(t("quit_desc")))
         .push(desk.actions([
-            controls::pill(look, t("quit_now"), Some(Message::QuitNow)),
             // Enter alone stops nothing.
-            plain(look, t("quit_continue"), Some(Message::ClosePanel)).id(CARD),
+            controls::pill(look, t("quit_continue"), Some(Message::ClosePanel)).id(CARD),
+            plain(look, t("quit_now"), Some(Message::QuitNow)),
         ]));
     Sheet {
         content,
         warns: false,
     }
-}
-
-/// "84 Mo, vers Téléchargements".
-fn size_into(bytes: u64, folder: &std::path::Path) -> String {
-    let size = crate::wording::size(bytes);
-    let folder = crate::wording::folder_name(folder);
-    t_with("size_into", &[("size", &size), ("folder", &folder)])
 }

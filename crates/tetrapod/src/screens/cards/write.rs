@@ -1,13 +1,14 @@
 //! The cards with a field: a text to send, the PIN of another device.
 
-use super::{Desk, Sheet};
-use crate::app::{DRAFT, Message, PIN};
-use crate::engine::state::Transfer;
+use super::{Desk, Sheet, request::impostor_warning};
+use crate::app::{DRAFT, Message, PIN, Panel};
+use crate::engine::state::{Device, Standing, Transfer};
 use crate::engine::{Fingerprint, LONGEST_MESSAGE};
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{field, field_edge, field_fill, pill, plain};
+use crate::ui::controls::{field, field_edge, field_fill, link, pill, plain};
 use crate::ui::look::mix;
-use crate::wording;
+
+use iced::Element;
 use iced::border;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::{self, Binding, KeyPress};
@@ -57,6 +58,7 @@ pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
     } else {
         desk.below(t("write_choose"))
     };
+    let doubt = to.and_then(|device| doubt(desk, device));
     let send = to.map(|device| {
         let message = Message::SendDraft(Some(device.fingerprint.clone()));
         let label = t_with("send_to", &[("name", &short(&device.name))]);
@@ -67,11 +69,26 @@ pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
         .push(desk.head(t("write_title"), Message::ClosePanel))
         .push(editor)
         .push(help)
+        .push(doubt)
         .push(send.map(|send| desk.actions([send])));
     Sheet {
         content: content.spacing(look.px(7.0)),
-        warns: false,
+        warns: to.is_some_and(|to| matches!(to.standing, Standing::Impostor { .. })),
     }
+}
+
+/// What to know about a device before a text goes to it.
+fn doubt<'a>(desk: &Desk<'a>, device: &Device) -> Option<Element<'a, Message>> {
+    let code = [("code", device.fingerprint.code())];
+    let text = match &device.standing {
+        Standing::Known(_) if device.here => return None,
+        Standing::Known(_) => desk.below(t("away_desc")),
+        Standing::Unknown => desk.below(t_with("unknown_device", &code)),
+        Standing::Impostor { known_as } => desk.error(impostor_warning(known_as.as_deref())),
+    };
+    let who = Message::Open(Panel::Device(device.fingerprint.clone()));
+    let who = link(&desk.look, t("see_device"), who);
+    Some(iced::widget::column![text, who].into())
 }
 
 /// A name that leaves room for the rest of a button.
@@ -98,7 +115,7 @@ pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer, wrong: bool) -> Sheet<'a
                 .on_submit(send.clone()),
         )
         .push(wrong.then(|| desk.error(t("pin_wrong"))))
-        .push(desk.below(t_with("pin_desc", &[("what", &wording::what(transfer))])))
+        .push(desk.below(t("pin_desc")))
         .push(desk.actions([
             pill(look, t("send"), (!pin.trim().is_empty()).then_some(send)),
             plain(

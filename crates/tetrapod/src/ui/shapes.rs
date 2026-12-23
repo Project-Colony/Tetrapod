@@ -92,8 +92,12 @@ impl Portrait {
         if let Some(ring) = self.ring {
             let radius = PROGRESS * scale;
             let width = PROGRESS_WIDTH * scale;
-            frame.stroke(&Path::circle(middle, radius), line(look.line, width));
-            let color = if ring.broken { look.error } else { look.accent };
+            let (color, track) = if ring.broken {
+                (look.error, mix(look.ground, look.error, 0.4))
+            } else {
+                (look.accent, look.line)
+            };
+            frame.stroke(&Path::circle(middle, radius), line(track, width));
             progress(frame, middle, radius, ring.part, round(color, width));
         }
 
@@ -259,6 +263,10 @@ pub fn arm(
     let end = ARM + longer;
     frame.stroke(&Path::line(at(CENTRE + 1.0, 0.0), at(end, 0.0)), stroke);
     frame.stroke(&Path::line(at(end, -12.0), at(end, 12.0)), stroke);
+    if status.focused {
+        let ring = Path::circle(at(ARM - 6.0, 0.0), (17.0 * scale).max(10.0));
+        frame.stroke(&ring, line(look.ring(), 2.0));
+    }
 }
 
 /// A document on its way. `strength` is 0 when it cannot be seen.
@@ -299,9 +307,8 @@ pub fn road(frame: &mut Frame, from: Point, to: Point, color: Color, scale: f32)
     frame.stroke(&Path::line(from, to), stroke);
 }
 
-/// A cross, to remove or to close.
-pub fn cross(frame: &mut Frame, color: Color, radius: f32, width: f32) {
-    let middle = frame.center();
+/// A cross, to remove, to close, or where a road is cut.
+pub fn cross(frame: &mut Frame, middle: Point, color: Color, radius: f32, width: f32) {
     for side in [1.0, -1.0] {
         let from = Point::new(middle.x - radius, middle.y - side * radius);
         let to = Point::new(middle.x + radius, middle.y + side * radius);

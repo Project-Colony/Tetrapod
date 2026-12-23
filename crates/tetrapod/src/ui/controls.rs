@@ -8,7 +8,7 @@ use super::shapes;
 use colony_ui::contrast_on;
 use iced::alignment::Vertical;
 use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke};
-use iced::widget::{Text, container, row, scrollable, space, text, text_input};
+use iced::widget::{Column, Text, container, row, scrollable, space, text, text_input};
 use iced::{Border, Color, Element, Length, Padding, Point, Size, Theme, border};
 
 /// A text in the interface font.
@@ -207,11 +207,7 @@ pub fn name<'a, Message: Clone + 'a>(
     let gear = text(colony_ui::widgets::icons::GEAR)
         .size(look.px(13.0).round())
         .font(colony_ui::fonts::glyph_font())
-        .color(if open {
-            color
-        } else {
-            mix(look.ground, look.muted, 0.6)
-        });
+        .color(if open { color } else { look.muted });
     let content = row![bold(&look, name, 22.0, color), gear]
         .spacing(look.px(10.0))
         .align_y(Vertical::Center);
@@ -286,20 +282,8 @@ pub fn tick<'a, Message: Clone + 'a>(
     .flush(look.px(3.0))
 }
 
-/// A small round button with a sign.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sign {
-    Cross,
-    /// There is more to see.
-    More,
-    Less,
-}
-
-pub fn sign<'a, Message: Clone + 'a>(
-    look: &Look,
-    sign: Sign,
-    message: Message,
-) -> Press<'a, Message> {
+/// A small round button with a cross, to close or to remove.
+pub fn cross<'a, Message: Clone + 'a>(look: &Look, message: Message) -> Press<'a, Message> {
     let look = *look;
     let side = look.px(24.0);
     Press::new(space(), move |frame: &mut Frame, status: Status| {
@@ -313,21 +297,7 @@ pub fn sign<'a, Message: Clone + 'a>(
             fill_rounded(frame, 0.0, radius, mix(look.ground, look.accent, strength));
         }
         let ink = mix(look.muted, look.heading, status.hover);
-        let half = look.px(4.0);
-        let width = look.px(1.6);
-        match sign {
-            Sign::Cross => shapes::cross(frame, ink, half, width),
-            Sign::More | Sign::Less => {
-                let middle = frame.center();
-                let tip = if sign == Sign::More { -0.6 } else { 0.6 } * half;
-                let chevron = Path::new(|path| {
-                    path.move_to(Point::new(middle.x - half, middle.y - tip));
-                    path.line_to(Point::new(middle.x, middle.y + tip));
-                    path.line_to(Point::new(middle.x + half, middle.y - tip));
-                });
-                frame.stroke(&chevron, shapes::line(ink, width));
-            }
-        }
+        shapes::cross(frame, frame.center(), ink, look.px(4.0), look.px(1.6));
         if status.focused {
             draw_ring(frame, &look, radius);
         }
@@ -436,6 +406,25 @@ pub fn field_edge(look: &Look, focused: bool, hovered: bool) -> (Color, f32) {
     } else {
         (mix(look.ground, look.accent, 0.3), 1.0)
     }
+}
+
+/// Lines for a terminal or a file, to read before they are copied: one box for
+/// each, cut at its spaces only.
+pub fn sample<'a, Message: 'a>(look: &Look, lines: &[String], size: f32) -> Element<'a, Message> {
+    let look = *look;
+    let boxes = lines.iter().map(|line| {
+        // A word joiner forbids a cut after a hyphen or a slash.
+        let whole = line.replace('-', "-\u{2060}").replace('/', "/\u{2060}");
+        container(words(&look, whole, size, look.heading).width(Length::Fill))
+            .padding(look.px(8.0))
+            .style(move |_theme| container::Style {
+                background: Some(field_fill(&look).into()),
+                border: border::rounded(8),
+                ..container::Style::default()
+            })
+            .into()
+    });
+    Column::with_children(boxes).spacing(look.px(4.0)).into()
 }
 
 /// A scrollable area with the thin bar of this window.

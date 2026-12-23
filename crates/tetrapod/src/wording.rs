@@ -1,6 +1,6 @@
 //! Sentences made from the values of the engine.
 
-use crate::engine::state::{OfferedFile, Transfer};
+use crate::engine::state::{OfferedFile, Phase, Transfer};
 use crate::engine::{Failure, MOST_FILES, RESERVE};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::path::Path;
@@ -20,6 +20,7 @@ pub fn explain(failure: &Failure) -> String {
         Failure::Busy => plain("failure_busy"),
         Failure::Blocked => plain("failure_blocked"),
         Failure::NoAnswer => plain("failure_no_answer"),
+        Failure::NothingTaken => plain("failure_nothing_taken"),
         Failure::Unexpected { status } => {
             t_with("failure_unexpected", &[("status", &status.to_string())])
         }
@@ -118,6 +119,14 @@ pub fn files(count: u64) -> String {
     counted("files_one", "files_many", count)
 }
 
+pub fn files_sent(count: u64) -> String {
+    counted("files_sent_one", "files_sent_many", count)
+}
+
+pub fn left_there(count: u64) -> String {
+    counted("left_there_one", "left_there_many", count)
+}
+
 pub fn devices(count: u64) -> String {
     counted("devices_one", "devices_many", count)
 }
@@ -130,9 +139,22 @@ pub fn left_out(count: u64) -> String {
     counted("left_out_one", "left_out_many", count)
 }
 
+/// What is offered and how much of it there is: "photos.zip" and "84 Mo", or
+/// "Camera" and "312 fichiers, 967 Mo".
+pub fn offer(files: &[OfferedFile], bytes: u64) -> (String, String) {
+    let what = cargo(files);
+    let size = size(bytes);
+    let count = self::files(files.len() as u64);
+    if files.len() < 2 || what == count {
+        return (what, size);
+    }
+    let size = t_with("parcel_total", &[("files", &count), ("size", &size)]);
+    (what, size)
+}
+
 /// What is offered: the name of the only file or of the folder that holds
 /// everything, else how many files.
-pub fn cargo(offered: &[OfferedFile]) -> String {
+fn cargo(offered: &[OfferedFile]) -> String {
     match offered {
         [only] => only.name.clone(),
         [first, others @ ..] => {
@@ -147,15 +169,30 @@ pub fn cargo(offered: &[OfferedFile]) -> String {
     }
 }
 
-/// What a transfer holds, in a few words.
+/// What a transfer holds, in a few words. When it is over, only what went
+/// through counts.
 pub fn what(transfer: &Transfer) -> String {
-    if transfer.is_text {
+    let all = files(transfer.files.total);
+    if transfer.text.is_some() {
         t("a_text").to_string()
     } else if transfer.files.total == 1 && !transfer.title.is_empty() {
         transfer.title.clone()
+    } else if part(transfer).is_some() {
+        let done = number(transfer.files.done);
+        t_with("files_part", &[("done", &done), ("files", &all)])
     } else {
-        files(transfer.files.total)
+        all
     }
+}
+
+/// "310 sur 312", when it is over and a part did not go through.
+pub fn part(transfer: &Transfer) -> Option<String> {
+    let is_part = transfer.phase == Phase::Done && !transfer.is_whole();
+    is_part.then(|| {
+        let done = number(transfer.files.done);
+        let total = number(transfer.files.total);
+        t_with("bytes_of", &[("done", &done), ("total", &total)])
+    })
 }
 
 /// The last part of a folder, which is enough to know it.

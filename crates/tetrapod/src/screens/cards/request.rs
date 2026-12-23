@@ -1,11 +1,12 @@
 //! Another device asks to send something.
 
-use super::{Desk, Sheet, size_into};
+use super::{Desk, Sheet};
 use crate::app::{CARD, Message};
 use crate::engine::state::{Offer, OfferedFile, Request, Standing};
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{Sign, link, one_line, pill, plain, sign, tick, words};
+use crate::ui::controls::{link, one_line, pill, plain, tick, words};
 use crate::wording;
+use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, row};
 use iced::{Element, Length, Padding};
 
@@ -14,7 +15,15 @@ const MOST_LINES: usize = 200;
 
 /// Something has to be read on the card before an answer can be given.
 pub fn is_warned(request: &Request) -> bool {
-    request.standing == Standing::Impostor
+    matches!(request.standing, Standing::Impostor { .. })
+}
+
+/// What is suspicious about a device that has the name of another.
+pub fn impostor_warning(known_as: Option<&str>) -> String {
+    match known_as {
+        Some(name) => t_with("impostor_renamed", &[("name", name)]),
+        None => t("impostor_warning").to_string(),
+    }
 }
 
 pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
@@ -24,33 +33,40 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
     let details = app.answer.details;
     let is_files = matches!(request.offer, Offer::Files { .. });
 
-    let mut content = desk
-        .column()
-        .push(desk.above(t_with("sends", &[("name", name)])));
+    let above = desk.above(t_with("sends", &[("name", name)]));
+    let mut content = desk.column();
     match &request.offer {
         Offer::Text(text) => {
             let length = text.chars().count() as u64;
             content = content
+                .push(above)
                 .push(desk.title(t("text_title"), desk.width))
                 .push(desk.below(t_with("characters", &[("count", &wording::number(length))])));
         }
         Offer::Files { files, bytes, .. } => {
             let folder = app.destination().unwrap_or_default();
-            let which = if details { Sign::Less } else { Sign::More };
-            let which = sign(look, which, Message::Details);
+            let folder = wording::folder_name(&folder);
+            let (what, size) = wording::offer(files, *bytes);
+            let label = if details { "details_less" } else { "details" };
+            let more = link(look, t(label), Message::Details);
             content = content
-                .push(desk.title_with(&wording::cargo(files), which))
-                .push(desk.below(size_into(*bytes, &folder)));
+                .push(
+                    row![container(above).width(Length::Fill), more]
+                        .spacing(look.px(8.0))
+                        .align_y(Vertical::Center),
+                )
+                .push(desk.title(&what, desk.width))
+                .push(desk.below(t_with("size_into", &[("size", &size), ("folder", &folder)])));
         }
     }
     let code = [("code", request.from.fingerprint.code())];
-    match request.standing {
+    match &request.standing {
         Standing::Known(_) => {}
         Standing::Unknown => {
             content = content.push(desk.below(t_with("unknown_device", &code)));
         }
-        Standing::Impostor => {
-            content = content.push(desk.error(t("impostor_warning")));
+        Standing::Impostor { known_as } => {
+            content = content.push(desk.error(impostor_warning(known_as.as_deref())));
         }
     }
     if let Some(problem) = &request.problem {
@@ -71,19 +87,27 @@ pub fn view<'a>(desk: &Desk<'a>, request: &'a Request) -> Sheet<'a> {
     let no = answer(Message::No(request.id));
     // The safe answer comes first when there is a doubt.
     let actions = if is_warned(request) {
-        [
+        vec![
             pill(look, t("refuse"), no).id(CARD),
             plain(look, t("accept_anyway"), yes),
         ]
+    } else if request.problem.is_some() {
+        // The same folder would give the same answer.
+        let other = Message::OtherFolder(request.id);
+        vec![
+            pill(look, t("other_folder"), Some(other)).id(CARD),
+            plain(look, t(label), yes),
+            plain(look, t("refuse"), no),
+        ]
     } else {
-        [
+        vec![
             pill(look, t(label), yes).id(CARD),
             plain(look, t("refuse"), no),
         ]
     };
     Sheet {
         content: content.push(desk.actions(actions)),
-        warns: is_warned(request),
+        warns: is_warned(request) || request.problem.is_some(),
     }
 }
 
@@ -112,7 +136,8 @@ fn more_about<'a>(
         let others = (others > 0)
             .then(|| desk.below(t_with("and_others", &[("count", &wording::number(others))])));
         let lines = Column::with_children(lines).push(others);
-        desk.scrolled(lines.spacing(look.px(3.0)))
+        let gap = look.px(3.0);
+        desk.lines(lines.spacing(gap), desk.line(12.0) + gap)
     });
     // Another folder can be on another disk: its room is known once it is
     // asked for.
@@ -125,15 +150,16 @@ fn more_about<'a>(
         let ticked = app.answer.always;
         tick(look, t("always_accept"), ticked, Message::Always(!ticked))
     });
+    // Already the main button when the usual folder does not do.
+    let other_folder = request.problem.is_none().then(|| {
+        let message = Message::OtherFolder(request.id);
+        link(look, t("other_folder"), message)
+    });
     container(
         column![]
             .push(list)
             .push(room)
-            .push(link(
-                look,
-                t("other_folder"),
-                Message::OtherFolder(request.id),
-            ))
+            .push(other_folder)
             .push(always)
             .spacing(look.px(5.0)),
     )

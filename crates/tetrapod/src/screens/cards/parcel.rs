@@ -4,7 +4,7 @@ use super::{Desk, Sheet};
 use crate::app::{CARD, Message, Panel};
 use crate::engine::state::Item;
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{Sign, link, one_line, outline, sign, words};
+use crate::ui::controls::{cross, link, one_line, outline, words};
 use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::{Column, Row, column, container, row};
@@ -26,7 +26,7 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         let size = wording::size(parcel.bytes());
         let key = if parcel.is_counting() {
             "parcel_counting"
-        } else if app.parcel_sent {
+        } else if parcel.sent {
             "parcel_sent"
         } else {
             "parcel_total"
@@ -37,9 +37,11 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         let others = parcel.items.len().saturating_sub(MOST_LINES) as u64;
         let others = (others > 0)
             .then(|| desk.below(t_with("and_others", &[("count", &wording::number(others))])));
+        // As `line` below draws them.
+        let height = desk.line(13.0) + desk.line(11.0) + 2.0 * look.px(3.0);
         content = content
             .push(desk.below(total))
-            .push(desk.scrolled(lines.push(others)))
+            .push(desk.lines(lines.push(others), height))
             .push(link(look, t("parcel_clear"), Message::EmptyParcel));
     }
     let add = [
@@ -57,9 +59,11 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .spacing(look.px(6.0))
         .wrap()
         .vertical_spacing(look.px(8.0));
+    let no_drop = (!app.can_drop).then(|| desk.below(t("no_drop")));
     Sheet {
         content: content
-            .push(container(add).padding(Padding::ZERO.top(look.px(8.0)).bottom(look.px(6.0)))),
+            .push(container(add).padding(Padding::ZERO.top(look.px(8.0)).bottom(look.px(6.0))))
+            .push(no_drop),
         warns: false,
     }
 }
@@ -87,7 +91,7 @@ fn line<'a>(desk: &Desk<'a>, item: &'a Item) -> Element<'a, Message> {
         ]
         .push(left_out)
         .width(Length::Fill),
-        sign(look, Sign::Cross, Message::RemoveItem(item.id)),
+        cross(look, Message::RemoveItem(item.id)),
     ]
     .spacing(look.px(6.0))
     .padding(Padding::from([look.px(3.0), 0.0]))

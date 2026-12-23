@@ -27,7 +27,16 @@ impl App {
                     Task::none()
                 }
             }
-            Said::Open | Said::Chosen(_, Choice::Open) => self.come_forward(),
+            Said::Open => self.come_forward(),
+            // What it was about is on a card, which Preferences hides.
+            Said::Chosen(_, Choice::Open) => {
+                let closed = if self.page.open {
+                    self.toggle_preferences()
+                } else {
+                    Task::none()
+                };
+                Task::batch([closed, self.come_forward()])
+            }
             Said::OpenReceived => {
                 if let Some(folder) = self.received_folder() {
                     self.show_folder(&folder);
@@ -87,7 +96,7 @@ impl App {
     pub(super) fn announce(&mut self, event: &Event) -> Task<Message> {
         // A device that is accepted without a question is always told.
         let always = matches!(event, Event::AcceptedAlone(_));
-        if self.focused && !always {
+        if self.is_in_front() && !always {
             return Task::none();
         }
         if let Event::Asked(request) = event {
@@ -102,6 +111,22 @@ impl App {
         }
         Task::none()
     }
+
+    /// The other device wants its PIN, and the card that asks for it is not
+    /// seen.
+    pub(super) fn announce_pin(&self) {
+        let waits = |one: &&Transfer| matches!(one.phase, Phase::Pin { .. });
+        if let Some(transfer) = self.state.transfers.iter().find(waits) {
+            let name = [("name", transfer.peer.name.as_str())];
+            self.desk.show(Notice {
+                about: About::Transfer(transfer.id),
+                title: t_with("pin_asked", &name),
+                body: t("pin_asked_desc").to_string(),
+                choices: Vec::new(),
+                waits: false,
+            });
+        }
+    }
 }
 
 /// The question, with its two buttons, unless something has to be read first.
@@ -115,21 +140,22 @@ fn asked(request: &Request) -> Notice {
             folder,
             ..
         } => {
-            let what = wording::cargo(files);
+            let (what, size) = wording::offer(files, *bytes);
             let vars = [("name", name), ("what", &what)];
-            let size = wording::size(*bytes);
             let vars_body = [("size", &*size), ("folder", &wording::folder_name(folder))];
             (t_with("asks_files", &vars), t_with("size_into", &vars_body))
         }
     };
     let is_warned = screens::cards::is_warned(request);
     let code = request.from.fingerprint.code();
-    match request.standing {
+    match &request.standing {
         Standing::Known(_) => {}
         Standing::Unknown => {
             body = format!("{}\n{body}", t_with("unknown_device", &[("code", code)]));
         }
-        Standing::Impostor => body = t("impostor_warning").to_string(),
+        Standing::Impostor { known_as } => {
+            body = screens::cards::impostor_warning(known_as.as_deref());
+        }
     }
     let choices = if is_warned {
         Vec::new()

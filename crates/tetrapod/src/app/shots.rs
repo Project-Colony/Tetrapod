@@ -217,7 +217,7 @@ fn shots_of_finding() {
         let mut strange = demo::calm();
         strange.devices[1].name = LONG.to_string();
         strange.devices[2].name = "Téléphone".to_string();
-        strange.devices[2].standing = Standing::Impostor;
+        strange.devices[2].standing = Standing::Impostor { known_as: None };
         strange.devices.push(demo::device(4));
         strange.unencrypted.push(Unencrypted {
             name: "Vieux téléphone".to_string(),
@@ -261,8 +261,24 @@ fn shots_of_the_cards() {
         ];
         shot(with(app(demo::calm()), forget), "card-forget");
         let mut impostor = demo::calm();
-        impostor.devices[2].standing = Standing::Impostor;
-        shot(opened(impostor, Panel::Device(tablet)), "card-impostor");
+        impostor.devices[2].standing = Standing::Impostor { known_as: None };
+        shot(
+            opened(impostor.clone(), Panel::Device(tablet.clone())),
+            "card-impostor",
+        );
+        impostor.devices[2].standing = Standing::Impostor {
+            known_as: Some("Tablette de Tom".to_string()),
+        };
+        shot(
+            opened(impostor, Panel::Device(tablet.clone())),
+            "card-renamed",
+        );
+        // A text is being written when an unknown device is pressed.
+        let mut write = opened(loaded(), Panel::Write(None));
+        write.draft = text_editor::Content::with_text("https://example.org/une-page");
+        let write = with(write, [Message::Press(super::Spot::Device(tablet))]);
+        assert!(matches!(write.panel, Some(Panel::Write(Some(_)))));
+        shot(write, "card-write-unknown");
         let mut away = loaded();
         away.devices[0].here = false;
         shot(opened(away, Panel::Device(phone.clone())), "card-away");
@@ -297,7 +313,14 @@ fn shots_of_the_transfers() {
             phase,
             ..demo::sending()
         };
-        shot(app(during(of(Phase::Asking))), "waiting-for-an-answer");
+        let asking = Transfer {
+            bytes: Count {
+                done: 0,
+                total: 64_000_000,
+            },
+            ..of(Phase::Asking)
+        };
+        shot(app(during(asking)), "waiting-for-an-answer");
         shot(app(during(of(Phase::Pin { wrong: false }))), "card-pin");
         let mut wrong = app(during(of(Phase::Pin { wrong: true })));
         wrong.pin = "1234".to_string();
@@ -316,14 +339,29 @@ fn shots_of_the_transfers() {
             },
             ..of(Phase::Done)
         };
-        let done = with(
-            app(during(done.clone())),
-            [Message::Engine(Update::Event(Box::new(Event::Finished(
-                done,
-            ))))],
-        );
-        assert!(done.parcel_sent);
-        shot(done, "sent");
+        let mut sent = during(done);
+        sent.parcel.sent = true;
+        shot(app(sent.clone()), "sent");
+        let laptop = Panel::Device(demo::fingerprint(LAPTOP));
+        shot(opened(sent, laptop), "card-send-again");
+        let chosen = Transfer {
+            files: Count { done: 1, total: 3 },
+            ..of(Phase::Done)
+        };
+        shot(app(during(chosen)), "sent-partly");
+        let nothing = Transfer {
+            bytes: Count::default(),
+            ..of(Phase::Stopped(Failure::NothingTaken))
+        };
+        shot(app(during(nothing)), "nothing-taken");
+        let nobody = Transfer {
+            bytes: Count { done: 0, total: 9 },
+            ..of(Phase::Stopped(Failure::NoAnswer))
+        };
+        shot(app(during(nobody.clone())), "no-answer");
+        theme("parchment", "light");
+        shot(app(during(nobody)), "no-answer-parchment");
+        theme("stellar_blade", "kaya");
         let coming = Transfer {
             id: 12,
             direction: Direction::Receiving,
@@ -382,7 +420,7 @@ fn shots_of_the_requests() {
             "request-details",
         );
         let impostor = Request {
-            standing: Standing::Impostor,
+            standing: Standing::Impostor { known_as: None },
             from: Peer {
                 name: "PC portable".to_string(),
                 ..demo::peer(TABLET)
@@ -421,7 +459,8 @@ fn shots_of_the_requests() {
 
         let text = Event::Text {
             from: demo::peer(PHONE),
-            text: "Le code de la porte est 4821.\n\nLe magasin ferme à 19 h, pense au pain.".into(),
+            text: "Le code de la porte est 4821.\n\nLe magasin ferme à 19 h, pensez au pain."
+                .into(),
         };
         shot(told(demo::calm(), text), "text-arrived");
         let missed = Event::Missed(demo::peer(LAPTOP));
@@ -520,7 +559,12 @@ fn shots_of_preferences_and_english() {
         shot(sized(general, 1160.0, 1000.0), "preferences");
         shot(preferences(app(state()), 1, &[]), "preferences-appearance");
         shot(preferences(app(state()), 3, &[]), "preferences-receiving");
-        shot(preferences(app(state()), 4, &[]), "preferences-devices");
+        let mut renamed = state();
+        renamed.devices[1].standing = Standing::Impostor {
+            known_as: Some("PC de Tom".to_string()),
+        };
+        renamed.request = Some(demo::request());
+        shot(preferences(app(renamed), 4, &[]), "preferences-devices");
         let network = preferences(app(state()), 5, &[]);
         shot(sized(network, 1160.0, 900.0), "preferences-network");
         shot(preferences(app(state()), 6, &[]), "preferences-about");
@@ -531,11 +575,18 @@ fn shots_of_preferences_and_english() {
         theme("stellar_blade", "kaya");
 
         set_locale(Locale::En);
+        let english = |mut state: State| {
+            for (device, name) in state.devices.iter_mut().zip(["Phone", "Laptop", "Tablet"]) {
+                device.name = name.to_string();
+            }
+            for transfer in &mut state.transfers {
+                transfer.peer.name = "Phone".to_string();
+            }
+            state
+        };
+        let state = || english(behind_a_firewall(demo::calm()));
         // The picture of the README.
-        let mut busy = demo::busy();
-        for (device, name) in busy.devices.iter_mut().zip(["Phone", "Laptop", "Tablet"]) {
-            device.name = name.to_string();
-        }
+        let mut busy = english(demo::busy());
         if let Some(request) = &mut busy.request {
             request.from.name = "Laptop".to_string();
             if let Offer::Files { folder, .. } = &mut request.offer {
@@ -546,6 +597,6 @@ fn shots_of_preferences_and_english() {
         shot(app(behind_a_firewall(demo::alone())), "english-nobody");
         shot(opened(state(), Panel::Firewall), "english-firewall");
         shot(preferences(app(state()), 3, &[]), "english-preferences");
-        shot(app(demo::calm()), "english-calm");
+        shot(app(english(demo::calm())), "english-calm");
     });
 }

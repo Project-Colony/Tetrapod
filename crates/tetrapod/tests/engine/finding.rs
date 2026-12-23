@@ -101,11 +101,12 @@ async fn trust_and_identity_survive_a_restart() {
     assert_eq!(desk.fingerprint(), me);
     desk.until(
         "the phone is back by itself",
-        |state| matches!(&state.devices[..], [one] if one.here),
+        |state| matches!(&state.devices[..], [one] if one.here && state.search == Search::Idle),
     )
     .await;
     drop(phone);
-    desk.engine.search();
+    // Without a word: the state never says that it searches.
+    desk.engine.refresh();
     desk.until("the phone is away", |state| {
         matches!(&state.devices[..], [one] if !one.here
             && one.name == "Phone"
@@ -158,11 +159,25 @@ async fn a_damaged_identity_waits_for_the_user() {
 
     let mut desk = Desk::at(root, "Desk", |_| {}).await;
     let damaged = Failure::IdentityDamaged { path: path.clone() };
-    assert_eq!(desk.state.reception, Reception::NoIdentity(damaged));
-    desk.engine.search();
+    assert_eq!(desk.state.reception, Reception::NoIdentity(damaged.clone()));
+    // What is given meanwhile is not lost, and what cannot be done is said.
+    let photo = desk.make(&[("photo.jpg", b"photo")]);
+    let gone = photo.with_file_name("gone");
+    desk.engine.add(vec![photo.clone(), gone.clone()]);
+    desk.until(
+        "it is counted",
+        |state| matches!(&state.parcel.items[..], [one] if one.path == photo && !one.counting),
+    )
+    .await;
+    let not_added = desk.event(|event| match event {
+        Event::NotAdded { path, .. } => Some(path.clone()),
+        _ => None,
+    });
+    assert_eq!(not_added.await, gone);
+    assert_eq!(not_found(&mut desk, "#24").await, damaged);
     desk.engine.renew_identity();
-    desk.until("open", |state| {
-        matches!(state.reception, Reception::Open { .. })
+    desk.until("open, with the file", |state| {
+        matches!(state.reception, Reception::Open { .. }) && state.parcel.items.len() == 1
     })
     .await;
     assert_ne!(desk.fingerprint(), me);

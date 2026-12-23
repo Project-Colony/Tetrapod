@@ -16,6 +16,8 @@ const LARGEST_TEXT: f32 = 1.5;
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub typo: Typography,
+    /// How much a large window enlarges the texts. Already in `typo`.
+    pub zoom: f32,
     /// High contrast.
     pub strong: bool,
 
@@ -61,10 +63,12 @@ impl Look {
         };
         let mut typo = typography();
         let zoom = (window.width / DRAWN_FOR.width).min(window.height / DRAWN_FOR.height);
-        typo.scale *= zoom.clamp(1.0, LARGEST_TEXT);
+        let zoom = zoom.clamp(1.0, LARGEST_TEXT);
+        typo.scale *= zoom;
 
         Self {
             typo,
+            zoom,
             strong,
             surface: apart(palette.bg_primary, 0.03),
             disc: apart(palette.bg_card, 0.07),
@@ -83,6 +87,7 @@ impl Look {
     pub fn over(self, fill: Color) -> Self {
         let texts = Self::texts(&active_palette(), fill, self.typo, self.strong);
         Self {
+            zoom: self.zoom,
             surface: self.surface,
             disc: self.disc,
             body: self.body,
@@ -108,6 +113,7 @@ impl Look {
         let shown = |color, normal, high| readable(color, ground, heading, floor(normal, high));
         Self {
             typo,
+            zoom: 1.0,
             strong,
             ground,
             surface: ground,

@@ -8,7 +8,7 @@ pub mod preferences;
 
 use crate::NAME;
 use crate::app::{App, Message, Notice};
-use crate::ui::controls::{self, Sign, words};
+use crate::ui::controls::{self, words};
 use crate::ui::{Look, Plan};
 use iced::alignment::Vertical;
 use iced::widget::{canvas, container, pin, row, stack};
@@ -22,10 +22,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
         radar(app, &look)
     };
     let notice = app.notice.as_ref().map(|notice| {
-        container(message(&look, notice, app.size.width))
+        let plan = Plan::new(app.size, &look);
+        // On the radar, between the first lines and the devices. Where these
+        // lines take the whole width, and in Preferences, at the bottom.
+        let is_above = !app.page.open && !plan.narrow;
+        let aside = plan.margin + plan.words.width + 8.0;
+        let width = if is_above {
+            app.size.width - 2.0 * aside
+        } else {
+            app.size.width - 28.0
+        };
+        let message = container(message(&look, notice, width))
             .padding(14)
-            .center_x(Length::Fill)
-            .align_bottom(Length::Fill)
+            .center_x(Length::Fill);
+        if is_above {
+            message.align_top(Length::Fill)
+        } else {
+            message.align_bottom(Length::Fill)
+        }
     });
     // The same boxes with and without a message, so that the page keeps what
     // it scrolled.
@@ -37,7 +51,9 @@ fn name<'a>(app: &App, look: &Look) -> Element<'a, Message> {
 }
 
 fn radar<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
-    let plan = Plan::new(app.size, look);
+    // Quick at the end, as things that stop by themselves are.
+    let part = 1.0 - (1.0 - app.aside).powi(3);
+    let plan = Plan::new(app.size, look).making_room(part);
     let sky = canvas(devices::sky(app, look, &plan))
         .width(Length::Fill)
         .height(Length::Fill);
@@ -65,7 +81,7 @@ fn radar<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         .into()
 }
 
-/// A message over the bottom of the window.
+/// A message over the window.
 fn message<'a>(look: &Look, notice: &Notice, width: f32) -> Element<'a, Message> {
     let over = look.over(look.body);
     let look = *look;
@@ -74,12 +90,12 @@ fn message<'a>(look: &Look, notice: &Notice, width: f32) -> Element<'a, Message>
     } else {
         look.accent
     };
-    let most = (width - 28.0).min(look.px(560.0));
+    let most = width.min(look.px(560.0));
     let room = most - look.px(18.0 + 12.0 + 12.0 + 24.0);
     let text = words(&over, notice.text.clone(), 13.0, over.heading);
     let line = row![
         container(text).max_width(room),
-        controls::sign(&over, Sign::Cross, Message::DismissNotice),
+        controls::cross(&over, Message::DismissNotice),
     ]
     .spacing(look.px(12.0))
     .align_y(Vertical::Center);

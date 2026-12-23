@@ -57,8 +57,9 @@ impl App {
         }
         if modifiers.alt() {
             // Not to a card that is out of sight.
+            let in_front = self.request_in_front();
             let request = self.state.request.as_ref();
-            let Some(request) = request.filter(|_| !self.is_request_behind()) else {
+            let Some(request) = request.filter(|request| in_front == Some(request.id)) else {
                 return Task::none();
             };
             let id = request.id;

@@ -14,9 +14,9 @@ use super::identity::Identity;
 use super::known::{Accept, Known, KnownDevice};
 use super::network::{self, Lan};
 use super::parcel::Preparing;
-use super::send::News;
+use super::send::{Cargo, News};
 use super::state::{
-    Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Standing, State, Transfer,
+    Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Search, Standing, State, Transfer,
 };
 use super::{Command, Fingerprint, Patience, Places, Settings, Setup, clean, landing};
 use incoming::{Pending, Receiving};
@@ -28,6 +28,7 @@ use localsend::http::state::ClientInfo;
 use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType};
 use outgoing::Sending;
 use radar::Radar;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -109,6 +110,9 @@ struct Hub {
     receiving: Vec<Receiving>,
     sending: Vec<Sending>,
     transfers: Vec<Transfer>,
+    /// What each transfer of the list that goes out is made of, to send it
+    /// again.
+    cargoes: HashMap<u64, Cargo>,
     /// The tasks that tell a device its transfer is over.
     goodbyes: JoinSet<()>,
     next_id: u64,
@@ -135,6 +139,8 @@ pub async fn run(
         patience,
         others_port,
     } = setup;
+    let (notes, mut inbox) = mpsc::unbounded_channel();
+    let mut parcel = Preparing::default();
     let path = places.identity();
     let mut identity = Identity::open(&path);
     let identity = loop {
@@ -144,13 +150,33 @@ pub async fn run(
         };
         tracing::error!("no identity: {why:?}");
         state.send_modify(|state| state.reception = Reception::NoIdentity(why.clone()));
+        // Nothing can be sent until the user has answered, but what is given
+        // meanwhile is kept.
         identity = loop {
-            match commands.recv().await {
-                None => return,
-                Some(Command::RenewIdentity) => break Identity::renew(&path),
-                Some(Command::Configure(new)) => settings = new,
-                Some(_) => {}
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None => return,
+                    Some(Command::RenewIdentity) => break Identity::renew(&path),
+                    Some(Command::Configure(new)) => settings = new,
+                    Some(Command::Add(paths)) => parcel.add(&paths, &notes),
+                    Some(Command::Remove(item)) => parcel.remove(item),
+                    Some(Command::Clear) => parcel.clear(),
+                    Some(Command::AddAddress(typed)) => {
+                        let address = clean::name(&typed);
+                        let why = why.clone();
+                        let _ = events.send(Event::NotFound { address, why });
+                    }
+                    Some(_) => {}
+                },
+                Some(note) = inbox.recv() => {
+                    if let Note::Counted { item, folder, result } = note
+                        && let Some((path, why)) = parcel.counted(item, folder, result)
+                    {
+                        let _ = events.send(Event::NotAdded { path, why });
+                    }
+                }
             }
+            state.send_modify(|state| state.parcel = parcel.shown());
         };
     };
 
@@ -159,7 +185,6 @@ pub async fn run(
     if let Some(why) = damaged {
         let _ = events.send(Event::Trouble(why));
     }
-    let (notes, inbox) = mpsc::unbounded_channel();
     let mut hub = Hub {
         places,
         patience,
@@ -172,11 +197,12 @@ pub async fn run(
         reception: Reception::Starting,
         listener: None,
         radar: Radar::new(others_port),
-        parcel: Preparing::default(),
+        parcel,
         request: None,
         receiving: Vec::new(),
         sending: Vec::new(),
         transfers: Vec::new(),
+        cargoes: HashMap::new(),
         goodbyes: JoinSet::new(),
         next_id: 1,
         reached: false,
@@ -242,25 +268,22 @@ impl Hub {
             // Only means something before there is an identity.
             Command::RenewIdentity => {}
             Command::Search => self.search().await,
+            Command::Refresh if self.radar.search == Search::Idle => self.look_around().await,
+            Command::Refresh => {}
             Command::SearchNeighbours => self.search_neighbours(),
             Command::AddAddress(typed) => self.knock(typed),
-            Command::Add(paths) => {
-                for path in paths {
-                    self.parcel.add(&path, &self.notes);
-                }
-            }
+            Command::Add(paths) => self.parcel.add(&paths, &self.notes),
             Command::Remove(item) => self.parcel.remove(item),
             Command::Clear => self.parcel.clear(),
             Command::Send(to) => self.send_parcel(to),
+            Command::SendAgain(id) => self.send_again(id),
             Command::SendText(to, text) => self.send_text(to, text),
             Command::Pin(id, pin) => self.pin(id, pin),
             Command::Cancel(id) => {
                 self.stop_sending(id, Failure::Cancelled);
                 self.stop_receiving(id, Failure::Cancelled);
             }
-            Command::Dismiss(id) => self
-                .transfers
-                .retain(|transfer| transfer.id != id || !transfer.is_over()),
+            Command::Dismiss(id) => self.dismiss(id),
             Command::Accept {
                 request,
                 always,
@@ -482,18 +505,28 @@ impl Hub {
         self.tell(event);
         let over = self.transfers.iter().filter(|transfer| transfer.is_over());
         if over.count() > MOST_FINISHED
-            && let Some(oldest) = self.transfers.iter().position(Transfer::is_over)
+            && let Some(oldest) = self.transfers.iter().find(|one| one.is_over())
         {
-            self.transfers.remove(oldest);
+            self.dismiss(oldest.id);
+        }
+    }
+
+    /// Takes a finished transfer off the list.
+    fn dismiss(&mut self, id: u64) {
+        if self.transfer(id).is_some_and(|transfer| transfer.is_over()) {
+            self.transfers.retain(|transfer| transfer.id != id);
+            self.cargoes.remove(&id);
         }
     }
 
     fn standing(&self, fingerprint: &Fingerprint, name: &str) -> Standing {
-        match self.known.get(fingerprint) {
-            Some(device) => Standing::Known(device.accept),
-            None if self.known.imitated_by(fingerprint, name).is_some() => Standing::Impostor,
-            None => Standing::Unknown,
+        let known = self.known.get(fingerprint);
+        if self.known.is_imitation(fingerprint, name) {
+            return Standing::Impostor {
+                known_as: known.map(|device| device.name.clone()),
+            };
         }
+        known.map_or(Standing::Unknown, |device| Standing::Known(device.accept))
     }
 
     /// Adds `peer` to the known devices, or changes how it is accepted. `None`

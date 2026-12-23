@@ -106,6 +106,9 @@ impl Sky {
             Travel::Broken => {
                 let stop = from + 0.55 * (to - from);
                 shapes::road(frame, at(from), at(stop), look.error, scale);
+                // Some themes have an accent close to the colour of errors.
+                let end = at(stop + 14.0 * scale);
+                shapes::cross(frame, end, look.error, 6.0 * scale, 3.0 * scale);
             }
             Travel::Moving => {
                 shapes::road(frame, at(from), at(to), look.accent, scale);

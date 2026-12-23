@@ -298,6 +298,10 @@ impl Phone {
         Fingerprint::parse(&self.identity.fingerprint).unwrap()
     }
 
+    pub fn rename(&mut self, name: &str) {
+        self.name = name.to_string();
+    }
+
     /// Says it is `other`.
     pub fn claim(&mut self, other: &Self) {
         self.claimed = other.claimed.clone();

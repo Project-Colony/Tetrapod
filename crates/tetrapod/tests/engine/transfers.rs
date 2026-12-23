@@ -318,11 +318,13 @@ async fn a_phone_takes_a_part_of_the_files() {
 
     let sent = ada.finished().await;
     assert_eq!(sent.phase, Phase::Done);
-    assert_eq!(sent.files, Count { done: 1, total: 1 });
+    assert_eq!(sent.files, Count { done: 1, total: 2 });
     assert_eq!(sent.bytes, Count { done: 2, total: 2 });
+    assert_eq!((sent.left_there(), sent.is_whole()), (1, false));
     assert_eq!(fs::read(saved).unwrap(), b"22");
+    assert!(!ada.state.parcel.sent, "a file stayed here");
 
-    // It has everything already: that is a success too.
+    // None of them.
     let path = ada.make(&[("a.txt", b"a")]);
     ada.send(&to, vec![path]).await;
     let (_, answer) = phone.offer().await;
@@ -330,7 +332,48 @@ async fn a_phone_takes_a_part_of_the_files() {
         .send(PrepareUploadDecisionV2::Accept(HashSet::new()))
         .unwrap();
     let sent = ada.finished().await;
-    assert_eq!((sent.phase, sent.files.done), (Phase::Done, 0));
+    assert_eq!(sent.phase, Phase::Stopped(Failure::NothingTaken));
+    assert!(!ada.state.parcel.sent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_again_sends_the_same_files_whatever_is_ready_now() {
+    let mut ada = Desk::new("Ada").await;
+    let mut bob = Desk::new("Bob").await;
+    let to = ada.meet(bob.port()).await.fingerprint;
+    let photo = ada.make(&[("photo.jpg", b"photo")]);
+    ada.send(&to, vec![photo]).await;
+    let request = bob.request().await;
+    bob.engine.refuse(request.id);
+    let refused = ada.finished().await;
+
+    // The list now holds something for someone else.
+    let payslip = ada.make(&[("payslip.pdf", b"secret")]);
+    ada.engine.clear();
+    ada.engine.add(vec![payslip.clone()]);
+    ada.engine.send_again(refused.id);
+    let request = bob.request().await;
+    assert_eq!(names_of(&request), ["photo.jpg"]);
+    bob.engine.accept(request.id, false, None);
+    assert_eq!(ada.finished().await.phase, Phase::Done);
+    ada.until("the first one is gone", |state| {
+        state.transfers.iter().all(|one| one.id != refused.id)
+    })
+    .await;
+    assert!(!ada.state.parcel.sent, "the payslip is still here");
+    assert_eq!(ada.state.parcel.items[0].path, payslip);
+
+    // What arrived is marked, and the next file begins another parcel.
+    ada.engine.send(to);
+    let request = bob.request().await;
+    bob.engine.accept(request.id, false, None);
+    ada.until("sent", |state| state.parcel.sent).await;
+    let next = ada.make(&[("next.txt", b"next")]);
+    ada.engine.add(vec![next.clone()]);
+    ada.until("another parcel", |state| !state.parcel.sent)
+        .await;
+    assert_eq!(ada.state.parcel.items.len(), 1);
+    assert_eq!(ada.state.parcel.items[0].path, next);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -357,7 +400,7 @@ async fn a_file_that_vanished_is_named_and_the_rest_goes() {
 
     let mut sent = ada.finished().await;
     assert_eq!(sent.phase, Phase::Done);
-    assert_eq!(sent.files, Count { done: 1, total: 2 });
+    assert_eq!(sent.files, Count { done: 1, total: 3 });
     sent.failures.sort_by(|a, b| a.name.cmp(&b.name));
     let failures: Vec<_> = sent
         .failures

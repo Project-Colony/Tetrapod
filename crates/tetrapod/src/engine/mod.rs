@@ -124,12 +124,14 @@ pub(crate) enum Command {
     Configure(Settings),
     RenewIdentity,
     Search,
+    Refresh,
     SearchNeighbours,
     AddAddress(String),
     Add(Vec<PathBuf>),
     Remove(u64),
     Clear,
     Send(Fingerprint),
+    SendAgain(u64),
     SendText(Fingerprint, String),
     Pin(u64, String),
     Cancel(u64),
@@ -206,6 +208,11 @@ impl Engine {
         self.order(Command::Search);
     }
 
+    /// The same without a word, to learn who has come and who has left.
+    pub fn refresh(&self) {
+        self.order(Command::Refresh);
+    }
+
     /// Knocks at the 254 neighbouring addresses, for a network that does not
     /// carry the call.
     pub fn search_neighbours(&self) {
@@ -218,7 +225,8 @@ impl Engine {
         self.order(Command::AddAddress(typed));
     }
 
-    /// Adds files and folders to the parcel.
+    /// Adds files and folders to the parcel, or begins another one when it was
+    /// sent.
     pub fn add(&self, paths: Vec<PathBuf>) {
         self.order(Command::Add(paths));
     }
@@ -234,6 +242,12 @@ impl Engine {
     /// Sends the parcel as it is now. It stays there, for another device.
     pub fn send(&self, to: Fingerprint) {
         self.order(Command::Send(to));
+    }
+
+    /// Sends what a finished transfer was for, to the same device, whatever the
+    /// parcel holds now. The finished one leaves the list.
+    pub fn send_again(&self, transfer: u64) {
+        self.order(Command::SendAgain(transfer));
     }
 
     /// Sends a text: a message up to [`LONGEST_MESSAGE`] bytes, a file beyond.

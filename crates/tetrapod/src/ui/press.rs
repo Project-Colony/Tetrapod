@@ -45,6 +45,7 @@ pub struct Press<'a, Message> {
     disc: Option<Disc>,
     shy: bool,
     flush: f32,
+    on_point: Option<(Message, Message)>,
 }
 
 /// The part of a control that reacts to the pointer, when it is a disc and not
@@ -73,7 +74,15 @@ impl<'a, Message> Press<'a, Message> {
             disc: None,
             shy: false,
             flush: 0.0,
+            on_point: None,
         }
+    }
+
+    /// The messages for when the pointer or the keyboard comes, and when it
+    /// goes.
+    pub fn on_point(mut self, comes: Message, goes: Message) -> Self {
+        self.on_point = Some((comes, goes));
+        self
     }
 
     /// Goes this far beyond its place on the left, so that its words, which
@@ -155,6 +164,8 @@ struct State {
     focus: Focus,
     pressed: bool,
     hover: Animation<bool>,
+    /// What was last told by [`Press::on_point`].
+    pointed: bool,
     now: Option<Instant>,
 }
 
@@ -164,6 +175,7 @@ impl Default for State {
             focus: Focus::default(),
             pressed: false,
             hover: Animation::new(false).duration(std::time::Duration::from_millis(120)),
+            pointed: false,
             now: None,
         }
     }
@@ -299,6 +311,13 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Press<'_, Message> {
                 state.set_hover(over, shell);
                 if effects_enabled() && state.hover.is_animating(*now) {
                     shell.request_redraw();
+                }
+                let pointed = over || state.focus.shows_ring();
+                if let Some((comes, goes)) = &self.on_point
+                    && state.pointed != pointed
+                {
+                    state.pointed = pointed;
+                    shell.publish(if pointed { comes } else { goes }.clone());
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))

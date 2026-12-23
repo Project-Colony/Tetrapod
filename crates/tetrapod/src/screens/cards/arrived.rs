@@ -18,7 +18,7 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
     let name = [("name", transfer.peer.name.as_str())];
     let is_sending = transfer.direction == Direction::Sending;
     let close = || Message::Dismiss(transfer.id);
-    let what = if transfer.is_text {
+    let what = if transfer.text.is_some() {
         t("text_title").to_string()
     } else {
         wording::what(transfer)
@@ -33,8 +33,7 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
         // What arrived before the cut is whole and stays.
         let kept =
             (!is_sending && !transfer.received.is_empty()).then(|| desk.below(t("result_kept")));
-        let again = (is_sending && !transfer.is_text && desk.app.has_files())
-            .then_some(Message::SendAgain(transfer.id));
+        let again = is_sending.then_some(Message::SendAgain(transfer.id));
         let main = match (again, &transfer.folder) {
             (Some(again), _) => Some(pill(look, t("send_again"), Some(again)).id(CARD)),
             (None, Some(folder)) if !transfer.received.is_empty() => {
@@ -70,6 +69,9 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
         _ => size,
     };
     let failures = (!transfer.failures.is_empty()).then(|| failures(desk, transfer));
+    // The choice of the other user, not something that went wrong.
+    let left = transfer.left_there();
+    let left = (is_sending && left > 0).then(|| desk.below(wording::left_there(left)));
     let show = transfer.folder.clone().filter(|_| !is_sending);
     let show = show.map(|folder| {
         let show = Some(Message::ShowFolder(folder));
@@ -80,6 +82,7 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
         .push(desk.above(t_with(above, &name)))
         .push(desk.head(&what, close()))
         .push(desk.below(detail))
+        .push(left)
         .push(failures)
         .push(show.map(|show| desk.actions([show])));
     Sheet {

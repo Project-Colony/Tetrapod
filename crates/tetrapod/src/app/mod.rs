@@ -24,7 +24,7 @@ pub use seats::Spot;
 use crate::desktop::clipboard::{self, Copied};
 use crate::desktop::files::{self, Picked};
 use crate::desktop::{About, Desk, Said};
-use crate::engine::state::{Direction, Offer, Phase, Reception, Request, Standing, Transfer};
+use crate::engine::state::{Offer, Phase, Reception, Request, Standing, Transfer};
 use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Setup, State, Update};
 use crate::i18n::{t, t_with};
 use crate::instance::{Order, Orders};
@@ -32,6 +32,7 @@ use crate::preferences::{self, Prefs};
 use crate::ui::{Look, focus};
 use crate::{NAME, places, screens, wording};
 use colony_ui::theme::{active_palette, effective_accent};
+use iced::time::Instant;
 use iced::widget::text_editor;
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, window};
 use seats::Seats;
@@ -44,6 +45,10 @@ use std::time::{Duration, SystemTime};
 const NOTICE: Duration = Duration::from_secs(6);
 /// How long "sent" stays under a device.
 const SENT: Duration = Duration::from_secs(8);
+/// How long the radar takes to make room for a card.
+const MAKES_ROOM: Duration = Duration::from_millis(220);
+/// How often an open window learns who has come and who has left.
+const LOOK_AROUND: Duration = Duration::from_secs(150);
 /// A request cannot be answered in its first moments: the card may come under a
 /// click or a key that was for something else.
 const TOO_SOON: Duration = Duration::from_millis(800);
@@ -82,6 +87,12 @@ pub struct App {
     told_staying: bool,
 
     seats: Seats,
+    /// The device under the pointer or the keyboard.
+    pub pointed: Option<Spot>,
+    /// How far the radar has moved to make room for a wide card, from 0 to 1.
+    pub aside: f32,
+    /// The last frame of that movement.
+    last_frame: Option<Instant>,
     pub panel: Option<Panel>,
     /// The panel was opened over a request, which waits behind it.
     request_behind: bool,
@@ -94,9 +105,6 @@ pub struct App {
     pub pin: String,
     /// The device that the next press on "forget" forgets.
     pub about_to_forget: Option<Fingerprint>,
-    /// The whole parcel has arrived somewhere: what is added next begins
-    /// another one.
-    pub parcel_sent: bool,
     pub notice: Option<Notice>,
     number: u64,
     pub now: Option<SystemTime>,
@@ -113,6 +121,17 @@ pub struct Answer {
     pub folder: Option<PathBuf>,
 }
 
+/// What a press on a device of the radar does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnPress {
+    SendFiles,
+    SendText,
+    /// Shows the transfer that runs.
+    Follow,
+    /// Shows who it is.
+    Look,
+}
+
 /// The address typed by hand.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Knock {
@@ -122,7 +141,7 @@ pub enum Knock {
     Failed(Failure),
 }
 
-/// A message over the bottom of the window.
+/// A message over the window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
     pub text: String,
@@ -150,7 +169,11 @@ pub enum Message {
     DismissNotice,
     NoticeExpired(u64),
 
+    /// A frame, while the radar makes room for a card.
+    Frame(Instant),
+
     Engine(Update),
+    LookAround,
     RenewIdentity,
     TryPortAgain,
 
@@ -164,6 +187,7 @@ pub enum Message {
     EmptyParcel,
 
     // The radar
+    Point(Spot, bool),
     Press(Spot),
     Open(Panel),
     ClosePanel,
@@ -296,7 +320,15 @@ impl App {
         if !cfg!(test) {
             self.now = Some(SystemTime::now());
         }
-        let task = self.act(message);
+        let before = self.request_in_front();
+        let mut task = self.act(message);
+        let request = self.request_in_front();
+        if request.is_some() && request != before {
+            task = Task::batch([task, self.arm()]);
+        }
+        if !colony_ui::effects_enabled() {
+            self.aside = self.aside_goal();
+        }
         self.wear_face();
         task
     }
@@ -327,6 +359,15 @@ impl App {
                 self.notice.take_if(|notice| notice.number == number);
             }
 
+            Message::Frame(now) => {
+                self.about_to_forget = about_to_forget;
+                self.move_aside(now);
+            }
+
+            Message::LookAround => {
+                self.about_to_forget = about_to_forget;
+                self.tell(Engine::refresh);
+            }
             Message::Engine(update) => {
                 self.about_to_forget = about_to_forget;
                 return match update {
@@ -359,11 +400,16 @@ impl App {
             Message::Paste => return Task::perform(clipboard::read(), Message::Pasted),
             Message::Pasted(copied) => return self.paste(copied),
             Message::RemoveItem(item) => self.tell(|engine| engine.remove(item)),
-            Message::EmptyParcel => {
-                self.parcel_sent = false;
-                self.tell(Engine::clear);
-            }
+            Message::EmptyParcel => self.tell(Engine::clear),
 
+            Message::Point(spot, true) => {
+                self.about_to_forget = about_to_forget;
+                self.pointed = Some(spot);
+            }
+            Message::Point(spot, false) => {
+                self.about_to_forget = about_to_forget;
+                self.pointed.take_if(|pointed| *pointed == spot);
+            }
             Message::Press(spot) => return self.press(&spot),
             Message::Open(panel) => return self.open(panel),
             Message::ClosePanel => self.panel = None,
@@ -399,13 +445,7 @@ impl App {
             }
             Message::CancelTransfer(id) => self.tell(|engine| engine.cancel(id)),
             Message::Dismiss(id) => self.dismiss(id),
-            Message::SendAgain(id) => {
-                if let Some(transfer) = self.transfer(id) {
-                    let device = transfer.peer.fingerprint.clone();
-                    self.dismiss(id);
-                    self.send(device);
-                }
-            }
+            Message::SendAgain(id) => self.tell(|engine| engine.send_again(id)),
             Message::Pin(pin) => self.pin = pin,
             Message::SendPin(id) => {
                 let pin = std::mem::take(&mut self.pin).trim().to_string();
@@ -480,10 +520,7 @@ impl App {
     }
 
     /// Every way to add files ends here.
-    fn add(&mut self, paths: Vec<PathBuf>) {
-        if std::mem::take(&mut self.parcel_sent) {
-            self.tell(Engine::clear);
-        }
+    fn add(&self, paths: Vec<PathBuf>) {
         self.tell(|engine| engine.add(paths));
     }
 
@@ -532,20 +569,43 @@ impl App {
                 _ => self.open(Panel::Others),
             };
         };
+        let device = fingerprint.clone();
+        match self.on_press(fingerprint) {
+            OnPress::SendText => self.send_draft(Some(device)),
+            OnPress::SendFiles => {
+                self.send(device);
+                Task::none()
+            }
+            // The text stays on its card, which says who the device is.
+            OnPress::Look if self.is_writing() && self.trip_with(&device).is_none() => {
+                self.open(Panel::Write(Some(device)))
+            }
+            OnPress::Look | OnPress::Follow => self.open(Panel::Device(device)),
+        }
+    }
+
+    /// What a press on a device does now.
+    pub fn on_press(&self, fingerprint: &Fingerprint) -> OnPress {
+        if self.trip_with(fingerprint).is_some() {
+            return OnPress::Follow;
+        }
         let is_known = self
             .device(fingerprint)
             .is_some_and(|device| device.here && matches!(device.standing, Standing::Known(_)));
-        let is_free = self.trip_with(fingerprint).is_none();
-        if is_known && is_free {
-            if matches!(self.panel, Some(Panel::Write(_))) && self.has_draft() {
-                return self.send_draft(Some(fingerprint.clone()));
-            }
-            if self.has_files() {
-                self.send(fingerprint.clone());
-                return Task::none();
-            }
+        if !is_known {
+            OnPress::Look
+        } else if self.is_writing() {
+            OnPress::SendText
+        } else if self.has_files() && !self.state.parcel.sent {
+            OnPress::SendFiles
+        } else {
+            OnPress::Look
         }
-        self.open(Panel::Device(fingerprint.clone()))
+    }
+
+    /// A text is on screen, ready to go.
+    pub fn is_writing(&self) -> bool {
+        matches!(self.panel, Some(Panel::Write(_))) && self.has_draft()
     }
 
     /// Who is on each of the `room` seats that the window has.
@@ -602,18 +662,18 @@ impl App {
     fn changed(&mut self, state: State) -> Task<Message> {
         let before = std::mem::replace(&mut self.state, state);
         self.seats.follow(&self.state);
-        self.parcel_sent &= !self.state.parcel.items.is_empty();
         let mut tasks = Vec::new();
 
         let old = before.request.as_ref();
         let new = self.state.request.as_ref();
         if old.map(|one| one.id) != new.map(|one| one.id) {
+            let is_replaced = new.is_some() && !self.is_in_front();
             self.answer = Answer::default();
             self.request_behind = false;
-            if old.is_some() {
+            // The notification of a new request took the place of the old one.
+            if old.is_some() && !is_replaced {
                 self.desk.take_back(About::Request);
             }
-            tasks.push(self.arm());
         }
         // The answer came from a notification, and something is in the way.
         let has_problem =
@@ -631,9 +691,26 @@ impl App {
         };
         if asks_pin(&self.state) && !asks_pin(&before) {
             self.pin.clear();
-            tasks.push(focus::on(PIN));
+            if self.is_in_front() {
+                tasks.push(focus::on(PIN));
+            } else {
+                self.announce_pin();
+            }
         }
         Task::batch(tasks)
+    }
+
+    /// The user sees the radar and its cards.
+    pub(super) fn is_in_front(&self) -> bool {
+        self.focused && !self.page.open
+    }
+
+    /// The request whose card is on screen.
+    fn request_in_front(&self) -> Option<u64> {
+        match self.cards().first() {
+            Some(Card::Request(request)) if !self.page.open => Some(request.id),
+            _ => None,
+        }
     }
 
     /// Lets the request on screen be answered in a moment.
@@ -718,12 +795,9 @@ impl App {
             self.dismiss(transfer.id);
             return Task::none();
         }
-        if transfer.direction == Direction::Sending {
-            if transfer.is_text {
-                self.draft = text_editor::Content::new();
-            } else {
-                self.parcel_sent = true;
-            }
+        // Another text can have been written since.
+        if transfer.text.as_deref() == Some(&*self.draft.text()) {
+            self.draft = text_editor::Content::new();
         }
         after(SENT, Message::Dismiss(transfer.id))
     }
@@ -771,11 +845,35 @@ impl App {
         })
     }
 
+    /// Whether the radar has to make room for a card.
+    fn aside_goal(&self) -> f32 {
+        f32::from(u8::from(screens::cards::needs_room(self)))
+    }
+
+    /// Moves the radar a little more, `now`.
+    fn move_aside(&mut self, now: Instant) {
+        let goal = self.aside_goal();
+        let elapsed = self.last_frame.map_or(Duration::ZERO, |last| {
+            now.saturating_duration_since(last)
+                .min(Duration::from_millis(50))
+        });
+        let step = elapsed.as_secs_f32() / MAKES_ROOM.as_secs_f32();
+        self.aside += (goal - self.aside).clamp(-step, step);
+        self.last_frame = (self.aside != goal).then_some(now);
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut all = vec![
             iced::event::listen_raw(windows::event),
             keyboard::listen().map(Message::Key),
-        ])
+        ];
+        if self.window.is_some() {
+            all.push(iced::time::every(LOOK_AROUND).map(|_| Message::LookAround));
+        }
+        if self.aside != self.aside_goal() {
+            all.push(window::frames().map(Message::Frame));
+        }
+        Subscription::batch(all)
     }
 
     /// The iced theme built from the active palette, so the widgets the

@@ -94,6 +94,7 @@ impl Driver {
         for _ in 0..=frames {
             let frame = window::Event::RedrawRequested(self.clock);
             self.act(&[Event::Window(frame)]);
+            let _ = self.app.update(Message::Frame(self.clock));
             self.clock += Duration::from_millis(50);
         }
     }

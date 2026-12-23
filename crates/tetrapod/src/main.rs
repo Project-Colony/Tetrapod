@@ -32,6 +32,13 @@ fn main() -> ExitCode {
     logging::init();
     tracing::info!("{}", cli::VERSION_LINE);
 
+    // iced panics without one. The desktop can start its programs a little
+    // before it accepts windows.
+    if !has_display() {
+        tracing::error!("no display");
+        eprintln!("{}", t("no_display"));
+        return ExitCode::FAILURE;
+    }
     match app::run(order, orders) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -39,6 +46,14 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn has_display() -> bool {
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    cfg!(not(target_os = "linux"))
+        || ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+            .into_iter()
+            .any(is_set)
 }
 
 /// Through OpenGL, iced shows only the last shape of a layer: most of the radar

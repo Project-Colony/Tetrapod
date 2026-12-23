@@ -5,7 +5,7 @@ use super::failure::Failure;
 use super::fingerprint::Fingerprint;
 use super::hub::{Note, Notes};
 use super::identity::Identity;
-use super::parcel::{self, Listed};
+use super::parcel::{self, Chosen, Listed};
 use super::progress::Progress;
 use super::state::Phase;
 use super::stop::Stop;
@@ -41,9 +41,20 @@ pub const LONGEST_MESSAGE: usize = 16 * 1024;
 
 const CHUNK: usize = 256 * 1024;
 
+#[derive(Clone)]
 pub enum Cargo {
-    Paths(Vec<PathBuf>),
-    Text(String),
+    Files(Vec<Chosen>),
+    Text(Arc<str>),
+}
+
+impl Cargo {
+    /// The text to show at once on the other device.
+    fn message(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) if text.len() <= LONGEST_MESSAGE => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// One transfer to one device.
@@ -67,12 +78,14 @@ pub struct Errand {
 #[derive(Debug)]
 pub enum News {
     Phase(Phase),
-    /// What is going to travel. Told again when the device takes only a part.
+    /// What was chosen.
     Load {
         title: String,
         files: u64,
         bytes: u64,
     },
+    /// What the device takes of it, in bytes.
+    Taken(u64),
     /// Whether the device answered at this address.
     Tried {
         address: Address,
@@ -127,10 +140,7 @@ impl Errand {
 
     async fn go(&mut self) -> Result<(), Failure> {
         let parcels = self.list().await?;
-        let message = match &self.cargo {
-            Cargo::Text(text) if text.len() <= LONGEST_MESSAGE => Some(text.clone()),
-            _ => None,
-        };
+        let message = self.cargo.message().map(str::to_string);
         let offered: HashMap<String, FileDto> = parcels
             .iter()
             .enumerate()
@@ -140,7 +150,9 @@ impl Errand {
             })
             .collect();
         let Some(session) = self.ask(offered).await? else {
-            return Ok(());
+            // A message has been read by now.
+            let is_read = self.cargo.message().is_some();
+            return is_read.then_some(()).ok_or(Failure::NothingTaken);
         };
         self.tell(News::Session {
             host: session.address.host.clone(),
@@ -153,7 +165,8 @@ impl Errand {
             .map(|(number, parcel)| (number.to_string(), parcel))
             .filter(|(id, _)| session.tokens.contains_key(id))
             .collect();
-        self.load(accepted.iter().map(|(_, parcel)| &parcel.listed));
+        let taken = accepted.iter().map(|(_, parcel)| parcel.listed.bytes);
+        self.tell(News::Taken(taken.sum()));
         self.tell(News::Phase(Phase::Moving));
         self.progress.touch();
 
@@ -187,48 +200,45 @@ impl Errand {
     }
 
     async fn list(&self) -> Result<Vec<Parcel>, Failure> {
-        let parcels = match &self.cargo {
-            Cargo::Text(text) => vec![Parcel {
-                listed: Listed {
-                    path: PathBuf::new(),
-                    sent_as: "message.txt".to_string(),
-                    bytes: text.len() as u64,
+        let (parcels, failed) = match &self.cargo {
+            Cargo::Text(text) => {
+                let parcel = Parcel {
+                    listed: Listed {
+                        path: PathBuf::new(),
+                        sent_as: "message.txt".to_string(),
+                        bytes: text.len() as u64,
+                        modified: None,
+                    },
                     modified: None,
-                },
-                modified: None,
-                content: Some(Bytes::from(text.clone())),
-            }],
-            Cargo::Paths(paths) => {
-                let (paths, stop) = (paths.clone(), self.stop.clone());
-                let listing = tokio::task::spawn_blocking(move || list_all(&paths, &stop));
-                let (parcels, failed) = listing.await.expect("the listing does not panic");
-                for (name, why) in failed {
-                    self.tell(News::FileFailed { name, why });
-                }
-                parcels
+                    content: Some(Bytes::from(text.to_string())),
+                };
+                (vec![parcel], Vec::new())
+            }
+            Cargo::Files(chosen) => {
+                let (chosen, stop) = (chosen.clone(), self.stop.clone());
+                let listing = tokio::task::spawn_blocking(move || list_all(&chosen, &stop));
+                listing.await.expect("the listing does not panic")
             }
         };
+        let count = (parcels.len() + failed.len()) as u64;
+        for (name, why) in failed {
+            self.tell(News::FileFailed { name, why });
+        }
         if let Some(why) = self.stop.why() {
             return Err(why);
         }
         if parcels.is_empty() {
             return Err(Failure::NothingToSend);
         }
-        self.load(parcels.iter().map(|parcel| &parcel.listed));
-        Ok(parcels)
-    }
-
-    fn load<'a>(&self, files: impl Iterator<Item = &'a Listed> + Clone) {
-        let title = match (&self.cargo, files.clone().next()) {
-            (Cargo::Text(text), _) => text.chars().take(200).collect(),
-            (_, Some(first)) => first.sent_as.clone(),
-            (_, None) => String::new(),
-        };
         self.tell(News::Load {
-            title,
-            files: files.clone().count() as u64,
-            bytes: files.map(|file| file.bytes).sum(),
+            title: match &self.cargo {
+                Cargo::Text(text) => text.chars().take(200).collect(),
+                Cargo::Files(_) => parcels[0].listed.sent_as.clone(),
+            },
+            files: count,
+            bytes: parcels.iter().map(|parcel| parcel.listed.bytes).sum(),
         });
+        Ok(parcels)
     }
 
     /// Asks the device until it says yes or no. `None` when it needs no file:
@@ -494,11 +504,11 @@ impl Reading {
 
 /// The files of everything that was chosen, and what could not be listed. Two
 /// that would have the same name over there get a number.
-fn list_all(paths: &[PathBuf], stop: &Stop) -> (Vec<Parcel>, Vec<(String, Failure)>) {
+fn list_all(chosen: &[Chosen], stop: &Stop) -> (Vec<Parcel>, Vec<(String, Failure)>) {
     let mut taken = HashSet::new();
     let mut parcels = Vec::new();
     let mut failed = Vec::new();
-    for path in paths {
+    for Chosen { path, .. } in chosen {
         let own = parcel::name_of(path);
         let name = (0..)
             .map(|number| names::numbered(&own, number))

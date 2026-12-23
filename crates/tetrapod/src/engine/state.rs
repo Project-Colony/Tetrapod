@@ -123,7 +123,10 @@ pub enum Standing {
     Known(Accept),
     Unknown,
     /// It has the name of a known device and another certificate.
-    Impostor,
+    Impostor {
+        /// The name it was known under until now, when it is a known one too.
+        known_as: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +140,8 @@ pub struct Unencrypted {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Parcel {
     pub items: Vec<Item>,
+    /// All of it has arrived somewhere: what is added next begins another one.
+    pub sent: bool,
 }
 
 impl Parcel {
@@ -235,10 +240,12 @@ pub struct Transfer {
     pub peer: Peer,
     /// The first name, or the start of the text.
     pub title: String,
-    pub is_text: bool,
-    /// Done stays at 0 when the other device needed nothing: it has read the
-    /// text, or has the files already.
+    /// What was written, when it is a text that goes out.
+    pub text: Option<Arc<str>>,
+    /// The total is what was chosen. Done stays at 0 for a text that the other
+    /// device has read without a file.
     pub files: Count,
+    /// Of the files that the other device takes, once it has answered.
     pub bytes: Count,
     /// Bytes per second.
     pub speed: Option<u64>,
@@ -257,6 +264,20 @@ pub struct Transfer {
 impl Transfer {
     pub fn is_over(&self) -> bool {
         matches!(self.phase, Phase::Done | Phase::Stopped(_))
+    }
+
+    /// How many files the other device did not want, once it is over.
+    pub fn left_there(&self) -> u64 {
+        if self.phase != Phase::Done || self.text.is_some() {
+            return 0;
+        }
+        let told = self.files.done + self.failures.len() as u64;
+        self.files.total.saturating_sub(told)
+    }
+
+    /// Everything that was chosen went through.
+    pub fn is_whole(&self) -> bool {
+        self.phase == Phase::Done && self.failures.is_empty() && self.left_there() == 0
     }
 
     /// Between 0 and 1.
@@ -362,7 +383,7 @@ mod tests {
                 kind: Kind::Phone,
             },
             title: String::new(),
-            is_text: false,
+            text: None,
             files: Count::default(),
             bytes: Count { done: 0, total: 0 },
             speed: Some(0),

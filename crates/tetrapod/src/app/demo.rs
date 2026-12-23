@@ -121,6 +121,7 @@ pub fn parcel() -> Parcel {
             item(3, "plan-du-quartier.png", 1, 2_100_000),
             item(4, "Recettes.odt", 1, 88_000),
         ],
+        sent: false,
     }
 }
 
@@ -131,7 +132,7 @@ pub fn sending() -> Transfer {
         direction: Direction::Sending,
         peer: peer(PHONE),
         title: "Vacances".to_string(),
-        is_text: false,
+        text: None,
         files: Count { done: 7, total: 12 },
         bytes: Count {
             done: 39_700_000,

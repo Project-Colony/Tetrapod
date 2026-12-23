@@ -25,6 +25,10 @@ use tokio::sync::{mpsc, oneshot};
 /// The most files one request can have.
 pub const MOST_FILES: usize = 10_000;
 
+/// How many bytes are written between two looks at the room on the disk, which
+/// something else can fill meanwhile.
+const LOOK: u64 = 64_000_000;
+
 /// The longest text taken as a message, as LocalSend does. A longer one is a
 /// file.
 const LONGEST_MESSAGE: usize = 16 * 1024;
@@ -207,7 +211,17 @@ async fn write(
         .await
         .map_err(failed)?;
     let mut file = BufWriter::with_capacity(512 * 1024, file);
+    let mut next_look = 0;
     while let Some(chunk) = chunks.recv().await {
+        if *written >= next_look {
+            next_look = *written + LOOK;
+            let needed = expected.bytes.saturating_sub(*written);
+            let free = landing::free(folder);
+            if !landing::has_room(needed, free) {
+                let free = free.unwrap_or(0);
+                return Err(Failure::NoRoom { needed, free });
+            }
+        }
         let bytes = chunk.len() as u64;
         // A sender that lies about the size could fill the disk.
         if *written + bytes > expected.bytes {
@@ -306,7 +320,8 @@ mod tests {
     #[test]
     fn only_a_trusted_device_enters_without_a_question() {
         use Admission::{Accept as Enter, Ask, Refuse};
-        use Standing::{Impostor, Known, Unknown};
+        use Standing::{Known, Unknown};
+        let impostor = Standing::Impostor { known_as: None };
         let trusted = Known(Accept::Always);
         let asking = Known(Accept::Ask);
         let files = |bytes, free| Asked::Files {
@@ -321,7 +336,7 @@ mod tests {
         assert_eq!(everyone(&trusted, &small), Enter);
         assert_eq!(everyone(&asking, &small), Ask);
         assert_eq!(everyone(&Unknown, &small), Ask);
-        assert_eq!(everyone(&Impostor, &small), Ask);
+        assert_eq!(everyone(&impostor, &small), Ask);
         assert_eq!(everyone(&trusted, &Asked::Message), Enter);
         assert_eq!(everyone(&Unknown, &Asked::Message), Ask);
         assert_eq!(
@@ -335,7 +350,7 @@ mod tests {
         assert_eq!(known(&trusted), Enter);
         assert_eq!(known(&asking), Ask);
         assert_eq!(known(&Unknown), Refuse(None));
-        assert_eq!(known(&Impostor), Refuse(None));
+        assert_eq!(known(&impostor), Refuse(None));
         assert_eq!(admit(Door::Nobody, 100, &trusted, &small), Refuse(None));
 
         let many = Asked::Files {

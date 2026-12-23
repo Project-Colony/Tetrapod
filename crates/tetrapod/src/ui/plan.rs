@@ -20,6 +20,8 @@ pub const NAME_GAP: f32 = 9.0;
 const NAME_WIDTH: f32 = 150.0;
 /// Its two lines.
 const NAME_HEIGHT: f32 = 40.0;
+/// Between a device and the edge of the window.
+const EDGE: f32 = 4.0;
 
 /// A window narrower than this has its texts above the radar, not beside it.
 const BESIDE: f32 = 860.0;
@@ -49,7 +51,11 @@ pub struct Plan {
     pub words: Size,
     /// The texts are above the radar, and a card takes the whole width.
     pub narrow: bool,
+    /// How far the radar has moved to the left to make room for a card.
+    shift: f32,
     text: f32,
+    /// The part of `text` that comes from the size of the window.
+    zoom: f32,
     /// How much wider than usual the letters are.
     letters: f32,
 }
@@ -78,7 +84,9 @@ impl Plan {
                 margin,
                 words,
                 narrow,
+                shift: 0.0,
                 text,
+                zoom: look.zoom,
                 letters,
             }
         } else {
@@ -86,18 +94,37 @@ impl Plan {
             let centre = Point::new(window.width / 2.0, window.height * 286.0 / DRAWN_FOR.height);
             let margin = 34.0 * (window.width / DRAWN_FOR.width).clamp(0.7, 1.5);
             // The ring is that far on the left at the height of these lines.
-            let room = centre.x - 0.86 * reach * scale - margin;
+            let room = centre.x - 0.7 * reach * scale - margin;
             Self {
                 window,
                 scale,
                 centre,
                 margin,
-                words: Size::new(room.min(284.0 * text * letters), 100.0 * text),
+                words: Size::new(room.min(300.0 * text * letters), 100.0 * text),
                 narrow,
+                shift: 0.0,
                 text,
+                zoom: look.zoom,
                 letters,
             }
         }
+    }
+
+    /// With the radar moved to the left until a wide card covers none of the
+    /// devices of the design, `part` of the way, from 0 to 1. Together, so that
+    /// each stays where the hand expects it from the others.
+    pub fn making_room(mut self, part: f32) -> Self {
+        if self.narrow {
+            return self;
+        }
+        let half = self.name_width() / 2.0;
+        let (right, _) = self.card_margins();
+        let card = self.window.width - right - self.card_width(true);
+        let [first, second, ..] = SEATS.map(|(x, y)| self.at(x, y));
+        let most = (second.x - half - EDGE).max(0.0);
+        self.shift = part * (first.x + half + 10.0 - card).clamp(0.0, most);
+        self.centre.x -= self.shift;
+        self
     }
 
     /// A length of the radar.
@@ -137,9 +164,10 @@ impl Plan {
 
     /// The width a name can take under its device.
     pub fn name_width(&self) -> f32 {
-        // Large letters get more room, not all that they would take: there
-        // are other devices.
-        let wanted = NAME_WIDTH * f32::midpoint(1.0, self.text) * self.letters;
+        // Letters that the user enlarged get more room, not all that they
+        // would take: there are other devices.
+        let chosen = self.text / self.zoom;
+        let wanted = NAME_WIDTH * self.zoom * f32::midpoint(1.0, chosen) * self.letters;
         if self.narrow {
             // Beside the centre, when the letters allow it.
             let beside = self.centre.x - self.px(RINGS[0] + 6.0) - 10.0;
@@ -158,7 +186,7 @@ impl Plan {
     }
 
     /// Everything a device can cover around `centre`: its ring and its name.
-    fn taken(&self, centre: Point) -> Rectangle {
+    pub fn taken(&self, centre: Point) -> Rectangle {
         let radius = self.target(PROGRESS + PROGRESS_WIDTH / 2.0);
         let width = self.name_width().max(2.0 * radius);
         Rectangle::new(
@@ -193,6 +221,14 @@ impl Plan {
     /// The places for devices that the window has, the best first. None of
     /// them touches another, the centre or the texts.
     pub fn seats(&self) -> Vec<Point> {
+        let mut rest = *self;
+        rest.centre.x += self.shift;
+        let half = self.name_width() / 2.0;
+        let moved = |seat: Point| Point::new((seat.x - self.shift).max(half + EDGE), seat.y);
+        rest.seats_at_rest().into_iter().map(moved).collect()
+    }
+
+    fn seats_at_rest(&self) -> Vec<Point> {
         let window = Rectangle::with_size(self.window);
         let centre = self.px(RINGS[0] + 6.0);
         let mut taken = vec![
@@ -207,7 +243,10 @@ impl Plan {
         ];
         // The links at the bottom left.
         let (right, bottom) = self.card_margins();
-        let links = Size::new(self.margin + 200.0 * self.text, bottom + 24.0 * self.text);
+        let links = Size::new(
+            self.margin + 150.0 * self.text * self.letters,
+            bottom + 48.0 * self.text,
+        );
         taken.push(Rectangle::new(
             Point::new(0.0, self.window.height - links.height),
             links,
@@ -238,10 +277,10 @@ impl Plan {
         let mut seats = Vec::new();
         for seat in columns.into_iter().chain(drawn) {
             let box_ = self.taken(seat);
-            let is_inside = box_.x >= window.x + 4.0
-                && box_.x + box_.width <= window.width - 4.0
-                && box_.y >= 4.0
-                && box_.y + box_.height <= window.height - 4.0;
+            let is_inside = box_.x >= window.x + EDGE
+                && box_.x + box_.width <= window.width - EDGE
+                && box_.y >= EDGE
+                && box_.y + box_.height <= window.height - EDGE;
             if is_inside && !taken.iter().any(|other| other.intersects(&box_)) {
                 taken.push(box_);
                 seats.push(seat);
@@ -281,6 +320,21 @@ mod tests {
             );
             assert_eq!(seats.len(), 8);
             assert_eq!(plan.card_width(false), 250.0);
+        });
+    }
+
+    #[test]
+    fn a_wide_card_covers_no_device_of_the_design() {
+        with_globals(|| {
+            for (width, height) in [(1160.0, 560.0), (1920.0, 1080.0), (3440.0, 1440.0)] {
+                let plan = plan(width, height).making_room(1.0);
+                let card = width - plan.card_margins().0 - plan.card_width(true);
+                for seat in &plan.seats()[..3] {
+                    let taken = plan.taken(*seat);
+                    assert!(taken.x + taken.width <= card, "{width} by {height}");
+                    assert!(taken.x >= 0.0);
+                }
+            }
         });
     }
 

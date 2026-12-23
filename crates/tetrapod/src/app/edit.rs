@@ -66,7 +66,7 @@ impl App {
         }
         self.page = Page {
             open: !self.page.open,
-            name: self.prefs.transfers.name.clone().unwrap_or_default(),
+            name: self.shown_name().to_string(),
             port: self.prefs.transfers.port.to_string(),
             starts_with_session: self.page.starts_with_session,
             typed: self.page.typed + 1,
@@ -74,6 +74,12 @@ impl App {
         };
         self.notice = None;
         Task::none()
+    }
+
+    /// The name of this computer: the chosen one, else the one the system gives.
+    fn shown_name(&self) -> &str {
+        let chosen = self.prefs.transfers.name.as_deref();
+        chosen.unwrap_or(&self.state.me.name)
     }
 
     /// Opens Preferences on one category.
@@ -147,7 +153,13 @@ impl App {
     /// Takes what is in the fields. A port that cannot be one is left alone,
     /// and the page says so.
     pub(super) fn apply_typed(&mut self) {
-        let name = Some(self.page.name.trim().to_string()).filter(|name| !name.is_empty());
+        let typed = self.page.name.trim();
+        // One that was only read goes on following the system.
+        let name = if typed == self.shown_name() {
+            self.prefs.transfers.name.clone()
+        } else {
+            Some(typed.to_string()).filter(|name| !name.is_empty())
+        };
         let port = self.page.valid_port();
         self.set(|settings| {
             settings.name = name;

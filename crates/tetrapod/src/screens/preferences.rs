@@ -1,6 +1,7 @@
 //! The Preferences page: the categories of the Colony kit, then what comes in,
 //! the known devices and the network.
 
+use super::cards::impostor_warning;
 use super::name;
 use crate::app::{App, Edit, Message};
 use crate::desktop::startup::{self, OwnFile};
@@ -9,7 +10,7 @@ use crate::engine::{Accept, Door};
 use crate::i18n::{t, t_with};
 use crate::preferences::{Language, OnClose};
 use crate::ui::Look;
-use crate::ui::controls::{choice, field, field_fill, link, outline, scroll, tick, words};
+use crate::ui::controls::{choice, field, link, outline, sample, scroll, tick, words};
 use crate::ui::look::typography;
 use crate::ui::reach::Reach;
 use crate::{logging, wording};
@@ -17,8 +18,11 @@ use colony_ui::Typography;
 use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
 use iced::alignment::Vertical;
 use iced::widget::{Column, Row, column, container, row, space};
-use iced::{Element, Length, Padding, border};
+use iced::{Element, Length, Padding};
 use std::path::PathBuf;
+
+/// The margins of a field, which is then as high as the lists of the kit.
+const FIELD: [f32; 2] = [4.0, 10.0];
 
 /// The scrollable part, for the keyboard.
 pub const PAGE: &str = "page";
@@ -110,7 +114,15 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         let categories = widgets::category_list(&typo, labels, app.page.category, select);
         row![Reach::new(categories, look), content].into()
     };
-    column![name(app, look), head, body]
+    // One row with and without something that waits, so that the page keeps
+    // what it scrolled.
+    let top = row![
+        name(app, look),
+        container(super::header::behind_page(app, look)).width(Length::Fill),
+    ]
+    .spacing(24)
+    .align_y(Vertical::Center);
+    column![top, head, body]
         .spacing(16)
         .padding(Padding::from([20.0, 26.0]))
         .width(Length::Fill)
@@ -185,18 +197,16 @@ impl<'a> Page<'a> {
     }
 
     /// Lines for a terminal or a file, with a button that copies them.
-    fn sample(&self, text: String) -> Element<'a, Message> {
-        let look = self.look;
-        let shown = words(&look, text.clone(), 12.0, look.heading).width(Length::Fill);
-        let copy = outline(&look, t("copy"), Some(Message::Copy(text)));
-        container(row![shown, copy].spacing(12).align_y(Vertical::Center))
-            .padding(12)
-            .style(move |_theme| container::Style {
-                background: Some(field_fill(&look).into()),
-                border: border::rounded(8),
-                ..container::Style::default()
-            })
-            .into()
+    fn sample(&self, lines: &[String]) -> Element<'a, Message> {
+        let look = &self.look;
+        let copy = outline(look, t("copy"), Some(Message::Copy(lines.join("\n"))));
+        row![
+            container(sample(look, lines, 12.0)).width(Length::Fill),
+            copy
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center)
+        .into()
     }
 
     fn startup(&self) -> Element<'a, Message> {
@@ -217,7 +227,7 @@ impl<'a> Page<'a> {
             let vars = [("name", crate::NAME), ("file", file.name())];
             content = content
                 .push(self.say(t_with("startup_own_file", &vars)))
-                .push(self.sample(file.line(&program)));
+                .push(self.sample(&[file.line(&program)]));
         }
         let stays = app.prefs.on_close == OnClose::Stay;
         let next = if stays { OnClose::Quit } else { OnClose::Stay };
@@ -275,6 +285,7 @@ impl<'a> Page<'a> {
         let name = field(look, &app.state.me.name, &app.page.name, |name| {
             Message::Edit(Edit::Name(name))
         })
+        .padding(FIELD)
         .width(260.0 * self.typo.scale);
 
         let doors = [Door::Everyone, Door::Known, Door::Nobody]
@@ -296,26 +307,22 @@ impl<'a> Page<'a> {
             Message::Edit(Edit::Limit(limit))
         });
 
+        let change = Some(Message::Edit(Edit::PickFolder));
         let folder = app.received_folder().map(|it| it.display().to_string());
+        let usual = settings.folder.is_some().then(|| {
+            let usual = Message::Edit(Edit::UsualFolder);
+            link(look, t("usual_folder"), usual)
+        });
         let folder = column![
-            words(look, t("reception_folder"), 13.0, look.heading),
-            self.say(t("reception_folder_desc")),
+            self.setting(
+                "reception_folder",
+                "reception_folder_desc",
+                outline(look, t("change"), change),
+            ),
             words(look, folder.unwrap_or_default(), 13.0, look.text),
-            row![outline(
-                look,
-                t("change"),
-                Some(Message::Edit(Edit::PickFolder))
-            ),]
-            .push(
-                settings
-                    .folder
-                    .is_some()
-                    .then(|| { link(look, t("usual_folder"), Message::Edit(Edit::UsualFolder)) })
-            )
-            .spacing(12)
-            .align_y(Vertical::Center),
         ]
-        .spacing(6);
+        .push(usual)
+        .spacing(4);
 
         self.heading("preferences_cat_reception", "reception_desc")
             .spacing(16)
@@ -330,7 +337,22 @@ impl<'a> Page<'a> {
     fn devices(&self) -> Element<'a, Message> {
         let known = self.app.state.devices.iter();
         let known = known.filter_map(|device| match &device.standing {
-            Standing::Known(accept) => Some(self.device(device, *accept)),
+            Standing::Known(accept) => {
+                let id = device.fingerprint.clone();
+                let always = *accept == Accept::Always;
+                let next = if always { Accept::Ask } else { Accept::Always };
+                let accept = Message::Accept(id, next);
+                let tick = tick(&self.look, t("always_accept"), always, accept);
+                Some(self.device(device, &device.name, tick))
+            }
+            // Known too, under the name it had.
+            Standing::Impostor {
+                known_as: Some(name),
+            } => {
+                let warning = impostor_warning(Some(name));
+                let warning = words(&self.look, warning, 12.0, self.look.error);
+                Some(self.device(device, name, warning))
+            }
             _ => None,
         });
         let known: Vec<_> = known.collect();
@@ -342,18 +364,21 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn device(&self, device: &'a Device, accept: Accept) -> Element<'a, Message> {
+    fn device(
+        &self,
+        device: &Device,
+        name: &str,
+        detail: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
         let look = &self.look;
         let id = &device.fingerprint;
-        let always = accept == Accept::Always;
-        let next = if always { Accept::Ask } else { Accept::Always };
         let is_asked = self.app.about_to_forget.as_ref() == Some(id);
         let forget = if is_asked { "forget_sure" } else { "forget" };
         let code = t_with("code", &[("code", id.code())]);
         let seen = super::devices::seen(self.app, device);
         column![
             row![
-                words(look, device.name.clone(), 14.0, look.heading)
+                words(look, name, 14.0, look.heading)
                     .font(self.typo.bold)
                     .width(Length::Fill),
                 link(look, t(forget), Message::Forget(id.clone())),
@@ -361,12 +386,7 @@ impl<'a> Page<'a> {
             .spacing(12)
             .align_y(Vertical::Center),
             self.say(format!("{code}, {seen}")),
-            tick(
-                look,
-                t("always_accept"),
-                always,
-                Message::Accept(id.clone(), next)
-            ),
+            detail.into(),
         ]
         .spacing(2)
         .into()
@@ -378,6 +398,7 @@ impl<'a> Page<'a> {
         let port = field(look, "53317", &app.page.port, |port| {
             Message::Edit(Edit::Port(port))
         })
+        .padding(FIELD)
         .width(110.0 * self.typo.scale);
         let is_wrong = app.page.valid_port().is_none();
         let wrong = is_wrong.then(|| words(look, t("port_wrong"), 12.0, look.error));
@@ -412,9 +433,9 @@ impl<'a> Page<'a> {
         let firewall: Element<'a, Message> = match &app.state.firewall {
             Some(help) => column![
                 self.say(t("firewall_desc")),
-                self.sample(help.open.join("\n")),
+                self.sample(&help.open),
                 self.say(t("firewall_undo_desc")),
-                self.sample(help.undo.join("\n")),
+                self.sample(&help.undo),
             ]
             .spacing(8)
             .into(),

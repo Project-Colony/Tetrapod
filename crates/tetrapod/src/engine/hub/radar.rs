@@ -264,6 +264,12 @@ impl Hub {
     /// sockets are opened anew each time: after a sleep or a change of network
     /// the old ones hear nothing.
     pub(super) async fn search(&mut self) {
+        self.radar.search = Search::Calling;
+        self.look_around().await;
+    }
+
+    /// The search, without showing it.
+    pub(super) async fn look_around(&mut self) {
         self.lans = crate::engine::network::lans();
         self.ask_firewall();
 
@@ -323,8 +329,6 @@ impl Hub {
             events,
         });
         self.radar.round += 1;
-        self.radar.search = Search::Calling;
-
         let round = self.radar.round;
         let end = Instant::now() + self.patience.search;
         let notes = self.notes.clone();

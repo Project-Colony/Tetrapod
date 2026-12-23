@@ -28,6 +28,8 @@ pub enum Failure {
     Blocked,
     /// Its user did not answer.
     NoAnswer,
+    /// It took none of the files: its user chose none, or it has them.
+    NothingTaken,
     /// It answered something else than the protocol allows.
     Unexpected { status: u16 },
 

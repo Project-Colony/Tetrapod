@@ -1,7 +1,7 @@
 //! The radar: this computer with its four arms, and the devices around it.
 
 use crate::app::{App, Message, OnPress, Panel, Spot, control};
-use crate::engine::state::{Device, Direction, Kind, Phase, Standing, Transfer};
+use crate::engine::state::{Device, Direction, Fate, Kind, Phase, Standing, Transfer, Wait};
 use crate::engine::{Failure, Fingerprint};
 use crate::i18n::{t, t_with};
 use crate::ui::controls::{bold, line, one_line, title, words};
@@ -9,7 +9,7 @@ use crate::ui::fit::measure;
 use crate::ui::look::mix;
 use crate::ui::plan::{CENTRE, NAME_GAP, PLUS};
 use crate::ui::press::{Disc, Press};
-use crate::ui::shapes::{self, Edge, Portrait, Ring, SHEET};
+use crate::ui::shapes::{self, Edge, Portrait, Ring, RingState, SHEET};
 use crate::ui::sky::{Sky, Travel, Trip};
 use crate::ui::{Look, Plan};
 use crate::wording;
@@ -54,6 +54,8 @@ fn trips(app: &App, plan: &Plan) -> Vec<Trip> {
             let transfer = app.last_trip(&fingerprint)?;
             let state = match &transfer.phase {
                 Phase::Moving if transfer.silent.is_none() => Travel::Moving,
+                Phase::Waiting(_) if transfer.part_done() > 0.0 => Travel::Cut,
+                Phase::Waiting(_) => Travel::Parked,
                 Phase::Stopped(Failure::Cancelled) | Phase::Done => return None,
                 Phase::Stopped(_) => Travel::Broken,
                 _ => Travel::Waiting,
@@ -73,10 +75,52 @@ pub fn controls<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, M
     controls.extend(arms(app, look, plan));
     let seats = plan.seats();
     for (seat, spot) in app.seated(seats.len()) {
+        controls.extend(parked(app, look, plan, seats[seat], &spot));
         controls.extend(place(app, look, plan, seats[seat], &spot));
     }
     controls.extend(add(app, look, plan));
     controls
+}
+
+/// What waits for a device, on the middle ring. A press on it says why.
+fn parked<'a>(
+    app: &App,
+    look: &Look,
+    plan: &Plan,
+    seat: Point,
+    spot: &Spot,
+) -> Option<Element<'a, Message>> {
+    let Spot::Device(fingerprint) = spot else {
+        return None;
+    };
+    // What travels to it is on the same road.
+    if app.trip_with(fingerprint).is_some() {
+        return None;
+    }
+    let count = app.waiting_for(fingerprint).len();
+    let look = *look;
+    let scale = plan.scale.max(0.6);
+    let half = 25.0 * scale;
+    let at = plan.parking(seat);
+    let way = seat - plan.centre;
+    let turn = way.y.atan2(way.x);
+    let press = Press::new(space(), move |frame, status| {
+        shapes::parked(frame, &look, scale, turn, count, status);
+    })
+    .id(waiting(fingerprint))
+    .disc(Disc {
+        centre: Point::new(half, half),
+        radius: 21.0 * scale,
+    })
+    .on_press(Message::Open(Panel::Device(fingerprint.clone())))
+    .width(2.0 * half)
+    .height(2.0 * half);
+    (count > 0).then(|| pin(press).x(at.x - half).y(at.y - half).into())
+}
+
+/// The name of what waits for a device, for the keyboard.
+pub fn waiting(fingerprint: &Fingerprint) -> String {
+    format!("waiting-{}", fingerprint.as_str())
 }
 
 /// The way to a device that is not found, by its address. Its name shows while
@@ -146,11 +190,15 @@ fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
         vec![t("a_text").to_string()]
     } else if parcel.items.is_empty() {
         vec![t("nothing_ready").to_string()]
-    } else if parcel.sent {
-        vec![wording::files_sent(count), t("caption_sent").to_string()]
     } else {
-        let short = t_with("files_short", &[("count", &wording::number(count))]);
-        vec![wording::files(count), short, wording::number(count)]
+        match parcel.fate {
+            Fate::Sent => vec![wording::files_sent(count), t("caption_sent").to_string()],
+            Fate::Parked => vec![wording::files_parked(count), t("parked_short").to_string()],
+            Fate::Ready => {
+                let short = t_with("files_short", &[("count", &wording::number(count))]);
+                vec![wording::files(count), short, wording::number(count)]
+            }
+        }
     };
     let is_link = !parcel.items.is_empty();
     let over = look.over(look.surface);
@@ -372,6 +420,7 @@ fn place<'a>(
                 edge: Edge::Dashed,
                 away: true,
                 ring: None,
+                picked: false,
             };
             let caption = Caption::new(Tone::Plain, t("not_encrypted"));
             let panel = Panel::Unencrypted(address.clone());
@@ -447,13 +496,18 @@ fn place<'a>(
 
 pub fn portrait(app: &App, device: &Device) -> Portrait {
     let transfer = app.last_trip(&device.fingerprint);
-    let ring = transfer.and_then(|transfer| match &transfer.phase {
-        Phase::Stopped(Failure::Cancelled) => None,
-        phase => Some(Ring {
-            part: transfer.part_done(),
-            broken: matches!(phase, Phase::Stopped(_)),
-        }),
+    let ring = transfer.and_then(|transfer| {
+        let state = match &transfer.phase {
+            Phase::Stopped(Failure::Cancelled) => return None,
+            Phase::Waiting(_) if transfer.part_done() == 0.0 => return None,
+            Phase::Waiting(_) => RingState::Paused,
+            Phase::Stopped(_) => RingState::Broken,
+            _ => RingState::Moving,
+        };
+        let part = transfer.part_done();
+        Some(Ring { part, state })
     });
+    let is_moving = ring.is_some_and(|ring| ring.state != RingState::Paused);
     Portrait {
         kind: device.kind,
         edge: match device.standing {
@@ -461,15 +515,23 @@ pub fn portrait(app: &App, device: &Device) -> Portrait {
             Standing::Unknown => Edge::Dashed,
             Standing::Impostor { .. } => Edge::Alarm,
         },
-        away: !device.here && ring.is_none(),
+        away: !device.here && !is_moving,
         ring,
+        picked: app.picked.contains(&device.fingerprint),
     }
 }
 
 /// What a press on the device does, while it is pointed at.
 fn on_press(app: &App, fingerprint: &Fingerprint) -> Caption {
     let action = |key| Caption::new(Tone::Action, t(key));
+    let is_away = app.device(fingerprint).is_some_and(|device| !device.here);
     match app.on_press(fingerprint) {
+        OnPress::SendToAll => {
+            let count = [("count", &*app.picked.len().to_string())];
+            Caption::new(Tone::Action, t_with("press_all", &count))
+        }
+        // It leaves when the device is back.
+        OnPress::SendFiles | OnPress::SendText if is_away => action("press_park"),
         OnPress::SendFiles => {
             let files = wording::files(app.state.parcel.files());
             let text = t_with("press_send", &[("files", &files)]);
@@ -487,7 +549,14 @@ pub fn caption(app: &App, device: &Device) -> Caption {
     if let Some(transfer) = app.last_trip(&device.fingerprint)
         && let Some(told) = progress(transfer)
     {
-        return told;
+        let waiting = app.waiting_for(&device.fingerprint).len() as u64;
+        // The warning of a device goes before what waits for it.
+        let is_alarm = matches!(device.standing, Standing::Impostor { .. });
+        return match transfer.wait() {
+            Some(_) if is_alarm => Caption::new(Tone::Alarm, t("caption_impostor")),
+            Some(Wait::Away) if waiting > 1 => plain(&wording::parcels_waiting(waiting)),
+            _ => told,
+        };
     }
     let code = [("code", device.fingerprint.code())];
     match device.standing {
@@ -523,6 +592,17 @@ pub fn progress(transfer: &Transfer) -> Option<Caption> {
     let plain = |text: String| Caption::new(Tone::Plain, text);
     let alarm = |text: String| Caption::new(Tone::Alarm, text);
     Some(match &transfer.phase {
+        Phase::Waiting(wait) => match wait {
+            Wait::Turn => plain(t("wait_turn").to_string()),
+            _ if transfer.part_done() > 0.0 && !wait.is_refusal() => {
+                plain(t_with("wait_cut", &[("percent", &percent)]))
+            }
+            Wait::Away | Wait::Cut => plain(t("wait_away").to_string()),
+            Wait::Busy => plain(t("wait_busy").to_string()),
+            Wait::Stuck => plain(t("wait_stuck").to_string()),
+            Wait::Blocked => plain(t("wait_blocked").to_string()),
+            Wait::Outdated => plain(t("wait_outdated").to_string()),
+        },
         Phase::Preparing => plain(t("caption_preparing").to_string()),
         Phase::Asking => plain(t("caption_asking").to_string()),
         Phase::Pin { .. } => plain(t("caption_pin").to_string()),
@@ -536,6 +616,9 @@ pub fn progress(transfer: &Transfer) -> Option<Caption> {
             }
             _ => plain(percent),
         },
+        Phase::Done if is_sending && transfer.files.done == 0 => {
+            plain(t("caption_nothing").to_string())
+        }
         Phase::Done => {
             let word = t(if is_sending {
                 "caption_sent"

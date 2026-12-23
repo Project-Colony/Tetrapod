@@ -22,6 +22,9 @@ const DIGITS: [Code; 9] = [
 
 impl App {
     pub(super) fn key(&mut self, event: Event) -> Task<Message> {
+        if let Event::ModifiersChanged(modifiers) = event {
+            self.shift = modifiers.shift();
+        }
         let Event::KeyPressed {
             key,
             physical_key,
@@ -87,6 +90,10 @@ impl App {
         }
         if self.panel.is_some() {
             return self.act(Message::ClosePanel);
+        }
+        if !self.picked.is_empty() {
+            self.picked.clear();
+            return Task::none();
         }
         if self.state.request.is_some() {
             return Task::none();

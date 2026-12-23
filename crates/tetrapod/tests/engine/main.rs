@@ -5,5 +5,6 @@ mod desk;
 mod finding;
 #[cfg(target_os = "linux")]
 mod official;
+mod outbox;
 mod protections;
 mod transfers;

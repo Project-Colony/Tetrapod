@@ -1,15 +1,17 @@
 //! Sending to one device: listing, asking, then the files, several at a time.
 
+use super::Patience;
 use super::address::Address;
 use super::failure::Failure;
 use super::fingerprint::Fingerprint;
 use super::hub::{Note, Notes};
 use super::identity::Identity;
+use super::manifest::{self, Manifest};
 use super::parcel::{self, Chosen, Listed};
 use super::progress::Progress;
+use super::shelf::{Open, Settled};
 use super::state::Phase;
 use super::stop::Stop;
-use super::{Patience, names};
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
 use localsend::http::client::{ClientError, LsHttpClientV2};
@@ -20,7 +22,7 @@ use localsend::model::discovery::ProtocolType;
 use localsend::model::transfer::{FileDto, FileMetadata};
 use localsend::reqwest::Body;
 use localsend::util::error::ErrorChain;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,6 +43,13 @@ pub const LONGEST_MESSAGE: usize = 16 * 1024;
 
 const CHUNK: usize = 256 * 1024;
 
+/// How many times the user can type a wrong PIN: LocalSend stops listening
+/// after three.
+const PIN_TRIES: u8 = 3;
+
+/// For a device to say that it is still there, or that it closed a transfer.
+const QUICK: Duration = Duration::from_secs(3);
+
 #[derive(Clone)]
 pub enum Cargo {
     Files(Vec<Chosen>),
@@ -57,7 +66,7 @@ impl Cargo {
     }
 }
 
-/// One transfer to one device.
+/// One try at sending a parcel to a device.
 pub struct Errand {
     pub id: u64,
     pub identity: Arc<Identity>,
@@ -67,6 +76,14 @@ pub struct Errand {
     /// Where the device may be, the most likely first.
     pub addresses: Vec<Address>,
     pub cargo: Cargo,
+    /// What the try before this one had listed.
+    pub files: Vec<Listed>,
+    pub settled: Settled,
+    /// What the device made for a try that was cut. It takes nothing else as
+    /// long as it waits for the rest.
+    pub open: Option<Open>,
+    /// The PIN that worked, or was typed, in the try before.
+    pub pin: Option<String>,
     pub pins: mpsc::UnboundedReceiver<String>,
     pub progress: Arc<Progress>,
     pub stop: Stop,
@@ -78,30 +95,34 @@ pub struct Errand {
 #[derive(Debug)]
 pub enum News {
     Phase(Phase),
-    /// What was chosen.
-    Load {
-        title: String,
-        files: u64,
-        bytes: u64,
-    },
-    /// What the device takes of it, in bytes.
-    Taken(u64),
+    /// What leaves.
+    Load(Box<Load>),
+    /// The device did not want these files.
+    Declined(BTreeSet<usize>),
     /// Whether the device answered at this address.
     Tried {
         address: Address,
         answered: bool,
     },
-    /// The device took the transfer under this name.
-    Session {
-        host: String,
-        session: String,
-    },
-    FileSent,
+    /// The device waits for the files under this name, or for none any more.
+    Open(Option<Open>),
+    FileSent(usize),
     FileFailed {
         name: String,
         why: Failure,
     },
     Over(Result<(), Failure>),
+}
+
+#[derive(Debug)]
+pub struct Load {
+    pub title: String,
+    pub files: Vec<Listed>,
+    /// The number of files, with those that could not be listed.
+    pub count: u64,
+    pub renewed: Vec<String>,
+    /// What cannot leave, and why.
+    pub failures: Vec<(String, Failure)>,
 }
 
 struct Parcel {
@@ -140,38 +161,45 @@ impl Errand {
 
     async fn go(&mut self) -> Result<(), Failure> {
         let parcels = self.list().await?;
+        if parcels.is_empty() {
+            // They have arrived, or cannot leave: that was told one by one.
+            return Ok(());
+        }
         let message = self.cargo.message().map(str::to_string);
         let offered: HashMap<String, FileDto> = parcels
             .iter()
-            .enumerate()
-            .map(|(number, parcel)| {
-                let id = number.to_string();
+            .map(|(place, parcel)| {
+                let id = place.to_string();
                 (id.clone(), describe(id, parcel, message.clone()))
             })
             .collect();
         let Some(session) = self.ask(offered).await? else {
-            // A message has been read by now.
-            let is_read = self.cargo.message().is_some();
-            return is_read.then_some(()).ok_or(Failure::NothingTaken);
+            // A message was read. Files are there already, or nobody wants
+            // them: either way there is nothing left to do.
+            self.tell(match message {
+                Some(_) => News::FileSent(0),
+                None => News::Declined(parcels.into_keys().collect()),
+            });
+            return Ok(());
         };
-        self.tell(News::Session {
-            host: session.address.host.clone(),
+        self.tell(News::Open(Some(Open {
+            address: session.address.clone(),
             session: session.id.clone(),
-        });
+        })));
 
-        let accepted: Vec<(String, Parcel)> = parcels
-            .into_iter()
-            .enumerate()
-            .map(|(number, parcel)| (number.to_string(), parcel))
-            .filter(|(id, _)| session.tokens.contains_key(id))
-            .collect();
-        let taken = accepted.iter().map(|(_, parcel)| parcel.listed.bytes);
-        self.tell(News::Taken(taken.sum()));
+        let is_taken = |place: &usize| session.tokens.contains_key(&place.to_string());
+        let (accepted, declined): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            parcels.into_iter().partition(|(place, _)| is_taken(place));
+        if !declined.is_empty() {
+            self.tell(News::Declined(declined.into_keys().collect()));
+        }
         self.tell(News::Phase(Phase::Moving));
         self.progress.touch();
 
         let moving = futures_util::stream::iter(&accepted)
-            .for_each_concurrent(LANES, |(id, parcel)| self.carry(&session, id, parcel));
+            .for_each_concurrent(LANES, |(place, parcel)| {
+                self.carry(&session, *place, parcel)
+            });
         tokio::pin!(moving);
         let why = tokio::select! {
             () = &mut moving => self.stop.why(),
@@ -179,28 +207,29 @@ impl Errand {
             () = self.silence() => Some(Failure::Silent),
         };
         let Some(why) = why else {
+            self.tell(News::Open(None));
             return Ok(());
         };
-        if why != Failure::CancelledByPeer {
-            // Before the files stop: cut first, they would look like an
-            // accident over there. Without a word, the device stays busy.
-            let goodbye = session.client.cancel(
-                ProtocolType::Https,
-                &session.address.host,
-                session.address.port,
-                &session.id,
-            );
-            tokio::select! {
-                _ = tokio::time::timeout(Duration::from_secs(3), goodbye) => {}
-                // It still has to be told.
-                () = async { moving.await; std::future::pending().await } => {}
-            }
+        if why == Failure::CancelledByPeer {
+            self.tell(News::Open(None));
+            return Err(why);
+        }
+        // Before the files stop: cut first, they would look like an accident
+        // over there. Without a word, the device stays busy.
+        let goodbye = close(&session.client, &session.address, &session.id);
+        tokio::select! {
+            is_closed = goodbye => if is_closed {
+                self.tell(News::Open(None));
+            },
+            // It still has to be told.
+            () = async { moving.await; std::future::pending().await } => {}
         }
         Err(why)
     }
 
-    async fn list(&self) -> Result<Vec<Parcel>, Failure> {
-        let (parcels, failed) = match &self.cargo {
+    /// Gives what still has to leave, by its place in the list.
+    async fn list(&mut self) -> Result<BTreeMap<usize, Parcel>, Failure> {
+        let (parcels, load) = match &self.cargo {
             Cargo::Text(text) => {
                 let parcel = Parcel {
                     listed: Listed {
@@ -212,46 +241,50 @@ impl Errand {
                     modified: None,
                     content: Some(Bytes::from(text.to_string())),
                 };
-                (vec![parcel], Vec::new())
+                let load = Load {
+                    title: text.chars().take(200).collect(),
+                    files: vec![parcel.listed.clone()],
+                    count: 1,
+                    renewed: Vec::new(),
+                    failures: Vec::new(),
+                };
+                (BTreeMap::from([(0, parcel)]), load)
             }
             Cargo::Files(chosen) => {
                 let (chosen, stop) = (chosen.clone(), self.stop.clone());
-                let listing = tokio::task::spawn_blocking(move || list_all(&chosen, &stop));
+                let (before, settled) = (std::mem::take(&mut self.files), self.settled.clone());
+                let listing = move || {
+                    let manifest = manifest::list(&chosen, before, &settled, &stop);
+                    let parcels = manifest.to_send(&settled);
+                    let parcels = parcels.map(|(place, listed)| (place, Parcel::new(listed)));
+                    (parcels.collect::<BTreeMap<_, _>>(), Load::new(manifest))
+                };
+                let listing = tokio::task::spawn_blocking(listing);
                 listing.await.expect("the listing does not panic")
             }
         };
-        let count = (parcels.len() + failed.len()) as u64;
-        for (name, why) in failed {
-            self.tell(News::FileFailed { name, why });
-        }
         if let Some(why) = self.stop.why() {
             return Err(why);
         }
-        if parcels.is_empty() {
+        let is_empty = load.count == 0;
+        self.tell(News::Load(Box::new(load)));
+        if is_empty {
             return Err(Failure::NothingToSend);
         }
-        self.tell(News::Load {
-            title: match &self.cargo {
-                Cargo::Text(text) => text.chars().take(200).collect(),
-                Cargo::Files(_) => parcels[0].listed.sent_as.clone(),
-            },
-            files: count,
-            bytes: parcels.iter().map(|parcel| parcel.listed.bytes).sum(),
-        });
         Ok(parcels)
     }
 
     /// Asks the device until it says yes or no. `None` when it needs no file:
     /// a message it has read, or files it has or does not want.
     async fn ask(&mut self, files: HashMap<String, FileDto>) -> Result<Option<Session>, Failure> {
-        let mut pin: Option<String> = None;
+        let mut left = PIN_TRIES;
         loop {
             self.tell(News::Phase(Phase::Asking));
             let Answer {
                 client,
                 address,
                 verdict,
-            } = self.offer(&files, pin.as_deref()).await?;
+            } = self.offer(&files).await?;
             match verdict {
                 Ok(None) => return Ok(None),
                 Ok(Some(response)) => {
@@ -268,13 +301,17 @@ impl Errand {
                     }));
                 }
                 Err(401) => {
-                    let wrong = pin.is_some();
-                    self.tell(News::Phase(Phase::Pin { wrong }));
+                    let wrong = self.pin.take().is_some();
+                    left -= u8::from(wrong);
+                    if left == 0 {
+                        return Err(Failure::WrongPin);
+                    }
+                    self.tell(News::Phase(Phase::Pin { wrong, left }));
                     tokio::select! {
-                        typed = self.pins.recv() => pin = typed,
+                        typed = self.pins.recv() => self.pin = typed,
                         why = self.stop.stopped() => return Err(why),
                     }
-                    if pin.is_none() {
+                    if self.pin.is_none() {
                         return Err(Failure::Cancelled);
                     }
                     // Not the other addresses: this one answers.
@@ -291,17 +328,18 @@ impl Errand {
     /// Makes the offer at the first address that answers. The certificate is
     /// checked before a word is said: at another device, nothing is sent, not
     /// even the names of the files.
-    async fn offer(
-        &self,
-        files: &HashMap<String, FileDto>,
-        pin: Option<&str>,
-    ) -> Result<Answer, Failure> {
+    async fn offer(&mut self, files: &HashMap<String, FileDto>) -> Result<Answer, Failure> {
         let mut nobody = Failure::Unreachable;
-        for address in &self.addresses {
+        for address in self.addresses.clone() {
             let client = self
                 .identity
                 .client(Some(&self.to), None)
                 .map_err(|_| Failure::Unexpected { status: 0 })?;
+            // It takes this only from the address of this computer that it
+            // knows, which can have changed.
+            if let Some(open) = &self.open {
+                close(&client, &address, &open.session).await;
+            }
             let offer = client.prepare_upload(
                 ProtocolType::Https,
                 &address.host,
@@ -311,12 +349,13 @@ impl Errand {
                     info: self.me.clone(),
                     files: files.clone(),
                 },
-                pin,
+                self.pin.as_deref(),
                 self.stop.token(),
             );
-            let answer = match tokio::time::timeout(self.patience.other_user, offer).await {
-                Ok(answer) => answer,
-                Err(_) => return Err(Failure::NoAnswer),
+            let offer = tokio::time::timeout(self.patience.other_user, offer);
+            let answer = tokio::select! {
+                answer = offer => answer.map_err(|_| Failure::NoAnswer)?,
+                () = self.absence(&client, &address) => return Err(Failure::Cut),
             };
             let tried = |answered| {
                 self.tell(News::Tried {
@@ -345,17 +384,35 @@ impl Errand {
                 Err(_) => return Err(Failure::Unexpected { status: 200 }),
             };
             tried(true);
+            // Any other answer than "busy" says that the old one is closed.
+            if !matches!(verdict, Err(409)) && self.open.take().is_some() {
+                self.tell(News::Open(None));
+            }
             return Ok(Answer {
                 client,
-                address: address.clone(),
+                address,
                 verdict,
             });
         }
         Err(nobody)
     }
 
+    /// Ends when the device does not answer twice in a row. While its user
+    /// thinks, nothing else would tell that a phone fell asleep.
+    async fn absence(&self, client: &LsHttpClientV2, address: &Address) {
+        let mut missed = 0;
+        while missed < 2 {
+            tokio::time::sleep(self.patience.alive).await;
+            let question = client.info(ProtocolType::Https, &address.host, address.port);
+            let answer = tokio::time::timeout(QUICK, question).await;
+            let is_there = matches!(answer, Ok(Ok(_) | Err(ClientError::StatusCode(_))));
+            missed = if is_there { 0 } else { missed + 1 };
+        }
+    }
+
     /// Sends one file.
-    async fn carry(&self, session: &Session, id: &str, parcel: &Parcel) {
+    async fn carry(&self, session: &Session, place: usize, parcel: &Parcel) {
+        let id = &*place.to_string();
         let why = Arc::<OnceLock<Failure>>::default();
         let counted = Arc::<AtomicU64>::default();
         let body = match &parcel.content {
@@ -399,7 +456,7 @@ impl Errand {
                 if let Some(content) = &parcel.content {
                     self.progress.add(content.len() as u64);
                 }
-                self.tell(News::FileSent);
+                self.tell(News::FileSent(place));
                 return;
             }
             (None, Err(error)) => match error {
@@ -502,33 +559,49 @@ impl Reading {
     }
 }
 
-/// The files of everything that was chosen, and what could not be listed. Two
-/// that would have the same name over there get a number.
-fn list_all(chosen: &[Chosen], stop: &Stop) -> (Vec<Parcel>, Vec<(String, Failure)>) {
-    let mut taken = HashSet::new();
-    let mut parcels = Vec::new();
-    let mut failed = Vec::new();
-    for Chosen { path, .. } in chosen {
-        let own = parcel::name_of(path);
-        let name = (0..)
-            .map(|number| names::numbered(&own, number))
-            .find(|name| !taken.contains(name))
-            .expect("the numbers do not run out");
-        taken.insert(name.clone());
-        let listed = parcel::list(path, |mut listed| {
-            listed.sent_as.replace_range(..own.len(), &name);
-            parcels.push(Parcel {
-                modified: FileMetadata::from_path(&listed.path).and_then(|dates| dates.modified),
-                listed,
-                content: None,
-            });
-            stop.why().is_none()
-        });
-        if let Err(why) = listed {
-            failed.push((own, why));
+impl Parcel {
+    fn new(listed: &Listed) -> Self {
+        Self {
+            modified: FileMetadata::from_path(&listed.path).and_then(|dates| dates.modified),
+            listed: listed.clone(),
+            content: None,
         }
     }
-    (parcels, failed)
+}
+
+impl Load {
+    fn new(manifest: Manifest) -> Self {
+        let name = |place: &usize| manifest.files[*place].sent_as.clone();
+        let missing = manifest.missing.iter();
+        let mut failures: Vec<(String, Failure)> = missing
+            .map(|(place, why)| (name(place), why.clone()))
+            .chain(manifest.unread.iter().cloned())
+            .collect();
+        failures.sort_by(|a, b| a.0.cmp(&b.0));
+        let first = manifest.files.first().map(|file| &file.sent_as);
+        let title = first.or(failures.first().map(|(name, _)| name));
+        Self {
+            title: title.cloned().unwrap_or_default(),
+            count: (manifest.files.len() + manifest.unread.len()) as u64,
+            files: manifest.files,
+            renewed: manifest.renewed,
+            failures,
+        }
+    }
+}
+
+/// The same for what a try that was cut had left open.
+pub async fn close_open(identity: &Identity, device: &Fingerprint, open: &Open) {
+    if let Ok(client) = identity.client(Some(device), None) {
+        close(&client, &open.address, &open.session).await;
+    }
+}
+
+/// Tells a device that the rest of a transfer will not come. Gives whether it
+/// heard.
+async fn close(client: &LsHttpClientV2, address: &Address, session: &str) -> bool {
+    let goodbye = client.cancel(ProtocolType::Https, &address.host, address.port, session);
+    matches!(tokio::time::timeout(QUICK, goodbye).await, Ok(Ok(())))
 }
 
 fn describe(id: String, parcel: &Parcel, message: Option<String>) -> FileDto {

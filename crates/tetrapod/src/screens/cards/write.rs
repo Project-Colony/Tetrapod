@@ -2,11 +2,12 @@
 
 use super::{Desk, Sheet, request::impostor_warning};
 use crate::app::{DRAFT, Message, PIN, Panel};
-use crate::engine::state::{Device, Standing, Transfer};
+use crate::engine::state::{Device, Phase, Standing, Transfer};
 use crate::engine::{Fingerprint, LONGEST_MESSAGE};
 use crate::i18n::{t, t_with};
 use crate::ui::controls::{field, field_edge, field_fill, link, pill, plain};
 use crate::ui::look::mix;
+use crate::wording;
 
 use iced::Element;
 use iced::border;
@@ -82,7 +83,7 @@ fn doubt<'a>(desk: &Desk<'a>, device: &Device) -> Option<Element<'a, Message>> {
     let code = [("code", device.fingerprint.code())];
     let text = match &device.standing {
         Standing::Known(_) if device.here => return None,
-        Standing::Known(_) => desk.below(t("away_desc")),
+        Standing::Known(_) => desk.below(t_with("write_away", &[("name", &device.name)])),
         Standing::Unknown => desk.below(t_with("unknown_device", &code)),
         Standing::Impostor { known_as } => desk.error(impostor_warning(known_as.as_deref())),
     };
@@ -101,8 +102,12 @@ fn short(name: &str) -> String {
     format!("{}…", start.trim_end())
 }
 
-pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer, wrong: bool) -> Sheet<'a> {
+pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
     let look = &desk.look;
+    let wrong = match transfer.phase {
+        Phase::Pin { wrong: true, left } => Some(wording::wrong_pin(left)),
+        _ => None,
+    };
     let pin = &desk.app.pin;
     let name = [("name", transfer.peer.name.as_str())];
     let send = Message::SendPin(transfer.id);
@@ -114,7 +119,7 @@ pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer, wrong: bool) -> Sheet<'a
                 .id(PIN)
                 .on_submit(send.clone()),
         )
-        .push(wrong.then(|| desk.error(t("pin_wrong"))))
+        .push(wrong.map(|wrong| desk.error(wrong)))
         .push(desk.below(t("pin_desc")))
         .push(desk.actions([
             pill(look, t("send"), (!pin.trim().is_empty()).then_some(send)),

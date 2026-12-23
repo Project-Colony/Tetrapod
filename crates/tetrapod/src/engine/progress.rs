@@ -15,9 +15,14 @@ pub struct Progress {
 
 impl Progress {
     pub fn new() -> Self {
+        Self::from(0)
+    }
+
+    /// With what had already arrived.
+    pub fn from(bytes: u64) -> Self {
         Self {
             started: Instant::now(),
-            bytes: AtomicU64::new(0),
+            bytes: AtomicU64::new(bytes),
             moved: AtomicU64::new(0),
         }
     }

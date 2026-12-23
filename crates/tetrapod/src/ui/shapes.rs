@@ -32,6 +32,8 @@ pub struct Portrait {
     /// Not there now.
     pub away: bool,
     pub ring: Option<Ring>,
+    /// Picked with others, to send to all of them.
+    pub picked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +51,15 @@ pub enum Edge {
 pub struct Ring {
     /// Between 0 and 1.
     pub part: f32,
-    pub broken: bool,
+    pub state: RingState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingState {
+    Moving,
+    /// The rest leaves later, by itself.
+    Paused,
+    Broken,
 }
 
 impl Portrait {
@@ -92,10 +102,10 @@ impl Portrait {
         if let Some(ring) = self.ring {
             let radius = PROGRESS * scale;
             let width = PROGRESS_WIDTH * scale;
-            let (color, track) = if ring.broken {
-                (look.error, mix(look.ground, look.error, 0.4))
-            } else {
-                (look.accent, look.line)
+            let (color, track) = match ring.state {
+                RingState::Moving => (look.accent, look.line),
+                RingState::Paused => (mix(look.ground, look.accent, 0.55), look.line),
+                RingState::Broken => (look.error, mix(look.ground, look.error, 0.4)),
             };
             frame.stroke(&Path::circle(middle, radius), line(track, width));
             progress(frame, middle, radius, ring.part, round(color, width));
@@ -130,10 +140,56 @@ impl Portrait {
         };
         device(frame, self.kind, middle, scale, faded(ink));
 
+        if self.picked {
+            // On the edge, where a ring of progress can be too.
+            let along = std::f32::consts::FRAC_1_SQRT_2 * radius;
+            let at = Point::new(middle.x + along, middle.y - along);
+            tick(frame, look, at, 11.0 * scale);
+        }
         if status.focused {
             let radius = self.reach() * scale + 5.0;
             frame.stroke(&Path::circle(middle, radius), line(look.ring(), 2.0));
         }
+    }
+}
+
+/// The sign of what is picked.
+fn tick(frame: &mut Frame, look: &Look, middle: Point, radius: f32) {
+    // Apart from the outline behind it.
+    frame.fill(&Path::circle(middle, 1.3 * radius), look.ground);
+    frame.fill(&Path::circle(middle, radius), look.accent);
+    let point = |x: f32, y: f32| Point::new(middle.x + x * radius, middle.y + y * radius);
+    let sign = Path::new(|path| {
+        path.move_to(point(-0.45, 0.03));
+        path.line_to(point(-0.1, 0.38));
+        path.line_to(point(0.48, -0.34));
+    });
+    let ink = colony_ui::contrast_on(look.accent);
+    frame.stroke(&sign, round(ink, 0.2 * radius));
+}
+
+/// The parcels that wait for a device, `count` of them, in the middle of
+/// `frame`. `turn` is the direction of the device.
+pub fn parked(frame: &mut Frame, look: &Look, scale: f32, turn: f32, count: usize, status: Status) {
+    let middle = frame.center();
+    let bigger = if status.pressed {
+        1.0
+    } else {
+        1.0 + 0.12 * status.hover
+    };
+    // The ring under them does not go through.
+    frame.fill(&Path::circle(middle, 21.0 * scale), look.ground);
+    let behind = count.min(3) - 1;
+    for place in (0..=behind).rev() {
+        let away = place as f32 * 4.5 * scale;
+        let at = Point::new(middle.x + away, middle.y - away);
+        let strength = 0.85 - 0.25 * place as f32;
+        let strength = strength + (1.0 - strength) * status.hover;
+        document(frame, look, at, turn, bigger * scale, strength);
+    }
+    if status.focused {
+        let ring = Path::circle(middle, 23.0 * scale);
+        frame.stroke(&ring, line(look.ring(), 2.0));
     }
 }
 
@@ -189,6 +245,7 @@ pub fn crowd(frame: &mut Frame, look: &Look, scale: f32, status: Status) {
         edge: Edge::Dashed,
         away: false,
         ring: None,
+        picked: false,
     };
     let radius = portrait.radius() * scale;
     let middle = frame.center();

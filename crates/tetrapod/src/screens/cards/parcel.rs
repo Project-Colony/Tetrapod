@@ -2,7 +2,7 @@
 
 use super::{Desk, Sheet};
 use crate::app::{CARD, Message, Panel};
-use crate::engine::state::Item;
+use crate::engine::state::{Fate, Item};
 use crate::i18n::{t, t_with};
 use crate::ui::controls::{cross, link, one_line, outline, words};
 use crate::wording;
@@ -26,17 +26,18 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         let size = wording::size(parcel.bytes());
         let key = if parcel.is_counting() {
             "parcel_counting"
-        } else if parcel.sent {
-            "parcel_sent"
         } else {
-            "parcel_total"
+            match parcel.fate {
+                Fate::Sent => "parcel_sent",
+                Fate::Parked => "parcel_parked",
+                Fate::Ready => "parcel_total",
+            }
         };
         let total = t_with(key, &[("files", &files), ("size", &size)]);
         let lines = parcel.items.iter().take(MOST_LINES);
         let lines = Column::with_children(lines.map(|item| line(desk, item)));
         let others = parcel.items.len().saturating_sub(MOST_LINES) as u64;
-        let others = (others > 0)
-            .then(|| desk.below(t_with("and_others", &[("count", &wording::number(others))])));
+        let others = (others > 0).then(|| desk.below(wording::others(others)));
         // As `line` below draws them.
         let height = desk.line(13.0) + desk.line(11.0) + 2.0 * look.px(3.0);
         content = content

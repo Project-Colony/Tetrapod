@@ -10,7 +10,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget, mouse, overlay, renderer};
 use iced::animation::Animation;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::time::Instant;
 use iced::widget::Id;
 use iced::widget::canvas::Frame;
@@ -346,7 +346,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Press<'_, Message> {
                 modifiers,
                 repeat: false,
                 ..
-            }) if state.focus.shows_ring() && modifiers.is_empty() => {
+            }) if state.focus.shows_ring()
+                && (modifiers.is_empty() || *modifiers == Modifiers::SHIFT) =>
+            {
                 shell.publish(on_press.clone());
                 shell.capture_event();
             }

@@ -24,12 +24,12 @@ pub enum Failure {
     Refused,
     /// It is already receiving something.
     Busy,
+    /// The user typed a wrong PIN for the last time.
+    WrongPin,
     /// Too many wrong PINs: it no longer listens to this computer for a while.
     Blocked,
     /// Its user did not answer.
     NoAnswer,
-    /// It took none of the files: its user chose none, or it has them.
-    NothingTaken,
     /// It answered something else than the protocol allows.
     Unexpected { status: u16 },
 
@@ -78,6 +78,8 @@ pub enum Failure {
     IdentityDamaged { path: PathBuf },
     /// The list of known devices could not be read; it was set aside at `path`.
     KnownDamaged { path: PathBuf },
+    /// A parcel that was waiting could not be read; it was set aside at `path`.
+    ParcelDamaged { path: PathBuf },
     /// One of Tetrapod's files cannot be written.
     Storage { path: PathBuf, detail: String },
 }

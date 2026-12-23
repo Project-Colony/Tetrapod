@@ -60,3 +60,107 @@ pub fn set_aside(path: &Path, mark: &str) -> io::Result<std::path::PathBuf> {
     fs::rename(path, &aside)?;
     Ok(aside)
 }
+
+/// A path as text, or as it is when it is not text: names on Linux can hold any
+/// byte.
+pub mod any_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Text(String),
+        Raw(OsString),
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        let written = match path.to_str() {
+            Some(text) => Written::Text(text.to_string()),
+            None => Written::Raw(path.into()),
+        };
+        written.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Text(text) => text.into(),
+            Written::Raw(raw) => raw.into(),
+        })
+    }
+}
+
+/// A date in nanoseconds, before 1970 too: some cameras and archives give such
+/// a date to their files.
+pub mod any_date {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    pub fn serialize<S: Serializer>(
+        date: &Option<SystemTime>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let nanoseconds = |time: Duration| i64::try_from(time.as_nanos()).ok();
+        let written = date.and_then(|date| match date.duration_since(UNIX_EPOCH) {
+            Ok(after) => nanoseconds(after),
+            Err(before) => nanoseconds(before.duration()).map(|before| -before),
+        });
+        written.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<SystemTime>, D::Error> {
+        let written = Option::<i64>::deserialize(deserializer)?;
+        Ok(written.and_then(|date| {
+            let time = Duration::from_nanos(date.unsigned_abs());
+            if date < 0 {
+                UNIX_EPOCH.checked_sub(time)
+            } else {
+                UNIX_EPOCH.checked_add(time)
+            }
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
+    struct Kept {
+        #[serde(with = "any_path")]
+        path: PathBuf,
+        #[serde(with = "any_date")]
+        date: Option<SystemTime>,
+    }
+
+    #[test]
+    fn any_file_can_be_written_down() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("kept.json");
+        let day = Duration::from_secs(86_400);
+        let mut all = vec![
+            ("/home/ada/été.jpg".into(), Some(UNIX_EPOCH + day)),
+            // From before 1970, or without a date.
+            ("/a \"b\"\n".into(), Some(UNIX_EPOCH - day)),
+            ("/c".into(), None),
+        ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let raw = std::ffi::OsString::from_vec(vec![b'/', 0xFF, b'x']);
+            all.push((raw.into(), None));
+        }
+        let all: Vec<Kept> = all
+            .into_iter()
+            .map(|(path, date)| Kept { path, date })
+            .collect();
+        save(&file, &all).unwrap();
+        assert_eq!(load::<Vec<Kept>>(&file).unwrap().unwrap(), all);
+        assert!(fs::read_to_string(&file).unwrap().contains("/home/ada/été"));
+    }
+}

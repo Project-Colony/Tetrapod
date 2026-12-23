@@ -5,8 +5,8 @@ use super::address::Address;
 use super::firewall::{FirewallHelp, Opening, help, rules};
 use super::link::Link;
 use super::state::{
-    Count, Device, Direction, Item, Kind, Me, Offer, OfferedFile, Parcel, Peer, Phase, Reception,
-    Request, Search, Standing, State, Transfer,
+    Count, Device, Direction, Fate, Item, Kind, Me, Offer, OfferedFile, Parcel, Peer, Phase,
+    Reception, Request, Search, Standing, State, Transfer,
 };
 use super::{Accept, Fingerprint};
 use std::time::{Duration, SystemTime};
@@ -106,7 +106,7 @@ pub fn parcel() -> Parcel {
             item(3, "plan-du-quartier.png", 1, 2_100_000),
             item(4, "Recettes.odt", 1, 88_000),
         ],
-        sent: false,
+        fate: Fate::Ready,
     }
 }
 
@@ -129,6 +129,9 @@ pub fn sending() -> Transfer {
         failures: Vec::new(),
         folder: None,
         received: Vec::new(),
+        renewed: Vec::new(),
+        kept_until: None,
+        ticket: None,
     }
 }
 

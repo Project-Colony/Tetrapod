@@ -58,6 +58,8 @@ impl App {
                 self.tell(|engine: &Engine| engine.refuse(id));
                 Task::none()
             }
+            Said::Chosen(_, Choice::Keep(id)) => self.update(Message::Keep(id)),
+            Said::Chosen(_, Choice::Drop(id)) => self.update(Message::CancelTransfer(id)),
             Said::Chosen(about, Choice::ShowFolder) => {
                 let transfer = match about {
                     About::Transfer(id) => self.transfer(id),
@@ -189,6 +191,18 @@ fn notice(event: &Event) -> Option<Notice> {
             ))
         }
         Event::Finished(transfer) => finished(transfer),
+        Event::Outdated(transfer) => Some(Notice {
+            choices: vec![
+                (Choice::Keep(transfer.id), t("keep").to_string()),
+                (Choice::Drop(transfer.id), t("no_longer_send").to_string()),
+            ],
+            waits: true,
+            ..plain(
+                About::Transfer(transfer.id),
+                t_with("outdated", &[("name", &transfer.peer.name)]),
+                format!("{}. {}", wording::what(transfer), t("wait_outdated_desc")),
+            )
+        }),
         // What it says is not shown: notifications are kept by the desktop, and
         // people send passwords.
         Event::Text { from, .. } => Some(plain(
@@ -234,6 +248,10 @@ fn finished(transfer: &Transfer) -> Option<Notice> {
             };
             (t_with(key, &vars), wording::explain(why))
         }
+        Phase::Done if transfer.files.done == 0 && is_sending => (
+            t_with("result_nothing", &vars),
+            t("result_nothing_desc").to_string(),
+        ),
         Phase::Done => {
             let key = if is_sending { "sent" } else { "received" };
             let body = match transfer.failures.len() as u64 {

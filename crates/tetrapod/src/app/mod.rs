@@ -10,6 +10,7 @@ mod edit;
 mod keys;
 mod outside;
 mod seats;
+mod several;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
@@ -25,7 +26,7 @@ use crate::computer::{self, ThisComputer};
 use crate::desktop::clipboard::{self, Copied};
 use crate::desktop::files::{self, Picked};
 use crate::desktop::{About, Desk, Said};
-use crate::engine::state::{Offer, Phase, Reception, Request, Standing, Transfer};
+use crate::engine::state::{Fate, Offer, Phase, Reception, Request, Standing, Transfer, Wait};
 use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Setup, State, Update};
 use crate::i18n::{t, t_with};
 use crate::instance::{Order, Orders};
@@ -93,6 +94,10 @@ pub struct App {
     seats: Seats,
     /// The device under the pointer or the keyboard.
     pub pointed: Option<Spot>,
+    /// The devices picked with Shift, to send to all of them.
+    pub picked: Vec<Fingerprint>,
+    /// Shift is held.
+    shift: bool,
     /// How far the radar has moved to make room for a wide card, from 0 to 1.
     pub aside: f32,
     /// The last frame of that movement.
@@ -136,6 +141,8 @@ pub struct Answer {
 pub enum OnPress {
     SendFiles,
     SendText,
+    /// To all the devices picked with Shift.
+    SendToAll,
     /// Shows the transfer that runs.
     Follow,
     /// Shows who it is.
@@ -209,6 +216,9 @@ pub enum Message {
     Address(String),
     AddAddress,
 
+    /// To every device picked with Shift.
+    SendToAll,
+
     // One device
     Send(Fingerprint),
     Accept(Fingerprint, Accept),
@@ -216,6 +226,10 @@ pub enum Message {
     CancelTransfer(u64),
     Dismiss(u64),
     SendAgain(u64),
+    /// A parcel that waits leaves now.
+    Hurry(u64),
+    /// It waits for another week.
+    Keep(u64),
     Pin(String),
     SendPin(u64),
     Write(text_editor::Action),
@@ -449,6 +463,8 @@ impl App {
                 }
             }
 
+            Message::SendToAll => self.send_to_all(),
+
             Message::Send(device) => self.send(device),
             Message::Accept(device, accept) => {
                 self.tell(|engine| engine.set_accept(device, accept));
@@ -462,9 +478,11 @@ impl App {
                     self.about_to_forget = Some(device);
                 }
             }
-            Message::CancelTransfer(id) => self.tell(|engine| engine.cancel(id)),
+            Message::CancelTransfer(id) => self.cancel(id),
             Message::Dismiss(id) => self.dismiss(id),
             Message::SendAgain(id) => self.tell(|engine| engine.send_again(id)),
+            Message::Hurry(id) => self.tell(|engine| engine.hurry(id)),
+            Message::Keep(id) => self.tell(|engine| engine.keep(id)),
             Message::Pin(pin) => self.pin = pin,
             Message::SendPin(id) => {
                 let pin = std::mem::take(&mut self.pin).trim().to_string();
@@ -547,6 +565,17 @@ impl App {
         self.tell(|engine| engine.dismiss(id));
     }
 
+    fn cancel(&mut self, id: u64) {
+        // A text that was waiting exists nowhere else.
+        let waiting = self.transfer(id).filter(|one| one.wait().is_some());
+        if let Some(text) = waiting.and_then(|one| one.text.clone())
+            && !self.has_draft()
+        {
+            self.draft = text_editor::Content::with_text(&text);
+        }
+        self.tell(|engine| engine.cancel(id));
+    }
+
     /// Every way to add files ends here.
     fn add(&self, paths: Vec<PathBuf>) {
         self.tell(|engine| engine.add(paths));
@@ -605,7 +634,19 @@ impl App {
             };
         };
         let device = fingerprint.clone();
-        match self.on_press(fingerprint) {
+        if self.shift && self.can_pick(fingerprint) {
+            self.pick(device);
+            return Task::none();
+        }
+        let does = self.on_press(fingerprint);
+        if does != OnPress::SendToAll && !self.shift {
+            self.picked.clear();
+        }
+        match does {
+            OnPress::SendToAll => {
+                self.send_to_all();
+                Task::none()
+            }
             OnPress::SendText => self.send_draft(Some(device)),
             OnPress::SendFiles => {
                 self.send(device);
@@ -621,17 +662,18 @@ impl App {
 
     /// What a press on a device does now.
     pub fn on_press(&self, fingerprint: &Fingerprint) -> OnPress {
+        if self.picked.contains(fingerprint) && self.has_something() {
+            return OnPress::SendToAll;
+        }
         if self.trip_with(fingerprint).is_some() {
             return OnPress::Follow;
         }
-        let is_known = self
-            .device(fingerprint)
-            .is_some_and(|device| device.here && matches!(device.standing, Standing::Known(_)));
-        if !is_known {
+        // One that is away gets it when it is back.
+        if !self.is_known(fingerprint) {
             OnPress::Look
         } else if self.is_writing() {
             OnPress::SendText
-        } else if self.has_files() && !self.state.parcel.sent {
+        } else if self.has_files() && self.state.parcel.fate == Fate::Ready {
             OnPress::SendFiles
         } else {
             OnPress::Look
@@ -646,6 +688,11 @@ impl App {
     /// Who is on each of the `room` seats that the window has.
     pub fn seated(&self, room: usize) -> Vec<(usize, Spot)> {
         self.seats.seated(room)
+    }
+
+    fn is_known(&self, fingerprint: &Fingerprint) -> bool {
+        let device = self.device(fingerprint);
+        device.is_some_and(|device| matches!(device.standing, Standing::Known(_)))
     }
 
     pub fn has_files(&self) -> bool {
@@ -696,6 +743,8 @@ impl App {
     /// The engine has another state.
     fn changed(&mut self, state: State) -> Task<Message> {
         let before = std::mem::replace(&mut self.state, state);
+        self.forget_picked();
+        self.put_draft_away(&before);
         for (device, seat) in self.seats.follow(&self.state) {
             self.tell(|engine| engine.sit(device, seat));
         }
@@ -722,6 +771,17 @@ impl App {
             }
         }
 
+        // Answered here: the notification has nothing more to ask.
+        let is_asked = |state: &State, id| {
+            let mut transfers = state.transfers.iter();
+            transfers.any(|one| one.id == id && one.wait() == Some(Wait::Outdated))
+        };
+        for old in &before.transfers {
+            if is_asked(&before, old.id) && !is_asked(&self.state, old.id) {
+                self.desk.take_back(About::Transfer(old.id));
+            }
+        }
+
         let asks_pin = |state: &State| {
             let mut transfers = state.transfers.iter();
             transfers.any(|transfer| matches!(transfer.phase, Phase::Pin { .. }))
@@ -735,6 +795,20 @@ impl App {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// A text that waits for its device is on the ring, no longer on the card
+    /// where it was written.
+    fn put_draft_away(&mut self, before: &State) {
+        let draft = self.draft.text();
+        let mut waiting = self.state.transfers.iter().filter(|one| {
+            let mut old = before.transfers.iter();
+            let had = old.find(|old| old.id == one.id);
+            one.wait().is_some() && had.is_none_or(|had| had.wait().is_none())
+        });
+        if waiting.any(|one| one.text.as_deref() == Some(&*draft)) {
+            self.draft = text_editor::Content::new();
+        }
     }
 
     /// The user sees the radar and its cards.
@@ -828,7 +902,7 @@ impl App {
                 Task::none()
             }
             // The state has them.
-            Event::Asked(_) | Event::AcceptedAlone(_) => Task::none(),
+            Event::Asked(_) | Event::AcceptedAlone(_) | Event::Outdated(_) => Task::none(),
         };
         Task::batch([outside, inside])
     }

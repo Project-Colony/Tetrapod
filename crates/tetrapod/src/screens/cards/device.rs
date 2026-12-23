@@ -1,9 +1,9 @@
 //! One device: who it is, what it may do, and what can be sent to it. And the
 //! list of all of them, for windows without room for the radar.
 
-use super::{Desk, Sheet, request::impostor_warning};
+use super::{Desk, Sheet, request::impostor_warning, waiting};
 use crate::app::{CARD, Message, Panel, Spot};
-use crate::engine::state::{Device, Phase, Standing, Transfer};
+use crate::engine::state::{Device, Fate, Phase, Standing, Transfer};
 use crate::engine::{Accept, Fingerprint, USUAL_PORT};
 use crate::i18n::{t, t_with};
 use crate::screens::devices::{caption, color, portrait, progress};
@@ -55,17 +55,27 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
                 .push(desk.below(t("unknown_desc")))
                 .push(desk.below(t("verify_desc")));
         }
-        Standing::Known(_) if !device.here => {
-            content = content.push(desk.below(t("away_desc")));
-        }
         Standing::Known(_) => {}
     }
-    content = content
-        .push(ways(desk, device))
-        .push(desk.below(t("whole_code")))
-        .push(words(look, id.groups(), 11.0, look.text));
+    let parcels = app.waiting_for(id);
+    let is_waited = !parcels.is_empty();
+    if let Some(waiting) = waiting::list(desk, &parcels) {
+        content = content.push(waiting);
+    } else if !device.here && matches!(device.standing, Standing::Known(_)) {
+        content = content.push(desk.below(t("away_desc")));
+    }
+    // What waits comes first, and leaves no room for the rest.
+    let is_whole = !is_waited || app.all_links;
+    if is_whole {
+        content = content
+            .push(ways(desk, device))
+            .push(desk.below(t("whole_code")))
+            .push(words(look, id.groups(), 11.0, look.text));
+    }
 
-    if let Standing::Known(accept) = &device.standing {
+    if let Standing::Known(accept) = &device.standing
+        && is_whole
+    {
         let always = *accept == Accept::Always;
         let next = if always { Accept::Ask } else { Accept::Always };
         content = content.push(tick(
@@ -78,22 +88,38 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
 
     let files = (app.has_files()).then(|| {
         let send = Some(Message::Send(id.clone()));
+        let fate = app.state.parcel.fate;
         if !device.here {
-            return outline(look, t("send_anyway"), send).id(CARD);
+            // A stranger that left is tried now or never.
+            let is_known = matches!(device.standing, Standing::Known(_));
+            let key = if is_known {
+                "send_later"
+            } else {
+                "send_anyway"
+            };
+            let send = outline(look, t(key), send);
+            return if is_waited { send } else { send.id(CARD) };
         }
         let is_doubtful = matches!(device.standing, Standing::Impostor { .. });
         let count = wording::files(app.state.parcel.files());
-        let key = if app.state.parcel.sent {
+        let key = if fate == Fate::Sent {
             "send_files_again"
         } else {
             "send_files"
         };
         let label = t_with(key, &[("files", &count)]);
-        let button = if is_doubtful { outline } else { pill };
-        button(look, &label, send).id(CARD)
+        let button = if is_doubtful || is_waited {
+            outline
+        } else {
+            pill
+        };
+        let button = button(look, &label, send);
+        if is_waited { button } else { button.id(CARD) }
     });
+    // What waits for it already is not offered twice.
+    let files = files.filter(|_| !(is_waited && app.state.parcel.fate == Fate::Parked));
     let write = Message::Open(Panel::Write(Some(id.clone())));
-    let (text, quiet_text) = if files.is_some() {
+    let (text, quiet_text) = if files.is_some() || is_waited {
         (None, Some(link(look, t("write_title"), write)))
     } else {
         let text = outline(look, t("write_title"), Some(write)).id(CARD);
@@ -113,10 +139,13 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         }
         _ => None,
     };
-    let forget = device.kept.then(|| {
+    let forget = (device.kept && is_whole).then(|| {
         let is_asked = app.about_to_forget.as_ref() == Some(id);
-        let label = if is_asked { "forget_sure" } else { "forget" };
-        link(look, t(label), Message::Forget(id.clone()))
+        link(
+            look,
+            forget_label(is_asked, parcels.len()),
+            Message::Forget(id.clone()),
+        )
     });
     Sheet {
         warns: matches!(device.standing, Standing::Impostor { .. }),
@@ -124,12 +153,22 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             .push(desk.actions(files.into_iter().chain(text)))
             .push(
                 row![]
+                    .push((!is_whole).then(|| link(look, t("details"), Message::AllLinks)))
                     .push(quiet_text)
                     .push(trust)
                     .push(forget)
                     .spacing(look.px(14.0))
                     .wrap(),
             ),
+    }
+}
+
+/// What waits for a device goes with it, and that is said before.
+pub fn forget_label(is_asked: bool, waiting: usize) -> String {
+    match (is_asked, waiting) {
+        (false, _) => t("forget").to_string(),
+        (true, 0) => t("forget_sure").to_string(),
+        (true, count) => wording::forget_waiting(count as u64),
     }
 }
 

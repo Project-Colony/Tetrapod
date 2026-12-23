@@ -5,7 +5,11 @@
 use super::network::Card;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
+use std::any::Any;
 use std::path::PathBuf;
+
+/// Keeps the computer awake until it is dropped.
+pub type Awake = Box<dyn Any + Send>;
 
 pub trait Computer: std::fmt::Debug + Send + Sync {
     /// The network cards that have an address.
@@ -16,6 +20,9 @@ pub trait Computer: std::fmt::Debug + Send + Sync {
 
     /// Says something each time the computer wakes up, where a service tells.
     fn wakes(&self) -> BoxStream<'static, ()>;
+
+    /// Asks the computer not to go to sleep. `None` where it cannot be asked.
+    fn stay_awake(&self) -> BoxFuture<'static, Option<Awake>>;
 
     /// Where received files go when the user has not chosen a folder.
     fn downloads(&self) -> PathBuf;

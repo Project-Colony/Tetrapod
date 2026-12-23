@@ -3,7 +3,7 @@
 //! fingerprint.
 
 use super::failure::Failure;
-use super::state::Direction;
+use super::state::{Direction, Wait};
 use std::collections::VecDeque;
 use std::fmt;
 use std::time::SystemTime;
@@ -46,6 +46,8 @@ pub enum Step {
         files: usize,
     },
     TurnedAway(Failure),
+    /// A transfer out did not go through, and is tried again later.
+    Waits(Wait),
     TransferOver(Direction, Result<(), Failure>),
 }
 
@@ -87,6 +89,7 @@ impl fmt::Display for Step {
             Self::MulticastBroke => write!(out, "multicast broke"),
             Self::Asked { files } => write!(out, "a request for {files} files"),
             Self::TurnedAway(why) => write!(out, "a request turned away: {}", label(why)),
+            Self::Waits(why) => write!(out, "a transfer out waits: {why:?}"),
             Self::TransferOver(Direction::Sending, result) => {
                 write!(out, "a transfer out ended: {}", how(result))
             }

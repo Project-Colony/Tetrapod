@@ -168,7 +168,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("always_accept", "Always accept from this device"),
     ("other_folder", "Choose another folder"),
     ("free_after", "{size} left on the disk after that"),
-    ("and_others", "and {count} more"),
     ("request_behind", "{name} waits for your answer"),
     ("request_show", "See the request"),
     ("pin_type", "Type it"),
@@ -247,7 +246,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "pin_desc",
         "The PIN is in the settings of LocalSend on that device. The transfer starts right after.",
     ),
-    ("pin_wrong", "This is not the right PIN."),
     ("address_title", "Add by address"),
     (
         "address_desc",
@@ -347,7 +345,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("identity_renew", "Make a new certificate"),
     ("identity_fine", "The certificate can be read again."),
     ("quit_title", "A transfer is running"),
-    ("quit_desc", "Quitting stops it on both devices."),
     ("quit_now", "Quit"),
     ("quit_continue", "Stay"),
     // The windows of the system
@@ -384,6 +381,148 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("text_from", "Text from {name}"),
     ("text_from_desc", "Click to read it."),
     ("turned_away", "{name} was refused"),
+    // Parcels that wait, and what became of them
+    ("awake_why", "Files are on their way"),
+    ("files_parked", "{count} waiting"),
+    ("parked_short", "waiting"),
+    ("parcels_waiting_one", "{count} transfer waiting"),
+    ("parcels_waiting_many", "{count} transfers waiting"),
+    ("picked_one", "{count} device picked"),
+    ("picked_many", "{count} devices picked"),
+    ("picked_nothing", "Add files in the centre"),
+    ("send_text_all", "Send the text"),
+    ("press_all", "send to all {count}"),
+    ("press_park", "leave it for later"),
+    ("hint_several", "Shift+click picks several"),
+    ("hint_parked", "Sent as soon as {name} is back"),
+    (
+        "stuck_line",
+        "Close the receiving screen on {name}: the rest leaves then.",
+    ),
+    (
+        "blocked_line",
+        "{name} no longer listens to this computer, after wrong PINs.",
+    ),
+    ("see_why", "See why"),
+    ("wait_turn", "waits its turn"),
+    ("wait_cut", "cut at {percent}"),
+    ("wait_away", "sent when back"),
+    ("wait_busy", "busy, trying again"),
+    ("wait_stuck", "still receiving"),
+    ("wait_blocked", "blocked by PINs"),
+    ("wait_outdated", "still to send?"),
+    ("caption_nothing", "took nothing"),
+    (
+        "wait_turn_desc",
+        "Two transfers run at once, and one for each device. This one leaves next.",
+    ),
+    (
+        "wait_away_desc",
+        "Leaves by itself when {name} is on the network. Open LocalSend or Tetrapod there.",
+    ),
+    (
+        "wait_cut_desc",
+        "Cut at {percent}. Already there: {done}. The rest leaves when {name} answers. A file cut on its way starts again.",
+    ),
+    (
+        "wait_busy_desc",
+        "{name} is receiving something else. Tetrapod tries again every 15 seconds, for 10 minutes.",
+    ),
+    (
+        "wait_stuck_desc",
+        "{name} still waits for the rest of what was cut, from another address of this computer. Close the receiving screen there and the rest leaves.",
+    ),
+    (
+        "wait_blocked_desc",
+        "Too many wrong PINs: {name} no longer listens to this computer. Restart the app there. Tetrapod tries again every minute, for 10 minutes.",
+    ),
+    (
+        "wait_outdated_desc",
+        "Does it still have to go? Without an answer, nothing leaves.",
+    ),
+    (
+        "wait_text",
+        "A text is never written on the disk: this one waits as long as Tetrapod runs.",
+    ),
+    (
+        "kept_one",
+        "Kept for {count} more day, then Tetrapod asks you.",
+    ),
+    (
+        "kept_many",
+        "Kept for {count} more days, then Tetrapod asks you.",
+    ),
+    ("outdated", "Has waited a week for {name}"),
+    ("no_longer_send", "No"),
+    ("try_now", "Try now"),
+    ("then_these", "Then:"),
+    ("send_later", "Send when it is back"),
+    (
+        "write_away",
+        "{name} is away. The text leaves when it is back, as long as Tetrapod runs.",
+    ),
+    ("arrived_one", "{done} file of {total}"),
+    ("arrived_many", "{done} files of {total}"),
+    ("arrived_there", "Already there: {done}."),
+    ("result_sent", "Sent to {name}"),
+    ("result_nothing", "{name} took nothing"),
+    (
+        "result_nothing_desc",
+        "It already has these files, or none was picked there.",
+    ),
+    (
+        "result_renewed",
+        "Changed since you chose them, sent as they are now: {files}",
+    ),
+    ("send_rest", "Send the rest"),
+    ("offer_again", "Offer again"),
+    ("retry_one", "Try this file again"),
+    ("retry_many", "Try these {count} files again"),
+    ("copy_list", "Copy the list"),
+    ("pin_wrong_one", "Not the right PIN. {count} try left."),
+    ("pin_wrong_many", "Not the right PIN. {count} tries left."),
+    (
+        "forget_waiting_one",
+        "Click again: {count} waiting transfer goes too",
+    ),
+    (
+        "forget_waiting_many",
+        "Click again: {count} waiting transfers go too",
+    ),
+    (
+        "parcel_parked",
+        "{files}, {size}, waiting for a device. The next file you add starts a new list.",
+    ),
+    ("quit_title_text", "A text is waiting"),
+    (
+        "quit_receiving",
+        "Quitting stops what is coming in, on both devices.",
+    ),
+    (
+        "quit_sending",
+        "The files that have not left yet are kept: they leave the next time Tetrapod runs.",
+    ),
+    (
+        "quit_text",
+        "The text for {name} will be lost, since texts are never written on the disk.",
+    ),
+    ("keys_several", "Shift+click, Shift+Enter"),
+    (
+        "shortcut_several",
+        "Pick several devices, then press one of them to send to all",
+    ),
+    (
+        "failure_wrong_pin",
+        "Three wrong PINs. Look up the right one in the app on the other device, restart that app, then send again.",
+    ),
+    (
+        "failure_parcel_damaged",
+        "A waiting transfer cannot be read. It is kept as {path}. Choose its files again and send them.",
+    ),
+    ("hint_rest", "The rest leaves as soon as {name} is back"),
+    ("keep", "Yes"),
+    ("others_one", "and {count} more"),
+    ("others_many", "and {count} more"),
     // Quantities
     ("percent", "{value}%"),
     ("speed", "{size}/s"),
@@ -558,10 +697,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "failure_no_answer",
         "Nobody answered on the other device. Send again when someone is in front of it.",
-    ),
-    (
-        "failure_nothing_taken",
-        "The other device took no file: none was chosen there, or it has them already.",
     ),
     (
         "failure_unexpected",

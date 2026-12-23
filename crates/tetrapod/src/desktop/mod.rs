@@ -54,6 +54,9 @@ pub enum Choice {
     Accept(u64),
     Refuse(u64),
     ShowFolder,
+    /// A parcel waits for another week, or no longer.
+    Keep(u64),
+    Drop(u64),
     Quit,
 }
 

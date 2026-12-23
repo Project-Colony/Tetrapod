@@ -2,7 +2,7 @@
 //! edge of the next one is seen behind.
 
 use super::App;
-use crate::engine::state::{Device, Direction, Peer, Phase, Request, Transfer};
+use crate::engine::state::{Device, Direction, Peer, Phase, Request, Transfer, Wait};
 use crate::engine::{Failure, Fingerprint};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -53,7 +53,9 @@ impl Letter {
 #[derive(Debug, Clone, Copy)]
 pub enum Card<'a> {
     Request(&'a Request),
-    Pin { transfer: &'a Transfer, wrong: bool },
+    Pin(&'a Transfer),
+    /// A parcel has waited for a week.
+    Outdated(&'a Transfer),
     Panel(&'a Panel),
     Letter(&'a Letter),
     Result(&'a Transfer),
@@ -65,10 +67,11 @@ impl Card<'_> {
         let mut hasher = DefaultHasher::new();
         match self {
             Self::Request(request) => (0, request.id).hash(&mut hasher),
-            Self::Pin { transfer, .. } => (1, transfer.id).hash(&mut hasher),
+            Self::Pin(transfer) => (1, transfer.id).hash(&mut hasher),
             Self::Panel(panel) => (2, panel).hash(&mut hasher),
             Self::Letter(letter) => (3, Arc::as_ptr(&letter.text).addr()).hash(&mut hasher),
             Self::Result(transfer) => (4, transfer.id).hash(&mut hasher),
+            Self::Outdated(transfer) => (5, transfer.id).hash(&mut hasher),
         }
         hasher.finish()
     }
@@ -78,7 +81,11 @@ impl Card<'_> {
 /// under its device, and what the user stopped is not told at all.
 pub fn has_result(transfer: &Transfer) -> bool {
     match &transfer.phase {
-        Phase::Done => transfer.direction == Direction::Receiving || !transfer.is_whole(),
+        Phase::Done => {
+            transfer.direction == Direction::Receiving
+                || !transfer.is_whole()
+                || !transfer.renewed.is_empty()
+        }
         Phase::Stopped(why) => *why != Failure::Cancelled,
         _ => false,
     }
@@ -92,7 +99,8 @@ impl App {
         let pins = transfers
             .iter()
             .filter_map(|transfer| match transfer.phase {
-                Phase::Pin { wrong } => Some(Card::Pin { transfer, wrong }),
+                Phase::Pin { .. } => Some(Card::Pin(transfer)),
+                Phase::Waiting(Wait::Outdated) => Some(Card::Outdated(transfer)),
                 _ => None,
             });
         let panel = self.panel.iter().map(Card::Panel);
@@ -123,17 +131,31 @@ impl App {
         devices.find(|device| device.fingerprint == *fingerprint)
     }
 
-    /// The transfer that runs with a device.
-    pub fn trip_with(&self, fingerprint: &Fingerprint) -> Option<&Transfer> {
-        let mut transfers = self.state.transfers.iter();
-        transfers.find(|one| one.peer.fingerprint == *fingerprint && !one.is_over())
+    fn transfers_with(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> impl DoubleEndedIterator<Item = &Transfer> {
+        let transfers = self.state.transfers.iter();
+        transfers.filter(move |one| one.peer.fingerprint == *fingerprint)
     }
 
-    /// The one that runs, or the last one that ended and is still told.
+    /// The transfer that runs with a device.
+    pub fn trip_with(&self, fingerprint: &Fingerprint) -> Option<&Transfer> {
+        self.transfers_with(fingerprint)
+            .find(|one| one.is_running())
+    }
+
+    /// The parcels that wait for a device, the first to leave first.
+    pub fn waiting_for(&self, fingerprint: &Fingerprint) -> Vec<&Transfer> {
+        let transfers = self.transfers_with(fingerprint);
+        transfers.filter(|one| one.wait().is_some()).collect()
+    }
+
+    /// The one that runs, else the one that waits, else the last one that ended
+    /// and is still told.
     pub fn last_trip(&self, fingerprint: &Fingerprint) -> Option<&Transfer> {
-        self.trip_with(fingerprint).or_else(|| {
-            let mut transfers = self.state.transfers.iter().rev();
-            transfers.find(|one| one.peer.fingerprint == *fingerprint)
-        })
+        let running = self.trip_with(fingerprint);
+        let first = running.or_else(|| self.waiting_for(fingerprint).first().copied());
+        first.or_else(|| self.transfers_with(fingerprint).next_back())
     }
 }

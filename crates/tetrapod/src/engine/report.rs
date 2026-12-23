@@ -82,6 +82,9 @@ pub fn write(facts: &Facts) -> String {
         }
     }
     line(format!("Without encryption: {}", state.unencrypted.len()));
+    let waiting = state.transfers.iter();
+    let waiting = waiting.filter(|transfer| transfer.wait().is_some());
+    line(format!("Transfers that wait: {}", waiting.count()));
     line("Last events:".to_string());
     for (when, step) in facts.journal.steps() {
         line(format!("  {}: {step}", ago(facts.now, *when)));

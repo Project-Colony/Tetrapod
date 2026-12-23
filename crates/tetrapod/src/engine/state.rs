@@ -175,8 +175,19 @@ pub struct Unencrypted {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Parcel {
     pub items: Vec<Item>,
-    /// All of it has arrived somewhere: what is added next begins another one.
-    pub sent: bool,
+    pub fate: Fate,
+}
+
+/// What became of a parcel. Once it is no longer ready, what is added next
+/// begins another one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fate {
+    #[default]
+    Ready,
+    /// It waits for a device that is away.
+    Parked,
+    /// All of it has arrived somewhere.
+    Sent,
 }
 
 impl Parcel {
@@ -238,7 +249,7 @@ pub struct Request {
 }
 
 /// The other side of a request or a transfer, as it was at that time.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Peer {
     pub fingerprint: Fingerprint,
     pub name: String,
@@ -277,8 +288,7 @@ pub struct Transfer {
     pub title: String,
     /// What was written, when it is a text that goes out.
     pub text: Option<Arc<str>>,
-    /// The total is what was chosen. Done stays at 0 for a text that the other
-    /// device has read without a file.
+    /// The total is what was chosen.
     pub files: Count,
     /// Of the files that the other device takes, once it has answered.
     pub bytes: Count,
@@ -294,6 +304,12 @@ pub struct Transfer {
     pub folder: Option<PathBuf>,
     /// What was received, as it is on the disk: files and the top folders.
     pub received: Vec<PathBuf>,
+    /// Files that changed after they were chosen, and left as they are now.
+    pub renewed: Vec<String>,
+    /// When the user is asked whether it still has to go, while it waits.
+    pub kept_until: Option<SystemTime>,
+    /// The number that [`super::Engine::post`] was given.
+    pub ticket: Option<u64>,
 }
 
 impl Transfer {
@@ -301,9 +317,22 @@ impl Transfer {
         matches!(self.phase, Phase::Done | Phase::Stopped(_))
     }
 
+    /// Why it does not travel now, although it is not over.
+    pub fn wait(&self) -> Option<Wait> {
+        match self.phase {
+            Phase::Waiting(wait) => Some(wait),
+            _ => None,
+        }
+    }
+
+    /// Something goes on between the two devices.
+    pub fn is_running(&self) -> bool {
+        !self.is_over() && self.wait().is_none()
+    }
+
     /// How many files the other device did not want, once it is over.
     pub fn left_there(&self) -> u64 {
-        if self.phase != Phase::Done || self.text.is_some() {
+        if self.phase != Phase::Done {
             return 0;
         }
         let told = self.files.done + self.failures.len() as u64;
@@ -343,15 +372,45 @@ pub enum Direction {
     Receiving,
 }
 
+/// Why a parcel does not travel now. It leaves by itself, except for the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// Two others travel already, or one to the same device.
+    Turn,
+    /// The device is not there.
+    Away,
+    /// It was cut on its way. What has arrived does not leave again.
+    Cut,
+    /// The device receives something else.
+    Busy,
+    /// The device still waits for the rest of what was cut, and takes nothing
+    /// else until its user closes that.
+    Stuck,
+    /// The device no longer listens to this computer, after wrong PINs.
+    Blocked,
+    /// It has waited for a week: the user is asked.
+    Outdated,
+}
+
+impl Wait {
+    /// The device is there and does not want it now.
+    pub fn is_refusal(self) -> bool {
+        matches!(self, Self::Busy | Self::Stuck | Self::Blocked)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
+    Waiting(Wait),
     /// Reading what has to be sent.
     Preparing,
     /// The other user is asked.
     Asking,
-    /// The other device wants its PIN. `wrong` after a bad one.
+    /// The other device wants its PIN. `wrong` after a bad one, and `left` more
+    /// tries.
     Pin {
         wrong: bool,
+        left: u8,
     },
     Moving,
     /// Over, even if some files failed.
@@ -380,6 +439,8 @@ pub enum Event {
     AcceptedAlone(Transfer),
     /// A transfer is over, well or not.
     Finished(Transfer),
+    /// A parcel has waited for a week: does it still have to go?
+    Outdated(Transfer),
     /// A text that the user, or an earlier choice, accepted.
     Text { from: Peer, text: Arc<str> },
     /// Something chosen could not be added to the parcel.
@@ -430,6 +491,9 @@ mod tests {
             failures: Vec::new(),
             folder: None,
             received: Vec::new(),
+            renewed: Vec::new(),
+            kept_until: None,
+            ticket: None,
         };
         assert_eq!((transfer.part_done(), transfer.time_left()), (0.0, None));
         transfer.bytes = Count {

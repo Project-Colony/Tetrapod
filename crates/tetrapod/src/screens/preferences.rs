@@ -1,7 +1,7 @@
 //! The Preferences page: the categories of the Colony kit, then what comes in,
 //! the known devices and the network.
 
-use super::cards::{impostor_warning, no_rules, undo_desc};
+use super::cards::{forget_label, impostor_warning, no_rules, undo_desc};
 use super::name;
 use crate::app::{App, Edit, Message, Panel};
 use crate::desktop::startup::{self, OwnFile};
@@ -28,10 +28,11 @@ const FIELD: [f32; 2] = [4.0, 10.0];
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const SHORTCUTS: [(&str, &str); 15] = [
+const SHORTCUTS: [(&str, &str); 16] = [
     ("keys_tab", "shortcut_tab"),
     ("keys_enter", "shortcut_enter"),
     ("keys_digits", "shortcut_digits"),
+    ("keys_several", "shortcut_several"),
     ("keys_files", "shortcut_files"),
     ("keys_folder", "shortcut_folder"),
     ("keys_paste", "shortcut_paste"),
@@ -377,7 +378,8 @@ impl<'a> Page<'a> {
         let look = &self.look;
         let id = &device.fingerprint;
         let is_asked = self.app.about_to_forget.as_ref() == Some(id);
-        let forget = if is_asked { "forget_sure" } else { "forget" };
+        let waiting = self.app.waiting_for(id).len();
+        let forget = forget_label(is_asked, waiting);
         let code = t_with("code", &[("code", id.code())]);
         let seen = super::devices::seen(self.app, device);
         column![
@@ -385,7 +387,7 @@ impl<'a> Page<'a> {
                 words(look, name, 14.0, look.heading)
                     .font(self.typo.bold)
                     .width(Length::Fill),
-                link(look, t(forget), Message::Forget(id.clone())),
+                link(look, forget, Message::Forget(id.clone())),
             ]
             .spacing(12)
             .align_y(Vertical::Center),

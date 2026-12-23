@@ -2,8 +2,10 @@
 //! their paths are kept; the folders are read again when they leave.
 
 use super::failure::Failure;
+use super::files;
 use super::hub::{Note, Notes};
-use super::state::{Item, LeftOut, Parcel, WhyLeftOut};
+use super::state::{Fate, Item, LeftOut, Parcel, WhyLeftOut};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,13 +17,15 @@ use std::time::SystemTime;
 const MOST_LEFT_OUT: usize = 200;
 
 /// A file to send, as it was when it was listed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
+    #[serde(with = "files::any_path")]
     pub path: PathBuf,
     /// The path the other device sees: the name of the chosen folder, then what
     /// is inside it, with `/` in between.
     pub sent_as: String,
     pub bytes: u64,
+    #[serde(with = "files::any_date")]
     pub modified: Option<SystemTime>,
 }
 
@@ -126,15 +130,17 @@ pub fn why_not_read(error: &io::Error) -> Failure {
 pub struct Preparing {
     entries: Vec<Entry>,
     next_id: u64,
-    /// See [`Parcel::sent`].
-    sent: bool,
+    fate: Fate,
 }
 
-/// A file or a folder of the parcel on its way out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A file or a folder on its way out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chosen {
-    /// Its number in the parcel, which is never given to another one.
-    pub item: u64,
+    /// Its number in the parcel, which is never given to another one. `None`
+    /// when it did not come from there, or before a restart.
+    #[serde(skip)]
+    pub item: Option<u64>,
+    #[serde(with = "files::any_path")]
     pub path: PathBuf,
 }
 
@@ -157,9 +163,9 @@ impl Drop for Entry {
 }
 
 impl Preparing {
-    /// Adds files and folders, to another parcel when this one was sent.
+    /// Adds files and folders, to another parcel when this one has gone.
     pub fn add(&mut self, paths: &[PathBuf], notes: &Notes) {
-        if self.sent {
+        if self.fate != Fate::Ready {
             self.clear();
         }
         for path in paths {
@@ -247,22 +253,35 @@ impl Preparing {
 
     pub fn remove(&mut self, id: u64) {
         self.entries.retain(|entry| entry.item.id != id);
-        self.sent &= !self.entries.is_empty();
+        if self.entries.is_empty() {
+            self.fate = Fate::Ready;
+        }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.sent = false;
+        self.fate = Fate::Ready;
     }
 
-    /// The items `went` have arrived. Those added while they travelled stay,
-    /// alone: they have not been sent.
-    pub fn arrived(&mut self, went: &[Chosen]) {
-        let has_gone = |entry: &Entry| went.iter().any(|one| one.item == entry.item.id);
+    /// The items `went` have arrived, or wait for their device. Those added
+    /// since stay, alone: they have not gone anywhere.
+    pub fn went(&mut self, went: &[Chosen], fate: Fate) {
+        let has_gone = |entry: &Entry| went.iter().any(|one| one.item == Some(entry.item.id));
+        if self.entries.is_empty() {
+            return;
+        }
         if self.entries.iter().all(has_gone) {
-            self.sent = !self.entries.is_empty();
-        } else {
+            self.fate = fate;
+        } else if self.fate == Fate::Ready {
             self.entries.retain(|entry| !has_gone(entry));
+        }
+    }
+
+    /// The items `back` no longer wait for a device.
+    pub fn came_back(&mut self, back: &[Chosen]) {
+        let is_back = |entry: &Entry| back.iter().any(|one| one.item == Some(entry.item.id));
+        if self.fate == Fate::Parked && self.entries.iter().all(is_back) {
+            self.fate = Fate::Ready;
         }
     }
 
@@ -274,7 +293,7 @@ impl Preparing {
         self.entries
             .iter()
             .map(|entry| Chosen {
-                item: entry.item.id,
+                item: Some(entry.item.id),
                 path: entry.item.path.clone(),
             })
             .collect()
@@ -287,7 +306,7 @@ impl Preparing {
                 .iter()
                 .map(|entry| entry.item.clone())
                 .collect(),
-            sent: self.sent,
+            fate: self.fate,
         }
     }
 }
@@ -351,6 +370,35 @@ mod tests {
         parcel.chosen().into_iter().map(|one| one.path).collect()
     }
 
+    fn is_ready(parcel: &Preparing) -> bool {
+        parcel.shown().fate == Fate::Ready
+    }
+
+    #[tokio::test]
+    async fn a_parcel_that_waits_comes_back_when_it_no_longer_does() {
+        let (notes, _inbox) = mpsc::unbounded_channel();
+        let mut parcel = Preparing::default();
+        parcel.add(&["/a".into(), "/b".into()], &notes);
+        let went = parcel.chosen();
+        parcel.went(&went, Fate::Parked);
+        assert_eq!(parcel.shown().fate, Fate::Parked);
+        parcel.came_back(&went);
+        assert!(is_ready(&parcel));
+
+        // It arrived at another device meanwhile.
+        parcel.went(&went, Fate::Parked);
+        parcel.went(&went, Fate::Sent);
+        parcel.came_back(&went);
+        assert_eq!(parcel.shown().fate, Fate::Sent);
+
+        // Another list by now.
+        parcel.add(&["/c".into()], &notes);
+        assert_eq!(paths(&parcel).len(), 1);
+        parcel.came_back(&went);
+        parcel.went(&went, Fate::Sent);
+        assert!(is_ready(&parcel));
+    }
+
     #[tokio::test]
     async fn only_what_arrived_counts_as_sent() {
         let (notes, _inbox) = mpsc::unbounded_channel();
@@ -365,26 +413,26 @@ mod tests {
         let first = parcel.chosen();
         // Added while the first one travels.
         add(&mut parcel, &b);
-        parcel.arrived(&first);
+        parcel.went(&first, Fate::Sent);
         assert_eq!(paths(&parcel), [b.as_path()], "it has not left yet");
-        assert!(!parcel.shown().sent);
+        assert!(is_ready(&parcel));
 
-        parcel.arrived(&parcel.chosen());
-        assert!(parcel.shown().sent && paths(&parcel) == [b.as_path()]);
+        parcel.went(&parcel.chosen(), Fate::Sent);
+        assert!(!is_ready(&parcel) && paths(&parcel) == [b.as_path()]);
         add(&mut parcel, &c);
         assert_eq!(paths(&parcel), [c.as_path()], "another parcel");
-        assert!(!parcel.shown().sent);
+        assert!(is_ready(&parcel));
 
         // Emptied and filled again meanwhile, even with the same file.
         let gone = parcel.chosen();
         parcel.clear();
         add(&mut parcel, &c);
-        parcel.arrived(&gone);
-        assert!(!parcel.shown().sent && paths(&parcel) == [c.as_path()]);
+        parcel.went(&gone, Fate::Sent);
+        assert!(is_ready(&parcel) && paths(&parcel) == [c.as_path()]);
 
-        parcel.arrived(&parcel.chosen());
-        parcel.remove(parcel.chosen()[0].item);
-        assert!(!parcel.shown().sent, "nothing is left to call sent");
+        parcel.went(&parcel.chosen(), Fate::Sent);
+        parcel.remove(parcel.chosen()[0].item.unwrap());
+        assert!(is_ready(&parcel), "nothing is left to call sent");
     }
 
     #[tokio::test]

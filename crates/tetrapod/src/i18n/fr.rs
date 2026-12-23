@@ -182,7 +182,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("always_accept", "Toujours accepter de cet appareil"),
     ("other_folder", "Choisir un autre dossier"),
     ("free_after", "{size} libres sur le disque ensuite"),
-    ("and_others", "et {count} autres"),
     ("request_behind", "{name} attend votre réponse"),
     ("request_show", "Voir la demande"),
     ("pin_type", "Taper le code"),
@@ -270,7 +269,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "pin_desc",
         "Le code PIN est dans les réglages de LocalSend sur cet appareil. L’envoi commence juste après.",
     ),
-    ("pin_wrong", "Ce n’est pas le bon code."),
     ("address_title", "Ajouter par adresse"),
     (
         "address_desc",
@@ -370,7 +368,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("identity_renew", "Créer un nouveau certificat"),
     ("identity_fine", "Le certificat est de nouveau lisible."),
     ("quit_title", "Un transfert est en cours"),
-    ("quit_desc", "Quitter l’arrête sur les deux appareils."),
     ("quit_now", "Quitter"),
     ("quit_continue", "Rester"),
     // The windows of the system
@@ -407,6 +404,154 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("text_from", "Texte de {name}"),
     ("text_from_desc", "Cliquez pour le lire."),
     ("turned_away", "{name} a été refusé"),
+    // Parcels that wait, and what became of them
+    ("awake_why", "Des fichiers sont en route"),
+    ("files_parked", "{count} en attente"),
+    ("parked_short", "en attente"),
+    ("parcels_waiting_one", "{count} envoi en attente"),
+    ("parcels_waiting_many", "{count} envois en attente"),
+    ("picked_one", "{count} appareil choisi"),
+    ("picked_many", "{count} appareils choisis"),
+    ("picked_nothing", "Ajoutez des fichiers au centre"),
+    ("send_text_all", "Envoyer le texte"),
+    ("press_all", "envoyer aux {count}"),
+    ("press_park", "envoyer à son retour"),
+    ("hint_several", "Maj+clic pour en choisir plusieurs"),
+    ("hint_parked", "Envoi dès le retour de {name}"),
+    (
+        "stuck_line",
+        "Fermez l’écran de réception sur {name}\u{a0}: le reste partira ensuite.",
+    ),
+    (
+        "blocked_line",
+        "{name} n’écoute plus cet ordinateur, après des codes PIN faux.",
+    ),
+    ("see_why", "Voir pourquoi"),
+    ("wait_turn", "attend son tour"),
+    ("wait_cut", "coupé à {percent}"),
+    ("wait_away", "envoi à son retour"),
+    ("wait_busy", "occupé, nouvel essai"),
+    ("wait_stuck", "réception ouverte"),
+    ("wait_blocked", "bloqué, PIN faux"),
+    ("wait_outdated", "encore à envoyer\u{a0}?"),
+    ("caption_nothing", "n’a rien pris"),
+    (
+        "wait_turn_desc",
+        "Deux envois à la fois, et un seul par appareil. Celui-ci partira ensuite.",
+    ),
+    (
+        "wait_away_desc",
+        "Partira tout seul quand {name} sera sur le réseau. Ouvrez-y LocalSend ou Tetrapod.",
+    ),
+    (
+        "wait_cut_desc",
+        "Coupé à {percent}. Déjà arrivé\u{a0}: {done}. Le reste partira quand {name} répondra. Un fichier coupé en route recommence au début.",
+    ),
+    (
+        "wait_busy_desc",
+        "{name} reçoit déjà autre chose. Tetrapod réessaie toutes les 15 secondes, pendant 10 minutes.",
+    ),
+    (
+        "wait_stuck_desc",
+        "{name} attend encore la suite de l’envoi coupé, depuis une autre adresse de cet ordinateur. Fermez-y l’écran de réception, et le reste partira.",
+    ),
+    (
+        "wait_blocked_desc",
+        "Trop de codes PIN faux\u{a0}: {name} n’écoute plus cet ordinateur. Relancez-y l’application. Tetrapod réessaie chaque minute, pendant 10 minutes.",
+    ),
+    (
+        "wait_outdated_desc",
+        "Faut-il encore l’envoyer\u{a0}? Sans réponse, rien ne part.",
+    ),
+    (
+        "wait_text",
+        "Un texte n’est jamais écrit sur le disque\u{a0}: celui-ci attend tant que Tetrapod tourne.",
+    ),
+    (
+        "kept_one",
+        "Gardé encore {count} jour, puis Tetrapod vous demandera.",
+    ),
+    (
+        "kept_many",
+        "Gardé encore {count} jours, puis Tetrapod vous demandera.",
+    ),
+    ("outdated", "Attend {name} depuis une semaine"),
+    ("no_longer_send", "Non"),
+    ("try_now", "Essayer maintenant"),
+    ("then_these", "Puis\u{a0}:"),
+    ("send_later", "Envoyer à son retour"),
+    (
+        "write_away",
+        "{name} n’est pas là. Le texte partira à son retour, tant que Tetrapod tourne.",
+    ),
+    ("arrived_one", "{done} fichier sur {total}"),
+    ("arrived_many", "{done} fichiers sur {total}"),
+    ("arrived_there", "Déjà arrivé\u{a0}: {done}."),
+    ("result_sent", "Envoyé à {name}"),
+    ("result_nothing", "{name} n’a rien pris"),
+    (
+        "result_nothing_desc",
+        "Il a déjà ces fichiers, ou rien n’y a été choisi.",
+    ),
+    (
+        "result_renewed",
+        "Modifiés depuis votre choix, envoyés dans leur version actuelle\u{a0}: {files}",
+    ),
+    ("send_rest", "Envoyer le reste"),
+    ("offer_again", "Proposer à nouveau"),
+    ("retry_one", "Réessayer ce fichier"),
+    ("retry_many", "Réessayer ces {count} fichiers"),
+    ("copy_list", "Copier la liste"),
+    (
+        "pin_wrong_one",
+        "Ce n’est pas le bon code. Encore {count} essai.",
+    ),
+    (
+        "pin_wrong_many",
+        "Ce n’est pas le bon code. Encore {count} essais.",
+    ),
+    (
+        "forget_waiting_one",
+        "Cliquez encore\u{a0}: {count} envoi en attente sera annulé",
+    ),
+    (
+        "forget_waiting_many",
+        "Cliquez encore\u{a0}: {count} envois en attente seront annulés",
+    ),
+    (
+        "parcel_parked",
+        "{files}, {size}, en attente d’un appareil. Le prochain ajout commence une nouvelle liste.",
+    ),
+    ("quit_title_text", "Un texte attend"),
+    (
+        "quit_receiving",
+        "Quitter arrête ce qui arrive, sur les deux appareils.",
+    ),
+    (
+        "quit_sending",
+        "Les fichiers qui ne sont pas partis sont gardés\u{a0}: ils partiront quand Tetrapod tournera à nouveau.",
+    ),
+    (
+        "quit_text",
+        "Le texte pour {name} sera perdu, car les textes ne sont jamais écrits sur le disque.",
+    ),
+    ("keys_several", "Maj+clic, Maj+Entrée"),
+    (
+        "shortcut_several",
+        "Choisir plusieurs appareils, puis en activer un pour envoyer à tous",
+    ),
+    (
+        "failure_wrong_pin",
+        "Trois codes PIN faux. Regardez le bon dans l’application de l’autre appareil, relancez-la, puis renvoyez.",
+    ),
+    (
+        "failure_parcel_damaged",
+        "Un envoi en attente est illisible. Il est gardé sous {path}. Choisissez à nouveau ses fichiers et envoyez-les.",
+    ),
+    ("hint_rest", "Suite dès le retour de {name}"),
+    ("keep", "Oui"),
+    ("others_one", "et {count} autre"),
+    ("others_many", "et {count} autres"),
     // Quantities
     ("percent", "{value}\u{a0}%"),
     ("speed", "{size}/s"),
@@ -590,10 +735,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "failure_no_answer",
         "Personne n’a répondu sur l’autre appareil. Renvoyez quand quelqu’un sera devant.",
-    ),
-    (
-        "failure_nothing_taken",
-        "L’autre appareil n’a pris aucun fichier\u{a0}: rien n’y a été choisi, ou il les a déjà.",
     ),
     (
         "failure_unexpected",

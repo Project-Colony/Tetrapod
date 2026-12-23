@@ -5,13 +5,16 @@ mod device;
 mod parcel;
 mod reach;
 mod request;
+mod waiting;
 mod write;
 
+pub use device::forget_label;
 pub use reach::{no_rules, undo_desc};
 pub use request::{impostor_warning, is_warned};
 
 use crate::app::{App, CARD, Card, Message, Panel};
-use crate::i18n::t;
+use crate::engine::state::{Direction, Transfer};
+use crate::i18n::{t, t_with};
 use crate::ui::arrive::Arrive;
 use crate::ui::controls::{self, bold, cross, plain, scroll, title, words};
 use crate::ui::press::Press;
@@ -48,7 +51,7 @@ fn is_wide(app: &App, card: Card<'_>) -> bool {
     match card {
         Card::Request(_) => app.answer.details || is_long(app),
         Card::Result(transfer) => !transfer.failures.is_empty(),
-        Card::Panel(Panel::Quit) | Card::Pin { .. } => false,
+        Card::Panel(Panel::Quit) | Card::Pin(_) | Card::Outdated(_) => false,
         Card::Panel(_) | Card::Letter(_) => true,
     }
 }
@@ -70,6 +73,8 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
     // window.
     let rest = match first {
         Card::Request(_) => 300.0,
+        Card::Result(transfer) if !transfer.renewed.is_empty() => 310.0,
+        Card::Result(_) => 260.0,
         _ => 220.0,
     };
     let most = app.size.height - bottom - 14.0;
@@ -83,7 +88,8 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
     };
     let sheet = match first {
         Card::Request(request) => request::view(&desk, request),
-        Card::Pin { transfer, wrong } => write::pin(&desk, transfer, wrong),
+        Card::Pin(transfer) => write::pin(&desk, transfer),
+        Card::Outdated(transfer) => waiting::outdated(&desk, transfer),
         Card::Letter(letter) => arrived::letter(&desk, letter),
         Card::Result(transfer) => arrived::result(&desk, transfer),
         Card::Panel(panel) => match panel {
@@ -236,10 +242,30 @@ const WARNING: &str = "\u{f071}";
 
 fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let look = &desk.look;
+    let transfers = &desk.app.state.transfers;
+    let runs = |direction| {
+        let mut running = transfers.iter().filter(|one| one.is_running());
+        running.any(|one| one.direction == direction)
+    };
+    let mut lost = transfers.iter();
+    let lost = lost.find(|one| one.text.is_some() && one.wait().is_some());
+    let title = if transfers.iter().any(Transfer::is_running) {
+        "quit_title"
+    } else {
+        "quit_title_text"
+    };
+    let coming = runs(Direction::Receiving).then(|| desk.below(t("quit_receiving")));
+    let going = runs(Direction::Sending).then(|| desk.below(t("quit_sending")));
+    let lost = lost.map(|text| {
+        let name = [("name", text.peer.name.as_str())];
+        desk.below(t_with("quit_text", &name))
+    });
     let content = desk
         .column()
-        .push(bold(look, t("quit_title"), 18.0, look.heading))
-        .push(desk.below(t("quit_desc")))
+        .push(bold(look, t(title), 18.0, look.heading))
+        .push(coming)
+        .push(going)
+        .push(lost)
         .push(desk.actions([
             // Enter alone stops nothing.
             controls::pill(look, t("quit_continue"), Some(Message::ClosePanel)).id(CARD),

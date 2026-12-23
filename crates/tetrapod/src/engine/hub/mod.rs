@@ -1,14 +1,16 @@
 //! The engine itself: one task that owns everything and hears about everything
 //! through channels. The rest of the work happens in tasks that report to it.
 //!
-//! `radar` finds devices, `outgoing` sends, `incoming` receives.
+//! `radar` finds devices, `outgoing` sends, `incoming` receives, `awake` keeps
+//! the computer from sleeping meanwhile.
 
+mod awake;
 mod incoming;
 mod outgoing;
 mod radar;
 
 use super::address::Address;
-use super::computer::Computer;
+use super::computer::{Awake, Computer};
 use super::failure::Failure;
 use super::firewall::{self, FirewallHelp, Opening, Rule};
 use super::identity::Identity;
@@ -16,9 +18,11 @@ use super::journal::{Journal, Step};
 use super::known::{Accept, Known, KnownDevice};
 use super::link::{self, Link};
 use super::network::{self, Card, CardKind};
-use super::parcel::Preparing;
+use super::outbox::Outbox;
+use super::parcel::{Listed, Preparing};
 use super::report::{self, Facts};
-use super::send::{Cargo, News};
+use super::send::News;
+use super::shelf::Shelf;
 use super::state::{
     Event, FailedFile, LeftOut, Me, Peer, Phase, Reception, Search, Standing, State, Transfer,
     Tunnel, Unencrypted,
@@ -27,6 +31,7 @@ use super::{
     Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, clean, files, landing,
     sleep,
 };
+use awake::Lock;
 use futures_util::StreamExt;
 use incoming::{Pending, Receiving};
 use localsend::discovery::DiscoveryEvent;
@@ -35,9 +40,8 @@ use localsend::http::server::v2::ServerEventV2;
 use localsend::http::server::{self, ServerConfigV2, ServerHandle};
 use localsend::http::state::ClientInfo;
 use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType};
-use outgoing::Sending;
+use outgoing::Trip;
 use radar::{Radar, Visit};
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +52,9 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 
 /// How often a running transfer is looked at.
 const BEAT: Duration = Duration::from_millis(200);
+
+/// How often the parcels that wait are looked at.
+const PULSE: Duration = Duration::from_secs(1);
 
 /// How many ports after a taken one are tried, to offer one that is free.
 const OTHER_PORTS: u16 = 20;
@@ -74,6 +81,12 @@ pub enum Note {
         id: u64,
         news: News,
     },
+    /// What a parcel that waits is made of.
+    Listed {
+        id: u64,
+        files: Vec<Listed>,
+    },
+    Awake(Option<Awake>),
     Arrived {
         transfer: u64,
         file: String,
@@ -140,11 +153,13 @@ struct Hub {
     parcel: Preparing,
     request: Option<Pending>,
     receiving: Vec<Receiving>,
-    sending: Vec<Sending>,
     transfers: Vec<Transfer>,
-    /// What each transfer of the list that goes out is made of, to send it
-    /// again.
-    cargoes: HashMap<u64, Cargo>,
+    /// The other half of each transfer of the list that goes out.
+    trips: Vec<Trip>,
+    /// When each of them leaves.
+    outbox: Outbox,
+    shelf: Shelf,
+    lock: Lock,
     /// The tasks that tell a device its transfer is over.
     goodbyes: JoinSet<()>,
     next_id: u64,
@@ -239,6 +254,8 @@ pub async fn run(
         None
     });
     let mut hub = Hub {
+        shelf: Shelf::new(places.outbox()),
+        outbox: Outbox::new(patience.outbox),
         places,
         patience,
         settings,
@@ -258,9 +275,9 @@ pub async fn run(
         parcel,
         request: None,
         receiving: Vec::new(),
-        sending: Vec::new(),
         transfers: Vec::new(),
-        cargoes: HashMap::new(),
+        trips: Vec::new(),
+        lock: Lock::default(),
         goodbyes: JoinSet::new(),
         next_id: 1,
         reached: None,
@@ -271,6 +288,7 @@ pub async fn run(
         state,
         events,
     };
+    hub.read_shelf();
     let sleeping = hub.listen_to_sleep();
     hub.open().await;
     hub.search(false).await;
@@ -285,9 +303,14 @@ impl Hub {
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut glance = interval(self.patience.glance);
         glance.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut pulse = interval(PULSE.min(self.patience.outbox.ask));
+        pulse.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            self.step();
+            self.mind_sleep();
             self.show();
             let is_busy = self.is_busy();
+            let is_waiting = self.outbox.is_waiting();
             tokio::select! {
                 command = self.commands.recv() => match command {
                     Some(command) => self.obey(command).await,
@@ -298,6 +321,8 @@ impl Hub {
                 Some(event) = self.radar.event() => self.radar_said(event),
                 Some(_) = self.goodbyes.join_next() => {}
                 _ = beat.tick(), if is_busy => self.beat(),
+                // The time is all that the parcels that wait look at.
+                _ = pulse.tick(), if is_waiting => {}
                 _ = glance.tick() => self.glance().await,
             }
             if self.reopen && !self.is_receiving() {
@@ -310,7 +335,8 @@ impl Hub {
 
     /// Whether something changes by itself, and has to be looked at.
     fn is_busy(&self) -> bool {
-        self.is_receiving() || !self.sending.is_empty() || self.parcel.is_counting()
+        let is_sending = self.trips.iter().any(|trip| trip.running.is_some());
+        self.is_receiving() || is_sending || self.parcel.is_counting()
     }
 
     fn is_receiving(&self) -> bool {
@@ -348,7 +374,10 @@ impl Hub {
             Command::Remove(item) => self.parcel.remove(item),
             Command::Clear => self.parcel.clear(),
             Command::Send(to) => self.send_parcel(to),
+            Command::Post { ticket, to, paths } => self.post(ticket, to, paths),
             Command::SendAgain(id) => self.send_again(id),
+            Command::Hurry(id) => self.hurry(id),
+            Command::Keep(id) => self.keep_waiting(id),
             Command::SendText(to, text) => self.send_text(to, text),
             Command::Pin(id, pin) => self.pin(id, pin),
             Command::Cancel(id) => {
@@ -364,6 +393,7 @@ impl Hub {
             Command::Refuse(request) => self.refuse(request),
             Command::SetAccept(device, accept) => self.set_accept(&device, accept),
             Command::Forget(device) => {
+                self.forget_waiting(&device);
                 let forgotten = self.known.forget(&device);
                 self.report(forgotten);
             }
@@ -382,6 +412,8 @@ impl Hub {
                 }
             }
             Note::Sending { id, news } => self.sending_news(id, news),
+            Note::Listed { id, files } => self.listed(id, files),
+            Note::Awake(lock) => self.awake(lock),
             Note::Arrived {
                 transfer,
                 file,
@@ -414,10 +446,11 @@ impl Hub {
         self.expire_request();
         self.watch_receiving();
         let now = std::time::Instant::now();
-        let sending = self.sending.iter_mut();
+        let sending = self.trips.iter_mut();
+        let sending = sending.filter_map(|trip| Some((trip.id, trip.running.as_mut()?)));
         let receiving = self.receiving.iter_mut();
         let running = sending
-            .map(|one| (one.id, &one.progress, &mut one.speed))
+            .map(|(id, one)| (id, &one.progress, &mut one.speed))
             .chain(receiving.map(|one| (one.id, &one.progress, &mut one.speed)));
         for (id, progress, speed) in running {
             let mut transfers = self.transfers.iter_mut();
@@ -683,7 +716,7 @@ impl Hub {
     fn dismiss(&mut self, id: u64) {
         if self.transfer(id).is_some_and(|transfer| transfer.is_over()) {
             self.transfers.retain(|transfer| transfer.id != id);
-            self.cargoes.remove(&id);
+            self.trips.retain(|trip| trip.id != id);
         }
     }
 
@@ -867,19 +900,15 @@ impl Hub {
     /// Ends everything and says so to the other devices.
     async fn close(&mut self) {
         self.request = None;
-        for id in self
-            .sending
-            .iter()
-            .map(|sending| sending.id)
-            .collect::<Vec<_>>()
-        {
+        let running = self.trips.iter().filter(|trip| trip.running.is_some());
+        for id in running.map(|trip| trip.id).collect::<Vec<_>>() {
             self.stop_sending(id, Failure::Closed);
         }
         for id in self.receiving.iter().map(|one| one.id).collect::<Vec<_>>() {
             self.stop_receiving(id, Failure::Closed);
         }
         let end = Instant::now() + GOODBYE;
-        while !self.sending.is_empty() || !self.receiving.is_empty() {
+        while self.trips.iter().any(|trip| trip.running.is_some()) || !self.receiving.is_empty() {
             match timeout_at(end, self.inbox.recv()).await {
                 Ok(Some(note)) => self.note(note).await,
                 _ => break,

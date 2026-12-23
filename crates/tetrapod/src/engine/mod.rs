@@ -23,14 +23,17 @@ mod journal;
 pub mod known;
 mod landing;
 pub mod link;
+mod manifest;
 mod names;
 pub mod network;
+pub mod outbox;
 mod parcel;
 mod progress;
 mod receive;
 mod report;
 mod send;
 pub mod settings;
+mod shelf;
 mod sleep;
 pub mod state;
 mod stop;
@@ -46,6 +49,7 @@ pub use state::{Event, State};
 
 use computer::Computer;
 use futures_util::Stream;
+use outbox::Rhythm;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,6 +84,11 @@ impl Places {
         self.folder.join("firewall.json")
     }
 
+    /// The parcels that are not over.
+    fn outbox(&self) -> PathBuf {
+        self.folder.join("outbox")
+    }
+
     /// The hidden folders of transfers that are not over.
     fn unfinished(&self) -> PathBuf {
         self.folder.join("unfinished.json")
@@ -95,10 +104,14 @@ pub struct Patience {
     pub user: Duration,
     /// For the user of the other device to answer.
     pub other_user: Duration,
+    /// Between two questions to a device whose user is asked: is it still there?
+    pub alive: Duration,
     /// For devices to answer a search.
     pub search: Duration,
     /// Between two looks at the network cards.
     pub glance: Duration,
+    /// For the parcels that wait.
+    pub outbox: Rhythm,
 }
 
 impl Default for Patience {
@@ -107,8 +120,10 @@ impl Default for Patience {
             silence: Duration::from_secs(60),
             user: Duration::from_secs(180),
             other_user: Duration::from_secs(300),
+            alive: Duration::from_secs(15),
             search: Duration::from_secs(5),
             glance: Duration::from_secs(5),
+            outbox: Rhythm::default(),
         }
     }
 }
@@ -154,7 +169,14 @@ pub(crate) enum Command {
     Remove(u64),
     Clear,
     Send(Fingerprint),
+    Post {
+        ticket: u64,
+        to: Fingerprint,
+        paths: Vec<PathBuf>,
+    },
     SendAgain(u64),
+    Hurry(u64),
+    Keep(u64),
     SendText(Fingerprint, String),
     Pin(u64, String),
     Cancel(u64),
@@ -282,18 +304,38 @@ impl Engine {
         self.order(Command::Clear);
     }
 
-    /// Sends the parcel as it is now. It stays there, for another device.
+    /// Sends the parcel as it is now. It stays there, for another device. When a
+    /// known device is away, it waits for it on the disk.
     pub fn send(&self, to: Fingerprint) {
         self.order(Command::Send(to));
     }
 
-    /// Sends what a finished transfer was for, to the same device, whatever the
-    /// parcel holds now. The finished one leaves the list.
+    /// Sends these files, whatever the parcel holds. Their transfer has the
+    /// number `ticket`, which the caller chooses.
+    pub fn post(&self, ticket: u64, to: Fingerprint, paths: Vec<PathBuf>) {
+        self.order(Command::Post { ticket, to, paths });
+    }
+
+    /// Sends what is left of a finished transfer: all of it when nothing had
+    /// arrived, else the files that did not go through. It is still the same
+    /// transfer.
     pub fn send_again(&self, transfer: u64) {
         self.order(Command::SendAgain(transfer));
     }
 
+    /// Tries now to send a parcel that waits.
+    pub fn hurry(&self, transfer: u64) {
+        self.order(Command::Hurry(transfer));
+    }
+
+    /// Answers [`Event::Outdated`]: the parcel waits for another week.
+    /// [`Engine::cancel`] is the other answer.
+    pub fn keep(&self, transfer: u64) {
+        self.order(Command::Keep(transfer));
+    }
+
     /// Sends a text: a message up to [`LONGEST_MESSAGE`] bytes, a file beyond.
+    /// When its device is away it waits, in memory only.
     pub fn send_text(&self, to: Fingerprint, text: String) {
         self.order(Command::SendText(to, text));
     }
@@ -303,7 +345,7 @@ impl Engine {
         self.order(Command::Pin(transfer, pin));
     }
 
-    /// Ends a transfer, in either direction.
+    /// Ends a transfer, in either direction, or a parcel that waits.
     pub fn cancel(&self, transfer: u64) {
         self.order(Command::Cancel(transfer));
     }

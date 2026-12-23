@@ -16,17 +16,19 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
-use tetrapod::engine::computer::Computer;
+use tetrapod::engine::computer::{self, Computer};
 use tetrapod::engine::network::{Card, CardKind};
-use tetrapod::engine::state::{Offer, Peer, Phase, Reception, Request, Standing, Transfer};
+use tetrapod::engine::outbox::Rhythm;
+use tetrapod::engine::state::{Offer, Peer, Phase, Reception, Request, Standing, Transfer, Wait};
 use tetrapod::engine::{
-    Engine, Event, Fingerprint, Places, Settings, Setup, State, Update, Updates,
+    Accept, Engine, Event, Fingerprint, Places, Settings, Setup, State, Update, Updates,
 };
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -40,6 +42,18 @@ pub struct Place {
     pub cards: Mutex<Vec<Card>>,
     pub zone: Mutex<Option<String>>,
     pub wakes: Arc<Notify>,
+    /// Those who keep it awake now, and how many times it was asked.
+    pub awake: Arc<AtomicUsize>,
+    pub asked_awake: AtomicUsize,
+}
+
+/// Lets go of the computer when it is dropped.
+struct Awake(Arc<AtomicUsize>);
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Place {
@@ -79,6 +93,15 @@ impl Computer for Place {
         }))
     }
 
+    fn stay_awake(&self) -> BoxFuture<'static, Option<computer::Awake>> {
+        self.asked_awake.fetch_add(1, Ordering::SeqCst);
+        let awake = self.awake.clone();
+        Box::pin(async move {
+            awake.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(Awake(awake)) as computer::Awake)
+        })
+    }
+
     fn downloads(&self) -> PathBuf {
         unreachable!("the settings of the tests have a folder")
     }
@@ -92,11 +115,22 @@ pub struct Desk {
     events: Vec<Event>,
     pub root: TempDir,
     pub settings: Settings,
+    _taken: Option<std::net::TcpListener>,
 }
 
 impl Desk {
     pub async fn new(name: &str) -> Self {
         Self::with(name, |_| {}).await
+    }
+
+    /// One that nobody can call, as behind a firewall: the others are only
+    /// reached where the test says, for instance through a [`Cable`].
+    pub async fn behind_a_firewall(root: TempDir, name: &str) -> Self {
+        let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let mut desk = Self::at(root, name, |setup| setup.settings.port = port).await;
+        desk._taken = Some(taken);
+        desk
     }
 
     pub async fn with(name: &str, change: impl FnOnce(&mut Setup)) -> Self {
@@ -127,6 +161,14 @@ impl Desk {
         let places = Places::inside(&root.path().join("data"));
         let mut setup = Setup::new(places, settings, place.clone());
         setup.patience.search = Duration::from_millis(100);
+        setup.patience.outbox = Rhythm {
+            ask: Duration::from_millis(200),
+            pauses: [100, 200, 400].map(Duration::from_millis),
+            resume: Duration::from_millis(50),
+            busy: Duration::from_millis(200),
+            blocked: Duration::from_millis(200),
+            ..Rhythm::default()
+        };
         // Each on its own, or the tests would find each other, or a LocalSend
         // that runs on this machine.
         static OTHERS_PORT: AtomicU16 = AtomicU16::new(20_000);
@@ -142,6 +184,7 @@ impl Desk {
             events: Vec::new(),
             root,
             settings,
+            _taken: None,
         }
     }
 
@@ -223,6 +266,22 @@ impl Desk {
             _ => None,
         })
         .await
+    }
+
+    /// Makes the device that listens on `port` a known one.
+    pub async fn know(&mut self, port: u16) -> Fingerprint {
+        let peer = self.meet(port).await.fingerprint;
+        self.engine.set_accept(peer.clone(), Accept::Ask);
+        self.regards(&peer, Standing::Known(Accept::Ask)).await;
+        peer
+    }
+
+    /// Waits until the last transfer waits for this reason.
+    pub async fn waits(&mut self, wait: Wait) {
+        self.until(&format!("it waits: {wait:?}"), |state| {
+            is_in(state, &Phase::Waiting(wait))
+        })
+        .await;
     }
 
     /// Finds the device that listens on `port` of this machine.
@@ -338,11 +397,15 @@ pub fn file(id: &str, name: &str, size: u64) -> FileDto {
 impl Phone {
     /// A phone that sends to `desk`.
     pub fn new(name: &str, desk: &Desk) -> Self {
+        Self::to(name, &desk.fingerprint(), desk.port())
+    }
+
+    pub fn to(name: &str, device: &Fingerprint, port: u16) -> Self {
         let identity = generate_self_signed().unwrap();
         let client = LsHttpClientV2::try_new(
             &identity.private_key_pem,
             &identity.certificate_pem,
-            Some(desk.fingerprint().as_str().to_string()),
+            Some(device.as_str().to_string()),
             None,
         )
         .unwrap();
@@ -351,7 +414,7 @@ impl Phone {
             identity,
             name: name.to_string(),
             client,
-            port: desk.port(),
+            port,
         }
     }
 
@@ -456,6 +519,8 @@ fn status(error: ClientError) -> u16 {
 
 /// A phone that receives, with what its user would do.
 pub struct ReceivingPhone {
+    name: String,
+    identity: SelfSignedCert,
     pub handle: ServerHandle,
     pub events: mpsc::Receiver<ServerEventV2>,
     pub stop: oneshot::Sender<()>,
@@ -467,21 +532,36 @@ impl ReceivingPhone {
     }
 
     pub async fn on(port: u16, name: &str, pin: Option<&str>) -> Self {
-        let identity = generate_self_signed().unwrap();
+        Self::with(generate_self_signed().unwrap(), port, name, pin).await
+    }
+
+    /// Closes its application. Gives what opens it again.
+    pub async fn close(self) -> ClosedPhone {
+        let port = self.handle.port();
+        drop(self.stop);
+        self.handle.wait_stopped().await;
+        ClosedPhone {
+            port,
+            name: self.name,
+            identity: self.identity,
+        }
+    }
+
+    async fn with(identity: SelfSignedCert, port: u16, name: &str, pin: Option<&str>) -> Self {
         let (stop, stopped) = oneshot::channel();
         let (event_tx, events) = mpsc::channel(64);
         let handle = server::start_with_port(
             port,
             Some(TlsConfig {
-                cert: identity.certificate_pem,
-                private_key: identity.private_key_pem,
+                cert: identity.certificate_pem.clone(),
+                private_key: identity.private_key_pem.clone(),
             }),
             ClientInfo {
                 alias: name.to_string(),
                 version: "2.2".to_string(),
                 device_model: Some("Samsung".to_string()),
                 device_type: Some(DeviceType::Mobile),
-                token: identity.fingerprint,
+                token: identity.fingerprint.clone(),
             },
             None,
             Some(ServerConfigV2 {
@@ -495,6 +575,8 @@ impl ReceivingPhone {
         .await
         .unwrap();
         Self {
+            name: name.to_string(),
+            identity,
             handle,
             events,
             stop,
@@ -515,5 +597,87 @@ impl ReceivingPhone {
                 _ => continue,
             }
         }
+    }
+}
+
+/// A phone in a pocket: nothing listens on its port.
+pub struct ClosedPhone {
+    pub port: u16,
+    name: String,
+    identity: SelfSignedCert,
+}
+
+impl ClosedPhone {
+    pub async fn open(self) -> ReceivingPhone {
+        ReceivingPhone::with(self.identity, self.port, &self.name, None).await
+    }
+}
+
+/// The network between a computer and a device, which can be cut. What goes
+/// through it is encrypted, so it only counts the connections.
+pub struct Cable {
+    pub port: u16,
+    pub opened: Arc<AtomicUsize>,
+    state: Arc<watch::Sender<Carries>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Carries {
+    All,
+    Nothing,
+    /// Connections are taken, and nobody answers: a phone that sleeps.
+    Silence,
+}
+
+impl Cable {
+    pub async fn to(device: u16) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(watch::Sender::new(Carries::All));
+        let opened = Arc::<AtomicUsize>::default();
+        let (states, count) = (state.clone(), opened.clone());
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(carry(near, device, states.subscribe()));
+            }
+        });
+        Self {
+            port,
+            opened,
+            state,
+        }
+    }
+
+    pub fn cut(&self) {
+        self.state.send_replace(Carries::Nothing);
+    }
+
+    pub fn stall(&self) {
+        self.state.send_replace(Carries::Silence);
+    }
+
+    pub fn mend(&self) {
+        self.state.send_replace(Carries::All);
+    }
+}
+
+async fn carry(mut near: TcpStream, device: u16, mut state: watch::Receiver<Carries>) {
+    if *state.borrow() == Carries::All {
+        let Ok(mut far) = TcpStream::connect(("127.0.0.1", device)).await else {
+            return;
+        };
+        // As both ends do: without it, each small file waits for 40 ms.
+        for end in [&near, &far] {
+            end.set_nodelay(true).unwrap();
+        }
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional(&mut near, &mut far) => return,
+            _ = state.wait_for(|state| *state != Carries::All) => {}
+        }
+        // Both ends stay open as long as the silence lasts.
+        let _ = state.wait_for(|state| *state != Carries::Silence).await;
+    } else {
+        let _ = state.wait_for(|state| *state != Carries::Silence).await;
     }
 }

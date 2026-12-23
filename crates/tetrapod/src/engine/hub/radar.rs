@@ -220,6 +220,11 @@ impl Radar {
         running.is_some_and(|running| running.handle.multicast_error().is_none())
     }
 
+    /// The search that runs or ran last.
+    pub(super) fn handle(&self) -> Option<Arc<DiscoveryHandle>> {
+        self.running.as_ref().map(|running| running.handle.clone())
+    }
+
     /// The next thing it has to say. Waits for ever before the first search.
     pub(super) async fn event(&mut self) -> Option<DiscoveryEvent> {
         match &mut self.running {
@@ -610,7 +615,7 @@ impl Hub {
     pub(super) fn look_at(&mut self, typed: String) {
         let own = self.lans().next().map(|lan| lan.address);
         let address = Address::read(&typed, own, self.radar.others_port);
-        let handle = self.radar.running.as_ref().map(|one| one.handle.clone());
+        let handle = self.radar.handle();
         let round = self.radar.round;
         let notes = self.notes.clone();
         tokio::spawn(async move {
@@ -776,7 +781,7 @@ fn is_lately(when: SystemTime) -> bool {
     when.elapsed().is_ok_and(|age| age < TRIED)
 }
 
-fn channel(address: Address) -> HttpChannel {
+pub(super) fn channel(address: Address) -> HttpChannel {
     HttpChannel {
         host: address.host,
         port: address.port,

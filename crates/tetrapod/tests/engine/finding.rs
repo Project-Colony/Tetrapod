@@ -13,7 +13,7 @@ use tetrapod::computer::ThisComputer;
 use tetrapod::engine::cause::{Cause, cause};
 use tetrapod::engine::computer::Computer;
 use tetrapod::engine::network::Card;
-use tetrapod::engine::state::{Kind, Phase, Reception, Search, Standing};
+use tetrapod::engine::state::{Kind, Phase, Reception, Search, Standing, Wait};
 use tetrapod::engine::{Accept, Event, Failure, Setup, State};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -465,8 +465,7 @@ async fn trust_and_identity_survive_a_restart() {
     .await;
 
     desk.engine.send_text(peer.fingerprint, "hello".to_string());
-    let sent = desk.finished().await;
-    assert_eq!(sent.phase, Phase::Stopped(Failure::Unreachable));
+    desk.waits(Wait::Away).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

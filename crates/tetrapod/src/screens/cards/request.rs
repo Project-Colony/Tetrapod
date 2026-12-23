@@ -133,8 +133,7 @@ fn more_about<'a>(
             .into()
         });
         let others = files.len().saturating_sub(MOST_LINES) as u64;
-        let others = (others > 0)
-            .then(|| desk.below(t_with("and_others", &[("count", &wording::number(others))])));
+        let others = (others > 0).then(|| desk.below(wording::others(others)));
         let lines = Column::with_children(lines).push(others);
         let gap = look.px(3.0);
         desk.lines(lines.spacing(gap), desk.line(12.0) + gap)

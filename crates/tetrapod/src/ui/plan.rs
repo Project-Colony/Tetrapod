@@ -144,6 +144,21 @@ impl Plan {
         Point::new(self.centre.x + self.px(x), self.centre.y + self.px(y))
     }
 
+    /// Where the parcels for the device at `device` wait: on the middle ring, at
+    /// its angle. Half way, when the device is too close for that.
+    pub fn parking(&self, device: Point) -> Point {
+        let way = device - self.centre;
+        let length = way.x.hypot(way.y).max(1.0);
+        let edge = length - self.target(PROGRESS + PROGRESS_WIDTH / 2.0);
+        let ring = self.px(RINGS[1]);
+        let along = if ring + self.px(26.0) <= edge {
+            ring
+        } else {
+            f32::midpoint(self.px(RINGS[0]), edge)
+        };
+        self.centre + way * (along / length)
+    }
+
     /// The size of what the user has to hit, which does not shrink as much as
     /// the radar.
     pub fn target(&self, length: f32) -> f32 {
@@ -365,6 +380,24 @@ mod tests {
             );
             assert_eq!(seats.len(), 8);
             assert_eq!(plan.card_width(false), 250.0);
+        });
+    }
+
+    #[test]
+    fn a_parcel_waits_on_the_middle_ring_and_never_under_a_device() {
+        with_globals(|| {
+            let usual = plan(1160.0, 560.0);
+            let phone = usual.seats()[0];
+            let at = usual.parking(phone);
+            let from_centre = at.distance(usual.centre);
+            assert!((from_centre - RINGS[1]).abs() < 0.01, "{from_centre}");
+            for (width, height) in [(400.0, 700.0), (640.0, 700.0), (360.0, 320.0)] {
+                let plan = plan(width, height);
+                for seat in plan.seats() {
+                    let at = plan.parking(seat);
+                    assert!(at.distance(plan.centre) < seat.distance(plan.centre));
+                }
+            }
         });
     }
 

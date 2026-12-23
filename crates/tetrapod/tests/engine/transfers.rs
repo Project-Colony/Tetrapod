@@ -5,7 +5,7 @@ use localsend::http::server::v2::PrepareUploadDecisionV2;
 use std::collections::HashSet;
 use std::fs;
 use std::time::{Duration, SystemTime};
-use tetrapod::engine::state::{Count, Offer, Phase, Standing};
+use tetrapod::engine::state::{Count, Fate, Offer, Phase, Standing, Wait};
 use tetrapod::engine::{Accept, Event, Failure, State};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -253,11 +253,14 @@ async fn the_pin_of_the_other_device_is_asked() {
     let to = ada.meet(phone.handle.port()).await.fingerprint;
     ada.engine.send_text(to.clone(), "hello".to_string());
 
-    let pin = |wrong| move |state: &State| is_in(state, &Phase::Pin { wrong });
-    ada.until("a PIN", pin(false)).await;
+    let pin = |left| {
+        let wrong = left < 3;
+        move |state: &State| is_in(state, &Phase::Pin { wrong, left })
+    };
+    ada.until("a PIN", pin(3)).await;
     let id = ada.state.transfers[0].id;
     ada.engine.pin(id, "0000".to_string());
-    ada.until("another PIN", pin(true)).await;
+    ada.until("another PIN", pin(2)).await;
     ada.engine.pin(id, "4071".to_string());
     let (files, answer) = phone.offer().await;
     assert_eq!(files[0].preview.as_deref(), Some("hello"));
@@ -266,23 +269,30 @@ async fn the_pin_of_the_other_device_is_asked() {
         .unwrap();
     assert_eq!(ada.finished().await.phase, Phase::Done);
 
-    // Three wrong ones in a row, and the phone no longer listens.
+    // Three wrong ones in a row are the last, since the phone counts them too.
     ada.engine.dismiss(id);
     ada.until("dismissed", |state| state.transfers.is_empty())
         .await;
     ada.engine.send_text(to, "hello".to_string());
-    ada.until("a PIN", pin(false)).await;
+    ada.until("a PIN", pin(3)).await;
     let id = ada.state.transfers[0].id;
-    for _ in 0..3 {
+    for left in [3, 2, 1] {
+        ada.until("a PIN", pin(left)).await;
         ada.engine.pin(id, "0000".to_string());
-        ada.until("asked again", |state| {
-            !pin(false)(state) && !pin(true)(state)
-        })
-        .await;
-        ada.until("another PIN", pin(true)).await;
     }
-    ada.engine.pin(id, "4071".to_string());
-    assert_eq!(ada.finished().await.phase, Phase::Stopped(Failure::Blocked));
+    let stopped = ada.finished().await;
+    assert_eq!(stopped.phase, Phase::Stopped(Failure::WrongPin));
+
+    // Even the right one is not heard before its application starts again.
+    ada.engine.send_again(id);
+    ada.waits(Wait::Blocked).await;
+    let phone = phone.close().await;
+    let mut phone = phone.open().await;
+    let (_, answer) = phone.offer().await;
+    answer
+        .send(PrepareUploadDecisionV2::Accept(HashSet::new()))
+        .unwrap();
+    assert_eq!(ada.finished().await.phase, Phase::Done);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -325,7 +335,7 @@ async fn a_phone_takes_a_part_of_the_files() {
     assert_eq!(sent.bytes, Count { done: 2, total: 2 });
     assert_eq!((sent.left_there(), sent.is_whole()), (1, false));
     assert_eq!(fs::read(saved).unwrap(), b"22");
-    assert!(!ada.state.parcel.sent, "a file stayed here");
+    assert_eq!(ada.state.parcel.fate, Fate::Ready, "a file stayed here");
 
     // None of them.
     let path = ada.make(&[("a.txt", b"a")]);
@@ -335,8 +345,17 @@ async fn a_phone_takes_a_part_of_the_files() {
         .send(PrepareUploadDecisionV2::Accept(HashSet::new()))
         .unwrap();
     let sent = ada.finished().await;
-    assert_eq!(sent.phase, Phase::Stopped(Failure::NothingTaken));
-    assert!(!ada.state.parcel.sent);
+    assert_eq!((sent.phase.clone(), sent.left_there()), (Phase::Done, 1));
+    assert_eq!(sent.failures, []);
+    assert_eq!(ada.state.parcel.fate, Fate::Ready);
+
+    // The user can offer it again all the same.
+    ada.engine.send_again(sent.id);
+    let (files, answer) = phone.offer().await;
+    assert_eq!(files[0].file_name, "a.txt");
+    answer.send(PrepareUploadDecisionV2::Decline).unwrap();
+    let refused = ada.finished().await;
+    assert_eq!(refused.phase, Phase::Stopped(Failure::Refused));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -358,22 +377,20 @@ async fn sending_again_sends_the_same_files_whatever_is_ready_now() {
     let request = bob.request().await;
     assert_eq!(names_of(&request), ["photo.jpg"]);
     bob.engine.accept(request.id, false, None);
-    assert_eq!(ada.finished().await.phase, Phase::Done);
-    ada.until("the first one is gone", |state| {
-        state.transfers.iter().all(|one| one.id != refused.id)
-    })
-    .await;
-    assert!(!ada.state.parcel.sent, "the payslip is still here");
+    let sent = ada.finished().await;
+    assert_eq!((sent.id, sent.phase), (refused.id, Phase::Done));
+    assert_eq!(ada.state.parcel.fate, Fate::Ready, "the payslip is here");
     assert_eq!(ada.state.parcel.items[0].path, payslip);
 
     // What arrived is marked, and the next file begins another parcel.
     ada.engine.send(to);
     let request = bob.request().await;
     bob.engine.accept(request.id, false, None);
-    ada.until("sent", |state| state.parcel.sent).await;
+    ada.until("sent", |state| state.parcel.fate == Fate::Sent)
+        .await;
     let next = ada.make(&[("next.txt", b"next")]);
     ada.engine.add(vec![next.clone()]);
-    ada.until("another parcel", |state| !state.parcel.sent)
+    ada.until("another parcel", |state| state.parcel.fate == Fate::Ready)
         .await;
     assert_eq!(ada.state.parcel.items.len(), 1);
     assert_eq!(ada.state.parcel.items[0].path, next);

@@ -345,6 +345,9 @@ impl Hub {
             failures: Vec::new(),
             folder: Some(landing.folder().into()),
             received: Vec::new(),
+            renewed: Vec::new(),
+            kept_until: None,
+            ticket: None,
         });
         self.receiving.push(Receiving {
             id,

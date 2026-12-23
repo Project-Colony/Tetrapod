@@ -18,9 +18,9 @@ pub fn explain(failure: &Failure) -> String {
         Failure::NotEncrypted => plain("failure_not_encrypted"),
         Failure::Refused => plain("failure_refused"),
         Failure::Busy => plain("failure_busy"),
+        Failure::WrongPin => plain("failure_wrong_pin"),
         Failure::Blocked => plain("failure_blocked"),
         Failure::NoAnswer => plain("failure_no_answer"),
-        Failure::NothingTaken => plain("failure_nothing_taken"),
         Failure::Unexpected { status } => {
             t_with("failure_unexpected", &[("status", &status.to_string())])
         }
@@ -60,6 +60,9 @@ pub fn explain(failure: &Failure) -> String {
         }
         Failure::KnownDamaged { path } => {
             t_with("failure_known_damaged", &[("path", &shown(path))])
+        }
+        Failure::ParcelDamaged { path } => {
+            t_with("failure_parcel_damaged", &[("path", &shown(path))])
         }
         Failure::Storage { path, detail } => t_with(
             "failure_storage",
@@ -121,6 +124,65 @@ pub fn files(count: u64) -> String {
 
 pub fn files_sent(count: u64) -> String {
     counted("files_sent_one", "files_sent_many", count)
+}
+
+/// What a list that was cut leaves out.
+pub fn others(count: u64) -> String {
+    counted("others_one", "others_many", count)
+}
+
+pub fn files_parked(count: u64) -> String {
+    t_with("files_parked", &[("count", &number(count))])
+}
+
+pub fn parcels_waiting(count: u64) -> String {
+    counted("parcels_waiting_one", "parcels_waiting_many", count)
+}
+
+pub fn picked(count: u64) -> String {
+    counted("picked_one", "picked_many", count)
+}
+
+pub fn retry(count: u64) -> String {
+    counted("retry_one", "retry_many", count)
+}
+
+pub fn wrong_pin(left: u8) -> String {
+    counted("pin_wrong_one", "pin_wrong_many", u64::from(left))
+}
+
+pub fn forget_waiting(count: u64) -> String {
+    counted("forget_waiting_one", "forget_waiting_many", count)
+}
+
+/// How long a parcel still waits before the user is asked.
+pub fn kept_for(left: Duration) -> String {
+    let days = left.as_secs().div_ceil(86_400);
+    counted("kept_one", "kept_many", days)
+}
+
+/// "5 fichiers sur 12".
+pub fn arrived(done: u64, total: u64) -> String {
+    let total = number(total);
+    let count = number(done);
+    let is_one = done == 1 || (done == 0 && locale() == Locale::Fr);
+    let key = if is_one {
+        "arrived_one"
+    } else {
+        "arrived_many"
+    };
+    t_with(key, &[("done", &count), ("total", &total)])
+}
+
+/// The first names of a list, and how many others there are.
+pub fn some_of(names: &[String]) -> String {
+    const MOST: usize = 3;
+    let shown = names.iter().take(MOST).cloned().collect::<Vec<_>>();
+    let shown = shown.join(", ");
+    match names.len().saturating_sub(MOST) as u64 {
+        0 => shown,
+        rest => format!("{shown} {}", others(rest)),
+    }
 }
 
 pub fn left_there(count: u64) -> String {

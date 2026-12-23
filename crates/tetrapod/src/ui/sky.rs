@@ -36,6 +36,10 @@ pub enum Travel {
     Moving,
     /// It stopped before the end.
     Broken,
+    /// A parcel waits on the middle ring.
+    Parked,
+    /// The same, after a part of it arrived.
+    Cut,
 }
 
 pub struct Sky {
@@ -109,6 +113,18 @@ impl Sky {
                 // Some themes have an accent close to the colour of errors.
                 let end = at(stop + 14.0 * scale);
                 shapes::cross(frame, end, look.error, 6.0 * scale, 3.0 * scale);
+            }
+            Travel::Parked | Travel::Cut => {
+                let color = mix(look.ground, look.accent, 0.55);
+                let middle = self.plan.parking(trip.device);
+                let middle = middle.distance(self.plan.centre);
+                let side = 22.0 * scale;
+                shapes::road(frame, at(from), at((middle - side).max(from)), color, scale);
+                // What arrived is on the other side of the gap.
+                if trip.state == Travel::Cut {
+                    let start = (middle + 2.0 * side).min(to);
+                    shapes::road(frame, at(start), at(to), color, scale);
+                }
             }
             Travel::Moving => {
                 shapes::road(frame, at(from), at(to), look.accent, scale);

@@ -9,8 +9,8 @@ use super::{App, Edit, Knock, Message, Panel};
 use crate::engine::address::Address;
 use crate::engine::link::Link;
 use crate::engine::state::{
-    Count, Direction, Kind, LeftOut, Offer, Peer, Phase, Reception, Request, Search, Standing,
-    State, Transfer, Tunnel, Unencrypted, WhyLeftOut,
+    Count, Direction, Fate, Kind, LeftOut, Offer, Peer, Phase, Reception, Request, Search,
+    Standing, State, Transfer, Tunnel, Unencrypted, Wait, WhyLeftOut,
 };
 use crate::engine::{Event, Failure, Update, firewall};
 use crate::i18n::{Locale, set_locale};
@@ -458,8 +458,17 @@ fn shots_of_the_transfers() {
             ..of(Phase::Asking)
         };
         shot(app(during(asking)), "waiting-for-an-answer");
-        shot(app(during(of(Phase::Pin { wrong: false }))), "card-pin");
-        let mut wrong = app(during(of(Phase::Pin { wrong: true })));
+        shot(
+            app(during(of(Phase::Pin {
+                wrong: false,
+                left: 3,
+            }))),
+            "card-pin",
+        );
+        let mut wrong = app(during(of(Phase::Pin {
+            wrong: true,
+            left: 2,
+        })));
         wrong.pin = "1234".to_string();
         shot(wrong, "card-pin-wrong");
         let silent = Transfer {
@@ -477,7 +486,7 @@ fn shots_of_the_transfers() {
             ..of(Phase::Done)
         };
         let mut sent = during(done);
-        sent.parcel.sent = true;
+        sent.parcel.fate = Fate::Sent;
         shot(app(sent.clone()), "sent");
         let laptop = Panel::Device(demo::fingerprint(LAPTOP));
         shot(opened(sent, laptop), "card-send-again");
@@ -487,10 +496,51 @@ fn shots_of_the_transfers() {
         };
         shot(app(during(chosen)), "sent-partly");
         let nothing = Transfer {
+            files: Count { done: 0, total: 12 },
             bytes: Count::default(),
-            ..of(Phase::Stopped(Failure::NothingTaken))
+            ..of(Phase::Done)
         };
         shot(app(during(nothing)), "nothing-taken");
+        let failures = |count: usize| -> Vec<_> {
+            let whys = [Failure::Changed, Failure::Vanished, Failure::NotSaved];
+            let failures = (0..count).map(|number| crate::engine::state::FailedFile {
+                name: format!("Vacances/IMG_{:04}.jpg", 400 + number),
+                why: whys[number % 3].clone(),
+            });
+            failures.collect()
+        };
+        let failed = Transfer {
+            files: Count {
+                done: 305,
+                total: 312,
+            },
+            failures: failures(7),
+            renewed: vec!["Vacances/plan.pdf".to_string()],
+            ..of(Phase::Done)
+        };
+        shot(app(during(failed)), "sent-failures");
+        let renewed = Transfer {
+            files: Count {
+                done: 12,
+                total: 12,
+            },
+            renewed: ["plan.pdf", "liste.txt", "notes.odt", "carte.png"]
+                .map(String::from)
+                .into(),
+            ..of(Phase::Done)
+        };
+        shot(app(during(renewed)), "sent-renewed");
+        let gone = Transfer {
+            files: Count { done: 0, total: 7 },
+            failures: failures(7),
+            ..of(Phase::Stopped(Failure::Vanished))
+        };
+        shot(app(during(gone)), "not-sent-failures");
+        let busy = Transfer {
+            files: Count { done: 5, total: 12 },
+            ..of(Phase::Stopped(Failure::Busy))
+        };
+        shot(app(during(busy)), "given-up");
         let nobody = Transfer {
             bytes: Count { done: 0, total: 9 },
             ..of(Phase::Stopped(Failure::NoAnswer))
@@ -532,6 +582,148 @@ fn shots_of_the_transfers() {
         let mut several = during(partly);
         several.transfers.push(demo::received());
         shot(app(several), "received-partly");
+    });
+}
+
+/// What waits for the phone, `kept` for four more days.
+fn waiting(wait: Wait, done: u64, away: bool) -> State {
+    let has_begun = done > 0;
+    let mut state = loaded();
+    state.parcel.fate = Fate::Parked;
+    state.devices[0].here = !away;
+    state.devices[0].last_seen = demo::now() - Duration::from_secs(7_300);
+    state.transfers = vec![Transfer {
+        phase: Phase::Waiting(wait),
+        files: Count { done, total: 12 },
+        bytes: Count {
+            done: if has_begun { 39_700_000 } else { 0 },
+            total: 64_000_000,
+        },
+        speed: None,
+        kept_until: Some(demo::now() + Duration::from_secs(4 * 86_400 - 60)),
+        ..demo::sending()
+    }];
+    state
+}
+
+#[test]
+fn shots_of_what_waits() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let phone = || Panel::Device(demo::fingerprint(PHONE));
+        let away = waiting(Wait::Away, 0, true);
+        shot(app(away.clone()), "waiting-away");
+        shot(opened(away.clone(), phone()), "waiting-away-card");
+        let mut several = away.clone();
+        several.transfers.push(Transfer {
+            id: 11,
+            title: "Lettre au syndic.pdf".to_string(),
+            files: Count { done: 0, total: 1 },
+            bytes: Count {
+                done: 0,
+                total: 210_000,
+            },
+            ..several.transfers[0].clone()
+        });
+        several.transfers.push(Transfer {
+            id: 12,
+            text: Some("https://example.org".into()),
+            ..several.transfers[1].clone()
+        });
+        shot(app(several.clone()), "waiting-several");
+        shot(opened(several, phone()), "waiting-several-card");
+        let mut text = away.clone();
+        text.transfers[0].text = Some("https://example.org".into());
+        shot(opened(text.clone(), phone()), "waiting-text-card");
+        shot(opened(text, Panel::Quit), "waiting-text-quit");
+
+        let cut = waiting(Wait::Cut, 5, true);
+        shot(app(cut.clone()), "waiting-cut");
+        shot(opened(cut, phone()), "waiting-cut-card");
+        for (wait, name) in [
+            (Wait::Busy, "waiting-busy"),
+            (Wait::Turn, "waiting-turn"),
+            (Wait::Blocked, "waiting-blocked"),
+        ] {
+            shot(opened(waiting(wait, 0, false), phone()), name);
+        }
+        let stuck = waiting(Wait::Stuck, 5, false);
+        shot(app(stuck.clone()), "waiting-stuck");
+        shot(opened(stuck, phone()), "waiting-stuck-card");
+        shot(app(waiting(Wait::Outdated, 0, true)), "waiting-outdated");
+
+        let mut driver = Driver::new(app(away.clone()));
+        let parked = crate::screens::devices::waiting(&demo::fingerprint(PHONE));
+        driver.focus(&parked);
+        save(&mut driver, "waiting-focus");
+        let forget = [
+            Message::Open(phone()),
+            Message::AllLinks,
+            Message::Forget(demo::fingerprint(PHONE)),
+        ];
+        shot(with(app(away.clone()), forget), "waiting-forget");
+        for (width, height) in [(400.0, 700.0), (1920.0, 1080.0), (640.0, 700.0)] {
+            let app = sized(app(waiting(Wait::Cut, 5, true)), width, height);
+            shot(app, &format!("waiting-{width}x{height}"));
+        }
+        theme("parchment", "light");
+        shot(app(waiting(Wait::Cut, 5, true)), "waiting-parchment");
+        theme("stellar_blade", "kaya");
+        set_locale(Locale::En);
+        shot(
+            opened(waiting(Wait::Cut, 5, true), phone()),
+            "waiting-english",
+        );
+    });
+}
+
+#[test]
+fn shots_of_several_devices() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let mut state = loaded();
+        state.devices.push(demo::device(4));
+        let picking = |state: State| {
+            let mut app = app(state);
+            app.picked = vec![demo::fingerprint(PHONE), demo::fingerprint(LAPTOP)];
+            app
+        };
+        shot(picking(state.clone()), "picked");
+        let mut driver = Driver::new(picking(state.clone()));
+        driver.point_at(356.0, 178.0);
+        save(&mut driver, "picked-hover");
+        let mut nothing = state.clone();
+        nothing.parcel = Default::default();
+        shot(picking(nothing), "picked-nothing");
+        let mut away = state.clone();
+        away.devices[1].here = false;
+        let mut driver = Driver::new(app(away));
+        driver.point_at(356.0, 178.0);
+        save(&mut driver, "hover-away");
+        // Two leave, the third one waits for its turn.
+        state.transfers = [(PHONE, Phase::Moving), (LAPTOP, Phase::Asking)]
+            .into_iter()
+            .chain([(4, Phase::Waiting(Wait::Turn))])
+            .enumerate()
+            .map(|(id, (number, phase))| {
+                let done = if phase == Phase::Moving {
+                    39_700_000
+                } else {
+                    0
+                };
+                Transfer {
+                    id: id as u64,
+                    peer: demo::peer(number),
+                    phase,
+                    bytes: Count {
+                        done,
+                        total: 64_000_000,
+                    },
+                    ..demo::sending()
+                }
+            })
+            .collect();
+        shot(app(state), "three-at-once");
     });
 }
 

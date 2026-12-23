@@ -7,7 +7,7 @@ mod firewalld;
 #[cfg(target_os = "linux")]
 mod logind;
 
-use crate::engine::computer::Computer;
+use crate::engine::computer::{Awake, Computer};
 use crate::engine::network::{self, Card};
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
@@ -39,6 +39,16 @@ impl Computer for ThisComputer {
     #[cfg(not(target_os = "linux"))]
     fn wakes(&self) -> BoxStream<'static, ()> {
         Box::pin(futures_util::stream::pending())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stay_awake(&self) -> BoxFuture<'static, Option<Awake>> {
+        Box::pin(logind::stay_awake())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn stay_awake(&self) -> BoxFuture<'static, Option<Awake>> {
+        Box::pin(std::future::ready(None))
     }
 
     fn downloads(&self) -> PathBuf {

@@ -7,7 +7,9 @@ use super::{App, Card, Edit, Knock, LOOK_AROUND, Message, Page, Panel, Spot, TRY
 use crate::desktop::clipboard::Copied;
 use crate::desktop::files::Picked;
 use crate::desktop::{About, Choice, Desk, Order, Said};
-use crate::engine::state::{Count, Offer, Phase, Reception, Request, Standing, State, Transfer};
+use crate::engine::state::{
+    Count, Fate, Offer, Phase, Reception, Request, Standing, State, Transfer, Wait,
+};
 use crate::engine::{Accept, Command, Door, Engine, Event, Failure, Update};
 use crate::i18n::{Locale, set_locale, t};
 use crate::preferences::{self, OnClose};
@@ -110,18 +112,19 @@ fn a_click_sends_to_a_known_device_and_asks_about_the_others() {
         assert_eq!(bench.asked(), []);
         assert_eq!(bench.app().panel, Some(Panel::Device(fingerprint(PHONE))));
 
-        // One that is not there, or that takes the name of another, gets
-        // nothing from a single click.
-        for change in [
-            |state: &mut State| state.devices[0].here = false,
-            |state: &mut State| state.devices[0].standing = Standing::Impostor { known_as: None },
-        ] {
-            let mut state = loaded();
-            change(&mut state);
-            let mut bench = Bench::new(state);
-            bench.click_device(PHONE);
-            assert_eq!(bench.asked(), []);
-        }
+        // One that takes the name of another gets nothing from a single click.
+        let mut state = loaded();
+        state.devices[0].standing = Standing::Impostor { known_as: None };
+        let mut bench = Bench::new(state);
+        bench.click_device(PHONE);
+        assert_eq!(bench.asked(), []);
+
+        // One that is away gets it when it is back.
+        let mut state = loaded();
+        state.devices[0].here = false;
+        let mut bench = Bench::new(state);
+        bench.click_device(PHONE);
+        assert_eq!(bench.asked(), [Command::Send(fingerprint(PHONE))]);
 
         // During a transfer, the click leads to the button that stops it.
         let mut running = loaded();
@@ -283,7 +286,7 @@ fn escape_closes_one_thing_at_a_time_and_never_answers() {
 fn what_was_sent_does_not_go_twice_by_one_click() {
     with_globals(|| {
         let mut state = loaded();
-        state.parcel.sent = true;
+        state.parcel.fate = Fate::Sent;
         let mut bench = Bench::new(state);
         bench.click_device(LAPTOP);
         assert_eq!(bench.asked(), [], "someone who only looks");
@@ -341,8 +344,9 @@ fn only_what_went_through_is_told_as_sent() {
                 "envoyé, 3 sur 12".to_string()
             )
         );
-        let (title, _) = tell(0, Phase::Stopped(Failure::NothingTaken));
-        assert_eq!(title, "12 fichiers\u{a0}: pas envoyé à Téléphone");
+        let (title, caption) = tell(0, Phase::Done);
+        assert_eq!(title, "Téléphone n’a rien pris");
+        assert_eq!(caption, "n’a rien pris");
     });
 }
 
@@ -377,6 +381,7 @@ fn a_text_goes_to_the_device_that_is_pressed_and_is_kept_until_it_is_sent() {
         );
         assert!(bench.app().has_draft(), "it has not arrived yet");
         let arrived = Event::Finished(Transfer {
+            files: Count { done: 1, total: 1 },
             text: Some(text.as_str().into()),
             phase: Phase::Done,
             ..demo::sending()
@@ -431,7 +436,10 @@ fn preferences_hide_nothing_that_waits_and_answer_nothing() {
         });
         bench.state(State {
             transfers: vec![Transfer {
-                phase: Phase::Pin { wrong: false },
+                phase: Phase::Pin {
+                    wrong: false,
+                    left: 3,
+                },
                 ..demo::sending()
             }],
             ..demo::calm()
@@ -614,8 +622,21 @@ fn no_caption_of_the_design_is_cut() {
         let transfers = [
             of(Phase::Preparing, 0),
             of(Phase::Asking, 0),
-            of(Phase::Pin { wrong: false }, 0),
+            of(
+                Phase::Pin {
+                    wrong: false,
+                    left: 3,
+                },
+                0,
+            ),
             of(Phase::Moving, 39_700_000),
+            of(Phase::Waiting(Wait::Turn), 0),
+            of(Phase::Waiting(Wait::Away), 0),
+            of(Phase::Waiting(Wait::Cut), 39_700_000),
+            of(Phase::Waiting(Wait::Busy), 0),
+            of(Phase::Waiting(Wait::Stuck), 39_700_000),
+            of(Phase::Waiting(Wait::Blocked), 0),
+            of(Phase::Waiting(Wait::Outdated), 0),
             of(Phase::Done, 64_000_000),
             of(Phase::Stopped(Failure::Refused), 0),
             of(Phase::Stopped(Failure::Cut), 0),
@@ -685,7 +706,10 @@ fn control_enter_sends_the_text_when_there_is_one_choice() {
 fn a_pin_is_asked_and_sent_once() {
     with_globals(|| {
         let waits = Transfer {
-            phase: Phase::Pin { wrong: false },
+            phase: Phase::Pin {
+                wrong: false,
+                left: 3,
+            },
             ..demo::sending()
         };
         let id = waits.id;
@@ -998,5 +1022,188 @@ fn files_dropped_on_the_window_are_added() {
         ));
         assert!(!bench.app().dragging);
         assert_eq!(bench.asked(), [Command::Add(vec![file])]);
+    });
+}
+
+/// Something that waits for the phone.
+fn waits(wait: Wait) -> Transfer {
+    Transfer {
+        phase: Phase::Waiting(wait),
+        files: Count { done: 0, total: 12 },
+        bytes: Count {
+            done: 0,
+            total: 64_000_000,
+        },
+        speed: None,
+        ..demo::sending()
+    }
+}
+
+#[test]
+fn shift_picks_several_devices_and_one_press_sends_to_all() {
+    with_globals(|| {
+        let mut bench = Bench::new(loaded());
+        let shift = |on: bool| {
+            let modifiers = if on {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::empty()
+            };
+            Message::Key(iced::keyboard::Event::ModifiersChanged(modifiers))
+        };
+        bench.update(shift(true));
+        bench.click_device(PHONE);
+        bench.click_device(LAPTOP);
+        bench.click_device(LAPTOP);
+        assert_eq!(bench.asked(), []);
+        assert_eq!(
+            bench.app().picked,
+            [fingerprint(PHONE)],
+            "a second one lets go"
+        );
+        // The keyboard as well.
+        let laptop = control(&Spot::Device(fingerprint(LAPTOP)));
+        bench.driver.focus(&laptop);
+        bench.named(Named::Enter, Modifiers::SHIFT);
+        // Who an unknown one is has to be looked at first.
+        bench.click_device(TABLET);
+        assert_eq!(bench.app().panel, Some(Panel::Device(fingerprint(TABLET))));
+        bench.update(Message::ClosePanel);
+        bench.update(shift(false));
+        assert_eq!(bench.asked(), []);
+
+        // A click on another one is for that one alone, and Escape lets go.
+        let picked = bench.app().picked.clone();
+        assert_eq!(picked, [fingerprint(PHONE), fingerprint(LAPTOP)]);
+        bench.named(Named::Escape, Modifiers::empty());
+        assert_eq!(bench.app().picked, []);
+        bench.driver.app.picked = picked.clone();
+        bench.click_device(PHONE);
+        let to_both = [
+            Command::Send(fingerprint(PHONE)),
+            Command::Send(fingerprint(LAPTOP)),
+        ];
+        assert_eq!(bench.asked(), to_both);
+        assert_eq!(bench.app().picked, []);
+
+        // One that is no longer trusted is let go.
+        bench.driver.app.picked = picked;
+        let mut state = loaded();
+        state.devices[1].standing = Standing::Impostor { known_as: None };
+        bench.state(state);
+        assert_eq!(bench.app().picked, [fingerprint(PHONE)]);
+    });
+}
+
+#[test]
+fn a_parcel_that_waits_is_explained_where_it_is() {
+    with_globals(|| {
+        let mut state = loaded();
+        state.parcel.fate = Fate::Parked;
+        state.devices[0].here = false;
+        state.transfers = vec![waits(Wait::Away)];
+        let mut bench = Bench::new(state.clone());
+        let phone = fingerprint(PHONE);
+        bench
+            .driver
+            .click_on(&crate::screens::devices::waiting(&phone));
+        assert_eq!(bench.app().panel, Some(Panel::Device(phone.clone())));
+        bench.driver.click_on(super::CARD);
+        assert_eq!(bench.asked(), [Command::Hurry(demo::sending().id)]);
+        // What waits already does not leave twice by one click.
+        bench.update(Message::ClosePanel);
+        bench.click_device(PHONE);
+        assert_eq!(bench.asked(), []);
+
+        // Other files can wait beside it.
+        state.parcel.fate = Fate::Ready;
+        bench.state(state);
+        bench.update(Message::ClosePanel);
+        bench.click_device(PHONE);
+        assert_eq!(bench.asked(), [Command::Send(phone)]);
+    });
+}
+
+#[test]
+fn a_text_that_waits_is_neither_lost_nor_sent_twice() {
+    with_globals(|| {
+        let mut bench = Bench::new(demo::calm());
+        bench.driver.app.draft = text_editor::Content::with_text("See you at 8");
+        let text = bench.app().draft.text();
+        let mut state = demo::calm();
+        state.transfers = vec![Transfer {
+            text: Some(text.as_str().into()),
+            ..waits(Wait::Away)
+        }];
+        bench.state(state.clone());
+        assert!(!bench.app().has_draft(), "it is on the ring");
+
+        // It exists nowhere else, so the program asks before it ends.
+        bench.update(Message::Quit);
+        assert_eq!(bench.app().panel, Some(Panel::Quit));
+        assert!(bench.app().engine.is_some());
+        let _ = bench.asked();
+        let id = demo::sending().id;
+        bench.update(Message::CancelTransfer(id));
+        assert_eq!(bench.asked(), [Command::Cancel(id)]);
+        assert_eq!(bench.app().draft.text(), text, "back where it was written");
+
+        // Files are on the disk: no question for them.
+        state.transfers = vec![waits(Wait::Away)];
+        bench.state(state);
+        bench.update(Message::ClosePanel);
+        bench.update(Message::Quit);
+        assert!(bench.app().engine.is_none());
+    });
+}
+
+#[test]
+fn a_parcel_that_waited_for_a_week_asks_once() {
+    with_globals(|| {
+        let old = waits(Wait::Outdated);
+        let mut bench = Bench::new(demo::calm());
+        bench.driver.app.focused = false;
+        bench.event(Event::Outdated(old.clone()));
+        bench.state(State {
+            transfers: vec![old.clone()],
+            ..demo::calm()
+        });
+        let told = bench.told();
+        let [Order::Show(notice)] = told.as_slice() else {
+            panic!("one notification, not {told:?}");
+        };
+        let choices: Vec<_> = notice.choices.iter().map(|(choice, _)| *choice).collect();
+        assert_eq!(choices, [Choice::Keep(old.id), Choice::Drop(old.id)]);
+        assert!(matches!(bench.app().cards()[..], [Card::Outdated(_)]));
+        bench.driver.click_on(super::CARD);
+        assert_eq!(bench.asked(), [Command::Keep(old.id)]);
+        bench.state(State {
+            transfers: vec![waits(Wait::Away)],
+            ..demo::calm()
+        });
+        let about = About::Transfer(old.id);
+        assert_eq!(bench.told(), [Order::TakeBack(about)]);
+    });
+}
+
+#[test]
+fn one_button_tries_again_all_that_failed() {
+    with_globals(|| {
+        let failed = |number: u8| crate::engine::state::FailedFile {
+            name: format!("{number}.jpg"),
+            why: Failure::Changed,
+        };
+        let partly = Transfer {
+            phase: Phase::Done,
+            files: Count { done: 5, total: 12 },
+            failures: (0..7).map(failed).collect(),
+            ..demo::sending()
+        };
+        let mut state = demo::calm();
+        state.transfers = vec![partly];
+        let mut bench = Bench::new(state);
+        assert_eq!(crate::wording::retry(7), "Réessayer ces 7 fichiers");
+        bench.driver.click_on(super::CARD);
+        assert_eq!(bench.asked(), [Command::SendAgain(demo::sending().id)]);
     });
 }

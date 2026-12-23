@@ -32,7 +32,11 @@ impl App {
         match event {
             window::Event::Opened { size, .. } | window::Event::Resized(size) => self.size = size,
             window::Event::Focused => self.focused = true,
-            window::Event::Unfocused => self.focused = false,
+            window::Event::Unfocused => {
+                self.focused = false;
+                // Its release is told to another window.
+                self.shift = false;
+            }
             window::Event::CloseRequested => return self.leave(),
             window::Event::Closed => {
                 self.window = None;
@@ -123,9 +127,11 @@ impl App {
         self.window.take().map_or(Task::none(), window::close)
     }
 
-    /// Quits, after a question when a transfer would stop.
+    /// Quits, after a question when something would stop or be lost. The files
+    /// that wait are on the disk and leave another day.
     pub(super) fn quit(&mut self) -> Task<Message> {
-        if self.state.transfers.iter().any(|one| !one.is_over()) {
+        let mut transfers = self.state.transfers.iter();
+        if transfers.any(|one| one.is_running() || (one.wait().is_some() && one.text.is_some())) {
             let open = self.open(Panel::Quit);
             return Task::batch([self.come_forward(), open]);
         }

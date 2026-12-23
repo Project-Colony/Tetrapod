@@ -4,7 +4,7 @@
 use crate::app::{App, Card, Edit, Message, Panel};
 use crate::engine::Door;
 use crate::engine::cause::{Cause, cause};
-use crate::engine::state::{Phase, Reception, Request, Search, Standing, Tunnel};
+use crate::engine::state::{Fate, Phase, Reception, Request, Search, Standing, Tunnel, Wait};
 use crate::i18n::{t, t_with};
 use crate::screens::cards::needs_room;
 use crate::ui::controls::{link, words};
@@ -124,7 +124,7 @@ pub fn behind_page<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
     let cards = app.cards();
     let (text, key) = cards.iter().find_map(|card| match card {
         Card::Request(request) => Some((asks(request), "request_show")),
-        Card::Pin { transfer, .. } => {
+        Card::Pin(transfer) => {
             let name = [("name", transfer.peer.name.as_str())];
             let text = Line::new(Tone::Warning, t_with("pin_asked", &name));
             Some((text, "pin_type"))
@@ -133,7 +133,7 @@ pub fn behind_page<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
             let name = [("name", letter.from.name.as_str())];
             Some((Line::new(Tone::Plain, t_with("text_from", &name)), "read"))
         }
-        Card::Panel(_) | Card::Result(_) => None,
+        Card::Panel(_) | Card::Result(_) | Card::Outdated(_) => None,
     })?;
     let shown = text.link(key, Message::TogglePreferences);
     Some(line(look, shown, Length::Fill).into())
@@ -141,6 +141,39 @@ pub fn behind_page<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
 
 fn anyone_is_here(app: &App) -> bool {
     app.state.devices.iter().any(|device| device.here)
+}
+
+/// The devices picked with Shift, and what is sent to all of them.
+fn picked(app: &App) -> Option<Line> {
+    let count = app.picked.len() as u64;
+    if count == 0 {
+        return None;
+    }
+    let line = Line::new(Tone::Plain, wording::picked(count));
+    Some(if app.is_writing() {
+        line.link("send_text_all", Message::SendToAll)
+    } else if app.has_something() {
+        let files = wording::files(app.state.parcel.files());
+        line.link_named(
+            t_with("send_files", &[("files", &files)]),
+            Message::SendToAll,
+        )
+    } else {
+        Line::new(line.tone, format!("{}. {}", line.text, t("picked_nothing")))
+    })
+}
+
+/// A parcel that leaves only if the user does something on the other device.
+fn stuck(app: &App) -> Option<Line> {
+    let mut transfers = app.state.transfers.iter();
+    let (parcel, key) = transfers.find_map(|one| match one.wait()? {
+        Wait::Stuck => Some((one, "stuck_line")),
+        Wait::Blocked => Some((one, "blocked_line")),
+        _ => None,
+    })?;
+    let name = [("name", parcel.peer.name.as_str())];
+    let see = Message::Open(Panel::Device(parcel.peer.fingerprint.clone()));
+    Some(Line::new(Tone::Warning, t_with(key, &name)).link("see_why", see))
 }
 
 /// What the user can do now.
@@ -160,15 +193,27 @@ fn hint(app: &App) -> Line {
     if state.search == Search::Calling && !anyone_is_here(app) {
         return plain("searching");
     }
+    if let Some(line) = picked(app).or_else(|| stuck(app)) {
+        return line;
+    }
     if app.is_writing() {
         return plain("hint_text");
     }
-    if let Some(running) = state.transfers.iter().find(|one| !one.is_over()) {
+    if let Some(running) = state.transfers.iter().find(|one| one.is_running()) {
         let name = [("name", running.peer.name.as_str())];
         return Line::new(Tone::Plain, t_with("hint_follow", &name));
     }
-    if app.has_files() && !state.parcel.sent {
+    if app.has_files() && state.parcel.fate == Fate::Ready {
         return plain("hint_send");
+    }
+    let waiting = state.transfers.iter().find_map(|one| match one.wait()? {
+        Wait::Away => Some((one, "hint_parked")),
+        Wait::Cut => Some((one, "hint_rest")),
+        _ => None,
+    });
+    if let Some((parcel, key)) = waiting {
+        let name = [("name", parcel.peer.name.as_str())];
+        return Line::new(Tone::Plain, t_with(key, &name));
     }
     plain(if app.can_drop {
         "hint_drop"
@@ -207,6 +252,12 @@ fn aside(app: &App) -> Option<Line> {
     if let Some(cause) = cause(state) {
         return Some(told(app, cause));
     }
+    let known = state.devices.iter();
+    let known = known.filter(|device| matches!(device.standing, Standing::Known(_)));
+    let can_pick = app.has_something() && app.picked.is_empty() && known.count() > 1;
+    if can_pick && app.panel.is_none() && state.transfers.is_empty() {
+        return Some(Line::new(Tone::Plain, t("hint_several")));
+    }
     // Said before the first try, which would do nothing.
     let is_idle = state.parcel.items.is_empty() && state.transfers.is_empty();
     (!app.can_drop && is_idle && !needs_room(app)).then(|| Line::new(Tone::Plain, t("no_drop")))
@@ -231,6 +282,11 @@ pub fn summary(app: &App) -> String {
     }
     if let Some(trouble) = trouble(app) {
         return trouble.text;
+    }
+    let waiting = app.state.transfers.iter();
+    let waiting = waiting.filter(|one| one.wait().is_some()).count() as u64;
+    if waiting > 0 {
+        return wording::parcels_waiting(waiting);
     }
     t(match app.prefs.transfers.door {
         Door::Everyone => "tray_ready",

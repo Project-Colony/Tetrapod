@@ -4,9 +4,8 @@
 use crate::desk::Desk;
 use std::fs;
 use std::process::{Child, Command, Stdio};
-use tetrapod::engine::USUAL_PORT;
-use tetrapod::engine::Yes;
-use tetrapod::engine::state::{Offer, Phase};
+use tetrapod::engine::state::{Here, Offer, Phase};
+use tetrapod::engine::{Completes, Event, USUAL_PORT, Yes};
 
 /// The command line on a terminal of its own, with its files in `desk`.
 fn localsend(desk: &Desk, arguments: &str) -> Child {
@@ -42,9 +41,37 @@ async fn localsend_sends_to_tetrapod() {
         &desk,
         "--alias Cli --port 53318 send --to 127.0.0.1 --text hello",
     );
+    let read = desk.event(|event| match event {
+        Event::Text { text, .. } => Some(text.to_string()),
+        _ => None,
+    });
+    assert_eq!(read.await, "hello", "known by now");
+    assert!(cli.wait().unwrap().success());
+
+    // The same folder once more, and one photo that was not there.
+    desk.make(&[("Camera/3.jpg", b"three")]);
+    let mut cli = localsend(
+        &desk,
+        &format!("--alias Cli --port 53318 send --to 127.0.0.1 {folder}"),
+    );
     let request = desk.request().await;
-    assert_eq!(request.offer, Offer::Text("hello".into()));
-    desk.engine.accept(request.id, Yes::default());
+    let Offer::Files { files, old, .. } = &request.offer else {
+        panic!("{request:?}")
+    };
+    println!("{files:?}");
+    let new: Vec<_> = files.iter().filter(|one| one.here == Here::New).collect();
+    assert_eq!((new.len(), new[0].name.as_str()), (1, "Camera/3.jpg"));
+    assert_eq!(old[0].name, "Camera");
+    let yes = Yes {
+        completes: Some(Completes::Once),
+        ..Yes::default()
+    };
+    desk.engine.accept(request.id, yes);
+    assert_eq!(desk.finished().await.files.done, 1);
+    assert_eq!(
+        desk.received(),
+        ["Camera/1.jpg", "Camera/3.jpg", "Camera/trip/2.jpg"]
+    );
     assert!(cli.wait().unwrap().success());
 }
 

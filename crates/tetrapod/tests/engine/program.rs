@@ -129,7 +129,12 @@ async fn each_end_of_a_send_has_its_code() {
     assert_eq!(said, "2 files sent to Bob\n");
     assert_eq!(bob.received(), ["a.txt", "b.txt"]);
 
-    let sending = home.start(&["send", "--to", "Bob"], &[&a]);
+    // Bob has it: nobody is asked.
+    let (code, said) = home.run(&["send", "--to", "Bob"], &[&a]).await;
+    assert_eq!(code, 0, "{said}");
+
+    let c = home.file("c.txt", "c");
+    let sending = home.start(&["send", "--to", "Bob"], &[&c]);
     let request = bob.request().await;
     bob.engine.refuse(request.id);
     let (code, said) = end_of(sending).await;

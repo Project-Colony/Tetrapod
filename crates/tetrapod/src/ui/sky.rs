@@ -8,7 +8,7 @@ use colony_ui::effects_enabled;
 use iced::time::Instant;
 use iced::widget::canvas::path::Arc;
 use iced::widget::canvas::{Action, Frame, Geometry, Path, Program};
-use iced::{Event, Point, Radians, Rectangle, Renderer, Theme, mouse, window};
+use iced::{Color, Event, Point, Radians, Rectangle, Renderer, Theme, mouse, window};
 
 /// The sweep, in degrees: where it is in the design, and how wide.
 const SWEEP: (f32, f32) = (-132.0, 44.0);
@@ -176,6 +176,10 @@ impl<Message> Program<Message> for Sky {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
+        // Seen by nobody. Without a graphics card, iced draws again only what
+        // changed, and forgets the width of the lines: rings that move would
+        // leave slivers behind. This makes it draw the whole window again.
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
         let look = &self.look;
         let centre = self.plan.centre;
         let width = if look.strong { 2.0 } else { 1.5 } * self.plan.scale.clamp(0.8, 1.4);

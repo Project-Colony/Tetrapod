@@ -77,7 +77,8 @@ replaces the computer's side only, and differs on these points:
 - Receives after you accept, in the window or with the two buttons of the
   notification. The card can show each file with a box to tick, the real folder
   and what stays free on the disk. Without an answer for 3 minutes the request is
-  refused, so that other devices can ask, and stays on screen as missed.
+  refused, so that other devices can ask, and stays on screen as missed. The card
+  counts down the last minute.
 - Takes only the new files when a device sends the same folder again, and never
   replaces one: a second `photo.jpg` becomes `photo (1).jpg`.
 - Shows a text from a known device at once. One from a stranger stays hidden until
@@ -108,40 +109,54 @@ What a sender cannot do: write outside the folder, whatever the name it sends or
 the links that lie there; fill the disk (the transfer stops when less than 1 GB
 would stay free, which is checked before it starts, at each file and every 64 MB);
 send more than 10,000 files at once; keep the place by staying silent for more than
-60 seconds; put anything in a `.git` folder, since git runs programs from there.
+60 seconds; bring its card back again and again; put anything in a `.git` folder,
+since git runs programs from there.
 Received files are never opened, unpacked or made executable.
 
 ### The same folder again
 
 ![A phone offers its Camera folder a second time: 312 files are here already, 14 are new, and they can join the folder of the first time](assets/screenshots/request.png)
 
-A file is known when the same device sent it before with the same path, size and
-date, or with the same SHA-256, and the file saved then is still there, unchanged.
-Known files are left out, and one click takes them again. When everything is known,
-nobody is asked and nothing travels. A file without a date and without a checksum
-always counts as new.
+A file is known when the same device sent it before with the same path and size,
+and with the same date or the same SHA-256, and the file saved then is still there,
+unchanged. A copy in another folder does not count. Known files are left out, and
+one click takes them again. When everything is known, nobody is asked and nothing
+travels. A file without a date and without a checksum always counts as new.
+
+When a device is accepted without a question, the notification and the result say
+how many files were left out. "Take all again" on the result then takes the next
+offer of that device whole, in a new folder, if it comes within 10 minutes.
 
 A received folder is a new one: `Camera`, then `Camera (1)`. You can choose to
-complete the first one instead, this time or always for that device. Tetrapod then
-adds files and replaces none. It only offers this for a folder that it made for the
-same device. Files that would go through a link, into a hidden folder or into a
-Git repository get a new folder.
+complete the first one instead, on the card of the request, and for the next times
+on the card of the device or in Preferences. When you accept a device without a
+question from now on, completing is preselected beside that choice, since each day
+of photos would otherwise get a folder of its own. Tetrapod then adds files and
+replaces none. It only completes a folder that it made for the same device. Files
+that would go through a link, into a hidden folder or into a Git repository get a
+new folder.
 
 The rest of a transfer that was cut goes on in the same folder without another
-question, for 7 days, if it holds nothing but files you had accepted.
+question, for 7 days, if it holds nothing but files you had accepted. Other
+transfers of the same device in between change nothing, and neither does a crash of
+this computer. The last 10 cut transfers of each device are kept.
 
 ### Who comes in
 
 | What you choose | What it means |
 |---|---|
-| Who can send | Everyone with your agreement, known devices, or nobody. The icon beside the clock opens the door to everyone for 10 minutes, and it closes by itself, also after a restart |
-| For each device | Ask each time, or accept without a question for 24 hours, for 30 days or always |
+| Who can send | Everyone with your agreement, known devices, or nobody. The icon beside the clock opens the door to everyone for 10 minutes, and it closes by itself, also after a restart. A guest let in that way stays unknown unless you tick the box that keeps it |
+| For each device | Accept without asking: never, for 24 hours, for 30 days or always |
 | Limits without a question | 5 GB for one transfer and 20 GB in 24 hours for each device. Above them you are asked. You can change both |
 | Where files go | The download folder, another one for a device, and one for each kind of file, such as `cbz`. This last rule is only for files sent without a folder |
 
-A device that you refuse twice within 10 minutes is not heard for the next 10. A
-stranger is told by its certificate and its address, so a new certificate does not
-help it. A device that has the name of a known one is asked about every time.
+A device that you refuse twice within 10 minutes is not heard for the next 10. For a
+stranger, leaving before the answer or getting none counts as a refusal too. It is
+told by its certificate and its address, so a new certificate does not help it. The
+card of the device says so and has a link that ends the silence.
+
+A device becomes known when you accept its files or when it accepts yours. Reading a
+text from a stranger does not make it known. A device that has the name of a known one is asked about every time.
 
 ### A device that is away, or a transfer that is cut
 
@@ -336,9 +351,9 @@ refuses a device that has encryption switched off.
 | Files you receive | stored on this computer | the download folder, or the one you choose |
 | Texts you receive | in memory only | gone when Tetrapod closes |
 | The certificate of this computer and its key | stored on this computer | `identity.json` in the data folder, readable by you only. Other devices recognise this computer by it |
-| Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, when each one worked, its folder, how it is accepted and what it sent without a question in the last 24 hours | stored on this computer | `known.json` in the data folder, readable by you only |
+| Known devices and those you added by address: name, certificate fingerprint, place on the radar, last addresses, when each one worked, its folder, how it is accepted, whether it completes its folders and what it sent without a question in the last 24 hours | stored on this computer | `known.json` in the data folder, readable by you only |
 | The firewall commands you copied: zone, local network and port | stored on this computer | `firewall.json` in the data folder, readable by you only, to show how to undo them. The last 8 rules |
-| What each device sent: path, size, date and SHA-256 of the files, and where they are | stored on this computer | `received` and `folders.json` in the data folder, readable by you only, to know a file that is offered again. At most about 200,000 files for each device. "Forget this device" removes its lists and leaves the files |
+| What each device sent: path, size, date and SHA-256 of the files, and where they are | stored on this computer | `received` and `folders.json` in the data folder, readable by you only, to know a file that is offered again and where the rest of a cut transfer goes. At most about 120,000 files for each device. "Forget this device" removes its lists and leaves the files |
 | Parcels that wait or were cut: the device, the paths, sizes and dates of the files, and which ones arrived | stored on this computer | the `outbox` folder in the data folder, readable by you only, until the parcel arrives or you cancel it. Never a text or a PIN |
 | Hidden folders of unfinished transfers | stored on this computer | `unfinished.json` in the data folder, to remove them after a crash |
 | Files or text in the clipboard | read on this computer | only when you press Ctrl+V or Paste |

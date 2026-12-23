@@ -1,0 +1,230 @@
+//! Preferences: what is open on the page, and each change, which applies and is
+//! saved at once.
+
+use super::{App, Message, after};
+use crate::desktop::files::{self, Picked};
+use crate::desktop::startup;
+use crate::engine::{Door, Engine, Settings};
+use crate::i18n::{self, t, t_with};
+use crate::preferences::{self, Language, OnClose};
+use colony_ui::preferences::Change;
+use iced::Task;
+use std::collections::HashSet;
+use std::time::Duration;
+
+/// A field is applied when the user stops typing: the name and the port close
+/// and open the door again.
+const TYPING: Duration = Duration::from_millis(900);
+
+/// The Preferences page.
+#[derive(Debug, Default)]
+pub struct Page {
+    pub open: bool,
+    /// An index into the list of categories.
+    pub category: usize,
+    /// The open sections, by key.
+    pub expanded: HashSet<String>,
+    pub name: String,
+    pub port: String,
+    /// The entry of the autostart folder is there.
+    pub starts_with_session: bool,
+    /// Counts what is typed: only the last one is applied.
+    typed: u64,
+}
+
+impl Page {
+    /// The port typed, if it is one that a user can take.
+    pub fn valid_port(&self) -> Option<u16> {
+        let port = self.port.trim().parse::<u16>().ok()?;
+        (port >= 1024).then_some(port)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Edit {
+    Category(usize),
+    Section(&'static str),
+    Standard(Change),
+    Language(Language),
+    StartWithSession(bool),
+    OnClose(OnClose),
+    Name(String),
+    Port(String),
+    /// The user stopped typing.
+    Typed(u64),
+    Door(Door),
+    Limit(u64),
+    PickFolder,
+    Folder(Picked),
+    UsualFolder,
+}
+
+impl App {
+    pub(super) fn toggle_preferences(&mut self) -> Task<Message> {
+        if self.page.open {
+            self.apply_typed();
+        }
+        self.page = Page {
+            open: !self.page.open,
+            name: self.shown_name().to_string(),
+            port: self.prefs.transfers.port.to_string(),
+            starts_with_session: self.page.starts_with_session,
+            typed: self.page.typed + 1,
+            ..Page::default()
+        };
+        self.notice = None;
+        Task::none()
+    }
+
+    /// The name of this computer: the chosen one, else the one the system gives.
+    fn shown_name(&self) -> &str {
+        let chosen = self.prefs.transfers.name.as_deref();
+        chosen.unwrap_or(&self.state.me.name)
+    }
+
+    /// Opens Preferences on one category.
+    pub(super) fn open_category(&mut self, category: usize) {
+        if !self.page.open {
+            let _ = self.toggle_preferences();
+        }
+        self.page.category = category;
+    }
+
+    pub(super) fn edit(&mut self, edit: Edit) -> Task<Message> {
+        match edit {
+            Edit::Category(index) => self.open_category(index),
+            Edit::Section(key) => {
+                if !self.page.expanded.remove(key) {
+                    self.page.expanded.insert(key.to_string());
+                }
+            }
+            Edit::Standard(change) => {
+                self.prefs.standard.update(change);
+                let saved = self.save();
+                if saved && matches!(change, Change::Theme { .. }) {
+                    return self.say(t("theme_applied").to_string());
+                }
+            }
+            Edit::Language(language) => {
+                self.prefs.language = language;
+                i18n::set_locale(language.locale());
+                self.save();
+            }
+            Edit::StartWithSession(on) => self.start_with_session(on),
+            Edit::OnClose(on_close) => {
+                self.prefs.on_close = on_close;
+                self.save();
+            }
+            Edit::Name(name) => {
+                self.page.name = name;
+                return self.typed();
+            }
+            Edit::Port(port) => {
+                self.page.port = port;
+                return self.typed();
+            }
+            Edit::Typed(number) => {
+                if self.page.typed == number {
+                    self.apply_typed();
+                }
+            }
+            Edit::Door(door) => self.set(|settings| settings.door = door),
+            Edit::Limit(limit) => self.set(|settings| settings.limit = limit),
+            Edit::PickFolder => {
+                let title = t("pick_received").to_string();
+                let picked = |picked| Message::Edit(Edit::Folder(picked));
+                return Task::perform(files::pick_folder(title), picked);
+            }
+            Edit::Folder(Picked::Paths(mut paths)) => {
+                self.set(|settings| settings.folder = paths.pop());
+            }
+            Edit::Folder(Picked::Nothing) => {}
+            Edit::Folder(Picked::NoPicker) => self.fail(t("no_picker").to_string()),
+            Edit::UsualFolder => self.set(|settings| settings.folder = None),
+        }
+        Task::none()
+    }
+
+    fn typed(&mut self) -> Task<Message> {
+        self.page.typed += 1;
+        after(TYPING, Message::Edit(Edit::Typed(self.page.typed)))
+    }
+
+    /// Takes what is in the fields. A port that cannot be one is left alone,
+    /// and the page says so.
+    pub(super) fn apply_typed(&mut self) {
+        let typed = self.page.name.trim();
+        // One that was only read goes on following the system.
+        let name = if typed == self.shown_name() {
+            self.prefs.transfers.name.clone()
+        } else {
+            Some(typed.to_string()).filter(|name| !name.is_empty())
+        };
+        let port = self.page.valid_port();
+        self.set(|settings| {
+            settings.name = name;
+            settings.port = port.unwrap_or(settings.port);
+        });
+    }
+
+    /// Changes what the engine follows.
+    pub(super) fn set(&mut self, change: impl FnOnce(&mut Settings)) {
+        let before = self.prefs.transfers.clone();
+        change(&mut self.prefs.transfers);
+        if self.prefs.transfers != before {
+            let settings = self.prefs.transfers.clone();
+            self.tell(|engine: &Engine| engine.configure(settings));
+            self.save();
+        }
+    }
+
+    fn start_with_session(&mut self, on: bool) {
+        let Some(entry) = startup::entry() else {
+            return;
+        };
+        let done = if on {
+            startup::program().and_then(|program| startup::add(&entry, &program))
+        } else {
+            startup::remove(&entry)
+        };
+        match done {
+            Ok(()) => self.page.starts_with_session = on,
+            Err(error) => {
+                tracing::warn!("cannot change the start with the session: {error}");
+                let vars = [
+                    ("path", &*entry.display().to_string()),
+                    ("detail", &error.to_string()),
+                ];
+                self.fail(t_with("failure_storage", &vars));
+            }
+        }
+    }
+
+    /// Writes the preferences after a change; there is no Save button. A
+    /// failure is shown, and the change still applies until the program ends.
+    fn save(&mut self) -> bool {
+        let Some(path) = &self.prefs_path else {
+            return true;
+        };
+        let saved = preferences::save(path, &self.prefs);
+        if let Err(error) = &saved {
+            tracing::warn!("cannot save the preferences: {error}");
+            let error = error.to_string();
+            self.fail(t_with("preferences_save_failed", &[("error", &error)]));
+        }
+        saved.is_ok()
+    }
+}
+
+/// Whether Tetrapod starts with the session. An update can have moved the
+/// program: the entry follows it.
+pub(super) fn repair_startup() -> bool {
+    let Some(entry) = startup::entry().filter(|entry| entry.exists()) else {
+        return false;
+    };
+    let repaired = startup::program().and_then(|program| startup::repair(&entry, &program));
+    if let Err(error) = repaired {
+        tracing::warn!("cannot repair the start with the session: {error}");
+    }
+    true
+}

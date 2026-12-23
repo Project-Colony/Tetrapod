@@ -1,0 +1,320 @@
+//! The drawings of the radar: the devices, the arms of the centre and what
+//! travels between them. Lengths are those of the design, times `scale`.
+
+use super::look::{Look, mix};
+use super::plan::{ARM, CENTRE, PROGRESS, PROGRESS_WIDTH};
+use super::press::Status;
+use crate::engine::state::Kind;
+use iced::widget::canvas::path::Arc;
+use iced::widget::canvas::{Frame, LineCap, LineDash, LineJoin, Path, Stroke};
+use iced::{Color, Point, Radians, Size, Vector, border};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+pub fn line<'a>(color: Color, width: f32) -> Stroke<'a> {
+    Stroke {
+        line_join: LineJoin::Round,
+        ..Stroke::default().with_color(color).with_width(width)
+    }
+}
+
+fn round<'a>(color: Color, width: f32) -> Stroke<'a> {
+    Stroke {
+        line_cap: LineCap::Round,
+        ..line(color, width)
+    }
+}
+
+/// How a device looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Portrait {
+    pub kind: Kind,
+    pub edge: Edge,
+    /// Not there now.
+    pub away: bool,
+    pub ring: Option<Ring>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    /// Known.
+    Full,
+    /// Unknown.
+    Dashed,
+    /// Pretends to be another.
+    Alarm,
+}
+
+/// The ring of a transfer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ring {
+    /// Between 0 and 1.
+    pub part: f32,
+    pub broken: bool,
+}
+
+impl Portrait {
+    /// The radius of the device, in the design.
+    pub fn radius(&self) -> f32 {
+        match (self.ring, self.edge) {
+            (Some(_), _) => 42.0,
+            (None, Edge::Full) => 38.0,
+            (None, _) => 34.0,
+        }
+    }
+
+    /// How far it goes from its centre, ring included.
+    pub fn reach(&self) -> f32 {
+        match self.ring {
+            Some(_) => PROGRESS + PROGRESS_WIDTH / 2.0,
+            None => self.radius(),
+        }
+    }
+
+    /// In the middle of `frame`.
+    pub fn draw(&self, frame: &mut Frame, look: &Look, scale: f32, status: Status) {
+        let middle = frame.center();
+        let radius = self.radius() * scale;
+        let known = self.edge == Edge::Full;
+        let color = match self.edge {
+            Edge::Full => look.accent,
+            Edge::Dashed => look.muted,
+            Edge::Alarm => look.error,
+        };
+        let faded = |color: Color| {
+            if self.away {
+                mix(color, look.ground, 0.5)
+            } else {
+                color
+            }
+        };
+        let color = faded(color);
+
+        if let Some(ring) = self.ring {
+            let radius = PROGRESS * scale;
+            let width = PROGRESS_WIDTH * scale;
+            let (color, track) = if ring.broken {
+                (look.error, mix(look.ground, look.error, 0.4))
+            } else {
+                (look.accent, look.line)
+            };
+            frame.stroke(&Path::circle(middle, radius), line(track, width));
+            progress(frame, middle, radius, ring.part, round(color, width));
+        }
+
+        let strength = if status.pressed {
+            0.28
+        } else {
+            0.14 * status.hover
+        };
+        let fill = mix(look.body, look.accent, strength);
+        let fill = if self.away {
+            mix(look.ground, fill, 0.5 + 0.5 * status.hover)
+        } else {
+            fill
+        };
+        frame.fill(&Path::circle(middle, radius), fill);
+        let dashes = [5.0 * scale, 6.0 * scale];
+        let width = (2.0 * scale).max(1.5) * if look.strong { 1.4 } else { 1.0 };
+        let outline = Stroke {
+            line_dash: LineDash {
+                segments: if known { &[] } else { &dashes },
+                offset: 0,
+            },
+            ..line(color, width)
+        };
+        frame.stroke(&Path::circle(middle, radius), outline);
+        let ink = match self.edge {
+            Edge::Full => look.heading,
+            Edge::Dashed => look.muted,
+            Edge::Alarm => look.error,
+        };
+        device(frame, self.kind, middle, scale, faded(ink));
+
+        if status.focused {
+            let radius = self.reach() * scale + 5.0;
+            frame.stroke(&Path::circle(middle, radius), line(look.ring(), 2.0));
+        }
+    }
+}
+
+/// The part of a ring, from the top, clockwise.
+fn progress(frame: &mut Frame, centre: Point, radius: f32, part: f32, stroke: Stroke<'_>) {
+    if part >= 0.999 {
+        frame.stroke(&Path::circle(centre, radius), stroke);
+    } else if part > 0.0 {
+        let arc = Path::new(|path| {
+            path.arc(Arc {
+                center: centre,
+                radius,
+                start_angle: Radians(-FRAC_PI_2),
+                end_angle: Radians(-FRAC_PI_2 + TAU * part),
+            });
+        });
+        frame.stroke(&arc, stroke);
+    }
+}
+
+/// The sign of a kind of device.
+pub fn device(frame: &mut Frame, kind: Kind, middle: Point, scale: f32, color: Color) {
+    let stroke = line(color, 2.6 * scale);
+    let point = |x: f32, y: f32| Point::new(middle.x + x * scale, middle.y + y * scale);
+    let sheet = |x: f32, y: f32, width: f32, height: f32, radius: f32| {
+        let size = Size::new(width * scale, height * scale);
+        Path::rounded_rectangle(point(x, y), size, border::radius(radius * scale))
+    };
+    match kind {
+        Kind::Phone => {
+            frame.stroke(&sheet(-12.0, -20.0, 24.0, 40.0, 4.0), stroke);
+            frame.stroke(&Path::line(point(-4.0, 14.0), point(4.0, 14.0)), stroke);
+        }
+        Kind::Tablet => frame.stroke(&sheet(-13.0, -17.0, 26.0, 34.0, 3.0), stroke),
+        Kind::Computer => {
+            frame.stroke(&sheet(-18.0, -14.0, 36.0, 24.0, 2.0), stroke);
+            frame.stroke(&Path::line(point(-24.0, 16.0), point(24.0, 16.0)), stroke);
+        }
+        Kind::Server => {
+            for top in [-15.0, 2.0] {
+                frame.stroke(&sheet(-17.0, top, 34.0, 13.0, 2.0), stroke);
+                let light = Path::line(point(-10.0, top + 6.5), point(-7.0, top + 6.5));
+                frame.stroke(&light, stroke);
+            }
+        }
+    }
+}
+
+/// Several devices that have no place of their own.
+pub fn crowd(frame: &mut Frame, look: &Look, scale: f32, status: Status) {
+    let portrait = Portrait {
+        kind: Kind::Computer,
+        edge: Edge::Dashed,
+        away: false,
+        ring: None,
+    };
+    let radius = portrait.radius() * scale;
+    let middle = frame.center();
+    let strength = 0.14 * status.hover + if status.pressed { 0.14 } else { 0.0 };
+    frame.fill(
+        &Path::circle(middle, radius),
+        mix(look.body, look.accent, strength),
+    );
+    let dashes = [5.0 * scale, 6.0 * scale];
+    let outline = Stroke {
+        line_dash: LineDash {
+            segments: &dashes,
+            offset: 0,
+        },
+        ..line(look.muted, (2.0 * scale).max(1.5))
+    };
+    frame.stroke(&Path::circle(middle, radius), outline);
+    if status.focused {
+        frame.stroke(&Path::circle(middle, radius + 5.0), line(look.ring(), 2.0));
+    }
+}
+
+/// This computer: the body of the animal. `awake` when files are over the
+/// window.
+pub fn centre(frame: &mut Frame, look: &Look, scale: f32, status: Status, awake: bool) {
+    let middle = frame.center();
+    let radius = CENTRE * scale;
+    let strength = if status.pressed || awake {
+        0.2
+    } else {
+        0.1 * status.hover
+    };
+    let fill = mix(look.surface, look.accent, strength);
+    frame.fill(&Path::circle(middle, radius), fill);
+    frame.stroke(
+        &Path::circle(middle, radius),
+        line(look.accent, 3.0 * scale),
+    );
+    if status.focused {
+        let inner = Path::circle(middle, radius - 5.0 * scale.max(1.0));
+        frame.stroke(&inner, line(look.ring(), 2.0));
+    }
+}
+
+/// One of its legs. `outwards` is its direction from the centre, which is at
+/// `centre` in the frame.
+pub fn arm(
+    frame: &mut Frame,
+    look: &Look,
+    scale: f32,
+    centre: Point,
+    outwards: Vector,
+    status: Status,
+) {
+    let longer = if status.pressed {
+        0.0
+    } else {
+        3.0 * status.hover
+    };
+    let color = if status.focused {
+        look.ring()
+    } else {
+        mix(look.accent, look.heading, 0.5 * status.hover)
+    };
+    let stroke = line(color, 3.0 * scale);
+    let at = |along: f32, across: f32| {
+        Point::new(
+            centre.x + scale * (outwards.x * along - outwards.y * across),
+            centre.y + scale * (outwards.y * along + outwards.x * across),
+        )
+    };
+    let end = ARM + longer;
+    frame.stroke(&Path::line(at(CENTRE + 1.0, 0.0), at(end, 0.0)), stroke);
+    frame.stroke(&Path::line(at(end, -12.0), at(end, 12.0)), stroke);
+    if status.focused {
+        let ring = Path::circle(at(ARM - 6.0, 0.0), (17.0 * scale).max(10.0));
+        frame.stroke(&ring, line(look.ring(), 2.0));
+    }
+}
+
+/// The size of a document.
+pub const SHEET: Size = Size::new(22.0, 28.0);
+
+/// A document. `strength` is 0 when it cannot be seen.
+pub fn document(frame: &mut Frame, look: &Look, at: Point, turn: f32, scale: f32, strength: f32) {
+    let sheet = mix(look.ground, look.accent, strength);
+    let ink = mix(look.ground, look.surface, strength);
+    // A page is never upside down.
+    let turn = if turn.abs() > FRAC_PI_2 {
+        turn - PI * turn.signum()
+    } else {
+        turn
+    };
+    frame.with_save(|frame| {
+        frame.translate(Vector::new(at.x, at.y));
+        frame.rotate(turn);
+        let size = SHEET * scale;
+        let corner = Point::new(-size.width / 2.0, -size.height / 2.0);
+        let page = Path::rounded_rectangle(corner, size, border::radius(3.0 * scale));
+        frame.fill(&page, sheet);
+        for (y, to) in [(-5.0, 6.0), (1.0, 6.0), (7.0, 2.0)] {
+            let from = Point::new(-6.0 * scale, y * scale);
+            let to = Point::new(to * scale, y * scale);
+            frame.stroke(&Path::line(from, to), line(ink, 2.0 * scale));
+        }
+    });
+}
+
+/// The road to a device.
+pub fn road(frame: &mut Frame, from: Point, to: Point, color: Color, scale: f32) {
+    let dots = [2.0 * scale, 9.0 * scale];
+    let stroke = Stroke {
+        line_dash: LineDash {
+            segments: &dots,
+            offset: 0,
+        },
+        ..round(color, 3.0 * scale)
+    };
+    frame.stroke(&Path::line(from, to), stroke);
+}
+
+/// A cross, to remove, to close, or where a road is cut.
+pub fn cross(frame: &mut Frame, middle: Point, color: Color, radius: f32, width: f32) {
+    for side in [1.0, -1.0] {
+        let from = Point::new(middle.x - radius, middle.y - side * radius);
+        let to = Point::new(middle.x + radius, middle.y + side * radius);
+        frame.stroke(&Path::line(from, to), round(color, width));
+    }
+}

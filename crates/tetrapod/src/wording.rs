@@ -1,0 +1,286 @@
+//! Sentences made from the values of the engine.
+
+use crate::engine::state::{OfferedFile, Phase, Transfer};
+use crate::engine::{Failure, MOST_FILES, RESERVE};
+use crate::i18n::{Locale, locale, t, t_with};
+use std::path::Path;
+use std::time::Duration;
+
+/// What went wrong and what to do about it.
+pub fn explain(failure: &Failure) -> String {
+    let shown = |path: &Path| path.display().to_string();
+    let plain = |key| t(key).to_string();
+    match failure {
+        Failure::NotAnAddress => plain("failure_not_an_address"),
+        Failure::Itself => plain("failure_itself"),
+        Failure::Unreachable => plain("failure_unreachable"),
+        Failure::SomeoneElse => plain("failure_someone_else"),
+        Failure::NotEncrypted => plain("failure_not_encrypted"),
+        Failure::Refused => plain("failure_refused"),
+        Failure::Busy => plain("failure_busy"),
+        Failure::Blocked => plain("failure_blocked"),
+        Failure::NoAnswer => plain("failure_no_answer"),
+        Failure::NothingTaken => plain("failure_nothing_taken"),
+        Failure::Unexpected { status } => {
+            t_with("failure_unexpected", &[("status", &status.to_string())])
+        }
+        Failure::Cancelled => plain("failure_cancelled"),
+        Failure::CancelledByPeer => plain("failure_cancelled_by_peer"),
+        Failure::Cut => plain("failure_cut"),
+        Failure::Silent => plain("failure_silent"),
+        Failure::Closed => plain("failure_closed"),
+        Failure::Vanished => plain("failure_vanished"),
+        Failure::Unreadable => plain("failure_unreadable"),
+        Failure::Changed => plain("failure_changed"),
+        Failure::NotSaved => plain("failure_not_saved"),
+        Failure::Damaged => plain("failure_damaged"),
+        Failure::NothingToSend => plain("failure_nothing_to_send"),
+        Failure::TooManyFiles => t_with(
+            "failure_too_many_files",
+            &[("most", &number(MOST_FILES as u64))],
+        ),
+        Failure::ImpossibleSize => plain("failure_impossible_size"),
+        Failure::NoRoom { needed, free } => t_with(
+            "failure_no_room",
+            &[
+                ("needed", &size(*needed)),
+                ("free", &size(*free)),
+                ("reserve", &size(RESERVE)),
+            ],
+        ),
+        Failure::FolderMissing { path } => {
+            t_with("failure_folder_missing", &[("path", &shown(path))])
+        }
+        Failure::CannotWrite { path, detail } => t_with(
+            "failure_cannot_write",
+            &[("path", &shown(path)), ("detail", detail)],
+        ),
+        Failure::IdentityDamaged { path } => {
+            t_with("failure_identity_damaged", &[("path", &shown(path))])
+        }
+        Failure::KnownDamaged { path } => {
+            t_with("failure_known_damaged", &[("path", &shown(path))])
+        }
+        Failure::Storage { path, detail } => t_with(
+            "failure_storage",
+            &[("path", &shown(path)), ("detail", detail)],
+        ),
+    }
+}
+
+/// `2 104` in French, `2,104` in English.
+pub fn number(value: u64) -> String {
+    let digits = value.to_string();
+    let separator = match locale() {
+        Locale::Fr => '\u{a0}',
+        Locale::En => ',',
+    };
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(separator);
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// A size with the units a file manager shows, in thousands.
+pub fn size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = "";
+    for name in t("size_units").split(' ') {
+        unit = name;
+        // What would be written "1000" goes to the next unit.
+        if value < 999.5 {
+            break;
+        }
+        value /= 1000.0;
+    }
+    let decimals = usize::from(value < 9.95 && bytes >= 1000);
+    let text = format!("{value:.decimals$}");
+    let text = text.strip_suffix(".0").unwrap_or(&text);
+    let text = match locale() {
+        Locale::Fr => text.replace('.', ","),
+        Locale::En => text.to_string(),
+    };
+    format!("{text}\u{a0}{unit}")
+}
+
+/// One of two sentences, for one thing or for several. French counts zero as
+/// one.
+fn counted(one: &str, many: &str, count: u64) -> String {
+    let is_one = count == 1 || (count == 0 && locale() == Locale::Fr);
+    let key = if is_one { one } else { many };
+    t_with(key, &[("count", &number(count))])
+}
+
+pub fn files(count: u64) -> String {
+    counted("files_one", "files_many", count)
+}
+
+pub fn files_sent(count: u64) -> String {
+    counted("files_sent_one", "files_sent_many", count)
+}
+
+pub fn left_there(count: u64) -> String {
+    counted("left_there_one", "left_there_many", count)
+}
+
+pub fn devices(count: u64) -> String {
+    counted("devices_one", "devices_many", count)
+}
+
+pub fn missing(count: u64) -> String {
+    counted("missing_one", "missing_many", count)
+}
+
+pub fn left_out(count: u64) -> String {
+    counted("left_out_one", "left_out_many", count)
+}
+
+/// What is offered and how much of it there is: "photos.zip" and "84 Mo", or
+/// "Camera" and "312 fichiers, 967 Mo".
+pub fn offer(files: &[OfferedFile], bytes: u64) -> (String, String) {
+    let what = cargo(files);
+    let size = size(bytes);
+    let count = self::files(files.len() as u64);
+    if files.len() < 2 || what == count {
+        return (what, size);
+    }
+    let size = t_with("parcel_total", &[("files", &count), ("size", &size)]);
+    (what, size)
+}
+
+/// What is offered: the name of the only file or of the folder that holds
+/// everything, else how many files.
+fn cargo(offered: &[OfferedFile]) -> String {
+    match offered {
+        [only] => only.name.clone(),
+        [first, others @ ..] => {
+            let top = first.name.split_once('/').map(|(top, _)| top);
+            let same = |file: &OfferedFile| file.name.split_once('/').map(|(top, _)| top) == top;
+            match top {
+                Some(top) if others.iter().all(same) => top.to_string(),
+                _ => files(offered.len() as u64),
+            }
+        }
+        [] => files(0),
+    }
+}
+
+/// What a transfer holds, in a few words. When it is over, only what went
+/// through counts.
+pub fn what(transfer: &Transfer) -> String {
+    let all = files(transfer.files.total);
+    if transfer.text.is_some() {
+        t("a_text").to_string()
+    } else if transfer.files.total == 1 && !transfer.title.is_empty() {
+        transfer.title.clone()
+    } else if part(transfer).is_some() {
+        let done = number(transfer.files.done);
+        t_with("files_part", &[("done", &done), ("files", &all)])
+    } else {
+        all
+    }
+}
+
+/// "310 sur 312", when it is over and a part did not go through.
+pub fn part(transfer: &Transfer) -> Option<String> {
+    let is_part = transfer.phase == Phase::Done && !transfer.is_whole();
+    is_part.then(|| {
+        let done = number(transfer.files.done);
+        let total = number(transfer.files.total);
+        t_with("bytes_of", &[("done", &done), ("total", &total)])
+    })
+}
+
+/// The last part of a folder, which is enough to know it.
+pub fn folder_name(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Never 100 before the end.
+pub fn percent(part: f32) -> String {
+    let percent = (part * 100.0).floor().clamp(0.0, 100.0) as u64;
+    t_with("percent", &[("value", &percent.to_string())])
+}
+
+pub fn speed(bytes_per_second: u64) -> String {
+    t_with("speed", &[("size", &size(bytes_per_second))])
+}
+
+/// How long something takes, in its largest unit.
+pub fn lasting(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (key, value) = match seconds {
+        0..60 => ("seconds", seconds),
+        60..3_600 => ("minutes", seconds.div_ceil(60)),
+        3_600..86_400 => ("hours", seconds / 3_600),
+        _ => ("days", seconds / 86_400),
+    };
+    t_with(key, &[("count", &value.to_string())])
+}
+
+/// When something was seen, from how long ago.
+pub fn ago(time: Duration) -> String {
+    if time < Duration::from_secs(60) {
+        t("just_now").to_string()
+    } else {
+        t_with("ago", &[("time", &lasting(time))])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::set_locale;
+
+    #[test]
+    fn each_language_has_its_own_words() {
+        crate::app::demo::with_globals(check);
+    }
+
+    fn check() {
+        let full = Failure::NoRoom {
+            needed: 84_200_000,
+            free: 2_140_000_000,
+        };
+        set_locale(Locale::Fr);
+        assert_eq!(number(1_234_567), "1\u{a0}234\u{a0}567");
+        assert_eq!(size(512), "512\u{a0}o");
+        assert_eq!(size(999_999), "1\u{a0}Mo");
+        assert!(
+            explain(&full)
+                .starts_with("Pas assez de place\u{a0}: 84\u{a0}Mo à recevoir, 2,1\u{a0}Go libres")
+        );
+
+        set_locale(Locale::En);
+        assert_eq!(number(999), "999");
+        assert_eq!(size(41_000_000_000), "41\u{a0}GB");
+        assert!(explain(&Failure::TooManyFiles).contains("10,000 files"));
+        assert!(explain(&full).contains("2.1\u{a0}GB free"));
+        assert_eq!((files(0), files(1)), ("0 files".into(), "1 file".into()));
+        assert_eq!(lasting(Duration::from_secs(61)), "2 min");
+        assert_eq!(ago(Duration::from_secs(7_300)), "2 h ago");
+        assert_eq!(percent(0.999), "99%");
+
+        let offered = |names: &[&str]| {
+            let file = |name: &&str| OfferedFile {
+                name: name.to_string(),
+                bytes: 1,
+            };
+            cargo(&names.iter().map(file).collect::<Vec<_>>())
+        };
+        assert_eq!(offered(&["photos.zip"]), "photos.zip");
+        assert_eq!(offered(&["Camera/1.jpg", "Camera/b/2.jpg"]), "Camera");
+        assert_eq!(offered(&["Camera/1.jpg", "2.jpg"]), "2 files");
+        assert_eq!(offered(&["1.jpg", "2.jpg"]), "2 files");
+        set_locale(Locale::Fr);
+        assert_eq!(files(0), "0 fichier");
+        assert_eq!(speed(9_000_000), "9\u{a0}Mo/s");
+        assert_eq!(speed(2_140_000), "2,1\u{a0}Mo/s");
+        set_locale(Locale::En);
+    }
+}

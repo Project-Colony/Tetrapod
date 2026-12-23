@@ -1,0 +1,349 @@
+//! Everything Tetrapod does without a window: finding devices, sending,
+//! receiving, and knowing whom to trust.
+//!
+//! [`Engine::start`] runs it on a thread of its own. The window calls the
+//! methods of [`Engine`], which return at once, and reads [`Updates`]: a whole
+//! [`State`] each time something changes, and an [`Event`] for what happens
+//! once. The network protocol is LocalSend's own core, in the crate
+//! `tetrapod-localsend`; nothing here speaks it by hand.
+
+pub mod address;
+pub mod clean;
+pub mod failure;
+mod files;
+pub mod fingerprint;
+pub mod firewall;
+mod hub;
+mod identity;
+pub mod known;
+mod landing;
+mod names;
+mod network;
+mod parcel;
+mod progress;
+mod receive;
+mod send;
+pub mod settings;
+pub mod state;
+mod stop;
+
+pub use failure::Failure;
+pub use fingerprint::Fingerprint;
+pub use known::Accept;
+pub use landing::RESERVE;
+pub use receive::MOST_FILES;
+pub use send::LONGEST_MESSAGE;
+pub use settings::{Door, Settings, USUAL_PORT};
+pub use state::{Event, State};
+
+use futures_util::Stream;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+
+/// Tetrapod's own files.
+#[derive(Debug, Clone)]
+pub struct Places {
+    folder: PathBuf,
+}
+
+impl Places {
+    /// All of them in `folder`, the data folder of the program.
+    pub fn inside(folder: &Path) -> Self {
+        Self {
+            folder: folder.into(),
+        }
+    }
+
+    fn identity(&self) -> PathBuf {
+        self.folder.join("identity.json")
+    }
+
+    fn known(&self) -> PathBuf {
+        self.folder.join("known.json")
+    }
+
+    /// The hidden folders of transfers that are not over.
+    fn unfinished(&self) -> PathBuf {
+        self.folder.join("unfinished.json")
+    }
+}
+
+/// How long to wait for others. Shorter in the tests.
+#[derive(Debug, Clone, Copy)]
+pub struct Patience {
+    /// Without any data, a transfer is over.
+    pub silence: Duration,
+    /// For the user to answer a request: until then, nobody else can ask.
+    pub user: Duration,
+    /// For the user of the other device to answer.
+    pub other_user: Duration,
+    /// For devices to answer a search.
+    pub search: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            silence: Duration::from_secs(60),
+            user: Duration::from_secs(180),
+            other_user: Duration::from_secs(300),
+            search: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What the engine needs to start.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub places: Places,
+    pub settings: Settings,
+    pub patience: Patience,
+    /// The port where the other devices are looked for. The one they expect
+    /// this computer on is in the settings.
+    pub others_port: u16,
+}
+
+impl Setup {
+    pub fn new(places: Places, settings: Settings) -> Self {
+        Self {
+            places,
+            settings,
+            patience: Patience::default(),
+            others_port: USUAL_PORT,
+        }
+    }
+}
+
+/// What the window asks of the engine.
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) enum Command {
+    Configure(Settings),
+    RenewIdentity,
+    Search,
+    Refresh,
+    SearchNeighbours,
+    AddAddress(String),
+    Add(Vec<PathBuf>),
+    Remove(u64),
+    Clear,
+    Send(Fingerprint),
+    SendAgain(u64),
+    SendText(Fingerprint, String),
+    Pin(u64, String),
+    Cancel(u64),
+    Dismiss(u64),
+    Accept {
+        request: u64,
+        always: bool,
+        folder: Option<PathBuf>,
+    },
+    Refuse(u64),
+    SetAccept(Fingerprint, Accept),
+    Forget(Fingerprint),
+}
+
+/// The running engine. Dropped, it ends the transfers, tells the other devices,
+/// and waits for its thread.
+pub struct Engine {
+    /// `None` only while it is dropped.
+    commands: Option<mpsc::UnboundedSender<Command>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Engine {
+    pub fn start(setup: Setup) -> io::Result<(Self, Updates)> {
+        let (commands, orders) = mpsc::unbounded_channel();
+        let (state, states) = watch::channel(State::default());
+        let (events_tx, events) = mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("network")
+            .enable_all()
+            .build()?;
+        let thread = std::thread::Builder::new()
+            .name("engine".to_string())
+            .spawn(move || {
+                runtime.block_on(hub::run(setup, orders, state, events_tx));
+                // A file on a disk that no longer answers must not keep the
+                // program open.
+                runtime.shutdown_timeout(Duration::from_secs(1));
+            })?;
+        let engine = Self {
+            commands: Some(commands),
+            thread: Some(thread),
+        };
+        Ok((engine, Updates { states, events }))
+    }
+
+    /// One that only writes down what it is asked, for the tests of the window.
+    #[cfg(test)]
+    pub(crate) fn recorded() -> (Self, mpsc::UnboundedReceiver<Command>) {
+        let (commands, orders) = mpsc::unbounded_channel();
+        let engine = Self {
+            commands: Some(commands),
+            thread: None,
+        };
+        (engine, orders)
+    }
+
+    /// Applies new settings. A new name or port waits for the running transfers
+    /// to end.
+    pub fn configure(&self, settings: Settings) {
+        self.order(Command::Configure(settings));
+    }
+
+    /// Answers [`state::Reception::NoIdentity`]: makes a new certificate. Every
+    /// device will see this computer as a new one.
+    pub fn renew_identity(&self) {
+        self.order(Command::RenewIdentity);
+    }
+
+    /// Calls out and tries the addresses of the known devices. Done at the
+    /// start too.
+    pub fn search(&self) {
+        self.order(Command::Search);
+    }
+
+    /// The same without a word, to learn who has come and who has left.
+    pub fn refresh(&self) {
+        self.order(Command::Refresh);
+    }
+
+    /// Knocks at the 254 neighbouring addresses, for a network that does not
+    /// carry the call.
+    pub fn search_neighbours(&self) {
+        self.order(Command::SearchNeighbours);
+    }
+
+    /// Looks for a device at an address the user typed. Answered by
+    /// [`Event::Added`] or [`Event::NotFound`].
+    pub fn add_address(&self, typed: String) {
+        self.order(Command::AddAddress(typed));
+    }
+
+    /// Adds files and folders to the parcel, or begins another one when it was
+    /// sent.
+    pub fn add(&self, paths: Vec<PathBuf>) {
+        self.order(Command::Add(paths));
+    }
+
+    pub fn remove(&self, item: u64) {
+        self.order(Command::Remove(item));
+    }
+
+    pub fn clear(&self) {
+        self.order(Command::Clear);
+    }
+
+    /// Sends the parcel as it is now. It stays there, for another device.
+    pub fn send(&self, to: Fingerprint) {
+        self.order(Command::Send(to));
+    }
+
+    /// Sends what a finished transfer was for, to the same device, whatever the
+    /// parcel holds now. The finished one leaves the list.
+    pub fn send_again(&self, transfer: u64) {
+        self.order(Command::SendAgain(transfer));
+    }
+
+    /// Sends a text: a message up to [`LONGEST_MESSAGE`] bytes, a file beyond.
+    pub fn send_text(&self, to: Fingerprint, text: String) {
+        self.order(Command::SendText(to, text));
+    }
+
+    /// Answers [`state::Phase::Pin`].
+    pub fn pin(&self, transfer: u64, pin: String) {
+        self.order(Command::Pin(transfer, pin));
+    }
+
+    /// Ends a transfer, in either direction.
+    pub fn cancel(&self, transfer: u64) {
+        self.order(Command::Cancel(transfer));
+    }
+
+    /// Takes a finished transfer off the list.
+    pub fn dismiss(&self, transfer: u64) {
+        self.order(Command::Dismiss(transfer));
+    }
+
+    /// Accepts a request, into `folder` or the usual one. With `always`, the
+    /// device is no longer asked about; that has no effect on one that has the
+    /// name of another.
+    pub fn accept(&self, request: u64, always: bool, folder: Option<PathBuf>) {
+        self.order(Command::Accept {
+            request,
+            always,
+            folder,
+        });
+    }
+
+    pub fn refuse(&self, request: u64) {
+        self.order(Command::Refuse(request));
+    }
+
+    /// Makes a device known, or changes how it is accepted.
+    pub fn set_accept(&self, device: Fingerprint, accept: Accept) {
+        self.order(Command::SetAccept(device, accept));
+    }
+
+    pub fn forget(&self, device: Fingerprint) {
+        self.order(Command::Forget(device));
+    }
+
+    fn order(&self, command: Command) {
+        if let Some(commands) = &self.commands
+            && commands.send(command).is_err()
+        {
+            tracing::error!("the engine has stopped");
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.commands = None;
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("the engine ended badly");
+        }
+    }
+}
+
+/// What the engine says. [`Updates::stream`] fits `iced::Task::run`.
+pub struct Updates {
+    states: watch::Receiver<State>,
+    events: mpsc::UnboundedReceiver<Event>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Update {
+    /// The latest state. Those in between are skipped when the window is slow.
+    State(Box<State>),
+    /// Never skipped.
+    Event(Box<Event>),
+}
+
+impl Updates {
+    /// The next update, `None` once the engine has stopped.
+    pub async fn next(&mut self) -> Option<Update> {
+        tokio::select! {
+            biased;
+            Some(event) = self.events.recv() => Some(Update::Event(Box::new(event))),
+            Ok(()) = self.states.changed() => {
+                Some(Update::State(Box::new(self.states.borrow_and_update().clone())))
+            }
+            else => None,
+        }
+    }
+
+    pub fn stream(self) -> impl Stream<Item = Update> + Send + 'static {
+        futures_util::stream::unfold(self, |mut updates| async {
+            Some((updates.next().await?, updates))
+        })
+    }
+}

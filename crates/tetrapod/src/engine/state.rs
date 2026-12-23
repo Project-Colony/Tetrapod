@@ -1,0 +1,409 @@
+//! What the window shows, as plain values. The engine sends a whole [`State`]
+//! each time something changes; nothing in it can be used to act on the engine.
+
+use super::failure::Failure;
+use super::fingerprint::Fingerprint;
+use super::firewall::FirewallHelp;
+use super::known::Accept;
+use localsend::model::discovery::DeviceType;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
+    pub me: Me,
+    pub reception: Reception,
+    pub search: Search,
+    /// Everything on the radar, known devices first, then in the order they
+    /// were found.
+    pub devices: Vec<Device>,
+    /// Devices that are there but have encryption switched off. Nothing can be
+    /// sent to them, and who they are cannot be checked.
+    pub unencrypted: Vec<Unencrypted>,
+    pub parcel: Parcel,
+    /// The one request that waits for an answer: the protocol lets a single
+    /// device ask at a time.
+    pub request: Option<Request>,
+    /// Running and finished ones, in the order they began. A finished one stays
+    /// until [`super::Engine::dismiss`].
+    pub transfers: Vec<Transfer>,
+    /// What to type to receive files, when firewalld runs.
+    pub firewall: Option<FirewallHelp>,
+    /// Whether any device reached this computer since Tetrapod started. With a
+    /// firewall and devices that answer, never being reached means that the
+    /// port is probably closed. It proves nothing.
+    pub reached: bool,
+}
+
+/// This computer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Me {
+    /// The name other devices see.
+    pub name: String,
+    pub fingerprint: Option<Fingerprint>,
+    /// Where other devices can reach it. Empty without a network.
+    pub addresses: Vec<String>,
+}
+
+/// Whether files can come in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Reception {
+    #[default]
+    Starting,
+    Open {
+        port: u16,
+    },
+    /// Another program has the port, such as LocalSend.
+    PortTaken {
+        port: u16,
+    },
+    /// Nothing works until the user has answered.
+    NoIdentity(Failure),
+    Broken {
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Search {
+    #[default]
+    Idle,
+    /// Calling out, and trying the addresses of the known devices.
+    Calling,
+    /// Knocking at the 254 neighbouring addresses.
+    Neighbours,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub fingerprint: Fingerprint,
+    /// Clean, and never empty.
+    pub name: String,
+    pub kind: Kind,
+    /// The brand or the system, when it says so.
+    pub model: String,
+    pub standing: Standing,
+    /// Whether it answered during the last search or since.
+    pub here: bool,
+    pub last_seen: SystemTime,
+    /// The address tried first, then the others.
+    pub addresses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Phone,
+    Tablet,
+    #[default]
+    Computer,
+    /// A server or a program without a window.
+    Server,
+}
+
+impl Kind {
+    pub(super) fn of(kind: Option<&DeviceType>, model: &str) -> Self {
+        let model = model.to_lowercase();
+        match kind {
+            Some(DeviceType::Mobile) if model.contains("ipad") || model.contains("tab") => {
+                Self::Tablet
+            }
+            Some(DeviceType::Mobile) => Self::Phone,
+            Some(DeviceType::Headless | DeviceType::Server) => Self::Server,
+            Some(DeviceType::Desktop | DeviceType::Web) | None => Self::Computer,
+        }
+    }
+}
+
+/// What the user has decided about a device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Known(Accept),
+    Unknown,
+    /// It has the name of a known device and another certificate.
+    Impostor {
+        /// The name it was known under until now, when it is a known one too.
+        known_as: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unencrypted {
+    pub name: String,
+    pub kind: Kind,
+    pub address: String,
+}
+
+/// What is ready to be sent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Parcel {
+    pub items: Vec<Item>,
+    /// All of it has arrived somewhere: what is added next begins another one.
+    pub sent: bool,
+}
+
+impl Parcel {
+    pub fn files(&self) -> u64 {
+        self.items.iter().map(|item| item.files).sum()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.items.iter().map(|item| item.bytes).sum()
+    }
+
+    pub fn is_counting(&self) -> bool {
+        self.items.iter().any(|item| item.counting)
+    }
+}
+
+/// A file or a folder of the parcel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: u64,
+    pub path: PathBuf,
+    pub name: String,
+    pub folder: bool,
+    pub files: u64,
+    pub bytes: u64,
+    /// The two numbers above still grow.
+    pub counting: bool,
+    pub left_out: Arc<[LeftOut]>,
+}
+
+/// Something in a folder that will not be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub path: PathBuf,
+    pub why: WhyLeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyLeftOut {
+    /// A symbolic link: its target may be anywhere.
+    Link,
+    Unreadable,
+    /// A socket, a pipe or a device.
+    Special,
+    /// The protocol sends files, so a folder without any does not exist for it.
+    EmptyFolder,
+}
+
+/// A device asks to send something.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub id: u64,
+    pub from: Peer,
+    pub standing: Standing,
+    pub offer: Offer,
+    pub since: SystemTime,
+    /// Why the last attempt to accept did not work: the request still waits.
+    pub problem: Option<Failure>,
+}
+
+/// The other side of a request or a transfer, as it was at that time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer {
+    pub fingerprint: Fingerprint,
+    pub name: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Offer {
+    /// A message, whole. As it was written: it may be long and hold any
+    /// character.
+    Text(Arc<str>),
+    Files {
+        /// In the order of their paths, folders first in them.
+        files: Arc<[OfferedFile]>,
+        bytes: u64,
+        /// Where they would go.
+        folder: PathBuf,
+        /// What is free there now. `None` when the folder cannot be asked.
+        free: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedFile {
+    /// The clean path, with `/` between the folders.
+    pub name: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transfer {
+    pub id: u64,
+    pub direction: Direction,
+    pub peer: Peer,
+    /// The first name, or the start of the text.
+    pub title: String,
+    /// What was written, when it is a text that goes out.
+    pub text: Option<Arc<str>>,
+    /// The total is what was chosen. Done stays at 0 for a text that the other
+    /// device has read without a file.
+    pub files: Count,
+    /// Of the files that the other device takes, once it has answered.
+    pub bytes: Count,
+    /// Bytes per second.
+    pub speed: Option<u64>,
+    /// For how long nothing has moved, when it is long enough to be shown.
+    pub silent: Option<Duration>,
+    pub phase: Phase,
+    /// The files that did not go through.
+    pub failures: Vec<FailedFile>,
+    /// Where the received files are: the folder made for them, or the one they
+    /// were put in.
+    pub folder: Option<PathBuf>,
+    /// What was received, as it is on the disk: files and the top folders.
+    pub received: Vec<PathBuf>,
+}
+
+impl Transfer {
+    pub fn is_over(&self) -> bool {
+        matches!(self.phase, Phase::Done | Phase::Stopped(_))
+    }
+
+    /// How many files the other device did not want, once it is over.
+    pub fn left_there(&self) -> u64 {
+        if self.phase != Phase::Done || self.text.is_some() {
+            return 0;
+        }
+        let told = self.files.done + self.failures.len() as u64;
+        self.files.total.saturating_sub(told)
+    }
+
+    /// Everything that was chosen went through.
+    pub fn is_whole(&self) -> bool {
+        self.phase == Phase::Done && self.failures.is_empty() && self.left_there() == 0
+    }
+
+    /// Between 0 and 1.
+    pub fn part_done(&self) -> f32 {
+        match (&self.phase, self.bytes.total) {
+            (Phase::Done, _) => 1.0,
+            (_, 0) => 0.0,
+            (_, total) => (self.bytes.done as f64 / total as f64).min(1.0) as f32,
+        }
+    }
+
+    pub fn time_left(&self) -> Option<Duration> {
+        let speed = self.speed.filter(|speed| *speed > 0)?;
+        let left = self.bytes.total.saturating_sub(self.bytes.done);
+        Some(Duration::from_secs(left.div_ceil(speed)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Count {
+    pub done: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Sending,
+    Receiving,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    /// Reading what has to be sent.
+    Preparing,
+    /// The other user is asked.
+    Asking,
+    /// The other device wants its PIN. `wrong` after a bad one.
+    Pin {
+        wrong: bool,
+    },
+    Moving,
+    /// Over, even if some files failed.
+    Done,
+    Stopped(Failure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedFile {
+    pub name: String,
+    pub why: Failure,
+}
+
+/// Something that happened once, for a notification or a card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The user is asked; [`State::request`] has the same.
+    Asked(Request),
+    /// The request is over without an answer from here: the sender gave up.
+    Withdrawn(Peer),
+    /// Nobody answered in time, so it was refused to let other devices in.
+    Missed(Peer),
+    /// A request that was refused without a question.
+    TurnedAway { peer: Peer, why: Failure },
+    /// A device accepted always has begun to send.
+    AcceptedAlone(Transfer),
+    /// A transfer is over, well or not.
+    Finished(Transfer),
+    /// A text that the user, or an earlier choice, accepted.
+    Text { from: Peer, text: Arc<str> },
+    /// Something chosen could not be added to the parcel.
+    NotAdded { path: PathBuf, why: Failure },
+    /// An address typed by hand gave this device.
+    Added(Peer),
+    /// An address typed by hand gave nothing.
+    NotFound { address: String, why: Failure },
+    /// Something went wrong on this side, outside a transfer.
+    Trouble(Failure),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tablet_is_told_from_a_phone_by_its_model() {
+        let kind = |kind, model| Kind::of(Some(&kind), model);
+        assert_eq!(kind(DeviceType::Mobile, "iPad"), Kind::Tablet);
+        assert_eq!(kind(DeviceType::Mobile, "Galaxy Tab S9"), Kind::Tablet);
+        assert_eq!(kind(DeviceType::Mobile, "Samsung"), Kind::Phone);
+        assert_eq!(kind(DeviceType::Desktop, "Windows"), Kind::Computer);
+        assert_eq!(kind(DeviceType::Headless, ""), Kind::Server);
+        assert_eq!(Kind::of(None, ""), Kind::Computer);
+    }
+
+    #[test]
+    fn progress_ends_at_one_and_never_divides_by_zero() {
+        let mut transfer = Transfer {
+            id: 1,
+            direction: Direction::Sending,
+            peer: Peer {
+                fingerprint: Fingerprint::parse(&"A".repeat(64)).unwrap(),
+                name: "Phone".into(),
+                kind: Kind::Phone,
+            },
+            title: String::new(),
+            text: None,
+            files: Count::default(),
+            bytes: Count { done: 0, total: 0 },
+            speed: Some(0),
+            silent: None,
+            phase: Phase::Moving,
+            failures: Vec::new(),
+            folder: None,
+            received: Vec::new(),
+        };
+        assert_eq!((transfer.part_done(), transfer.time_left()), (0.0, None));
+        transfer.bytes = Count {
+            done: 50,
+            total: 200,
+        };
+        transfer.speed = Some(100);
+        assert_eq!(transfer.part_done(), 0.25);
+        assert_eq!(transfer.time_left(), Some(Duration::from_secs(2)));
+        transfer.phase = Phase::Stopped(Failure::Cut);
+        assert_eq!(transfer.part_done(), 0.25, "the ring keeps its value");
+        transfer.phase = Phase::Done;
+        assert_eq!(transfer.part_done(), 1.0);
+    }
+}

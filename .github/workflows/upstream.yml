@@ -1,0 +1,66 @@
+name: LocalSend watch
+
+# crates/tetrapod-localsend is a copy, which Dependabot does not follow. Once a
+# week, this opens an issue when LocalSend has a newer release than the copy, or
+# an advisory that UPSTREAM.md does not list. One issue per release and per
+# advisory, and none again after it is closed.
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the copy with LocalSend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          crate=crates/tetrapod-localsend
+          upstream=repos/localsend/localsend
+
+          # The titles of all issues, read once: gh search is not immediate.
+          gh issue list --state all --limit 1000 --json title --jq '.[].title' > titles
+
+          open_issue() {
+            if grep -qxF -- "$1" titles; then
+              echo "already reported: $1"
+            else
+              gh issue create --title "$1" --body "$2"
+            fi
+          }
+
+          copied=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$crate/Cargo.toml" | head -n 1)
+          latest=$(gh api "$upstream/releases/latest" --jq .tag_name)
+          [ -n "$copied" ] && [ -n "$latest" ] || { echo "::error::a version is missing"; exit 1; }
+          newest=$(printf '%s\n' "$copied" "${latest#v}" | sort -V | tail -n 1)
+          if [ "$newest" != "$copied" ]; then
+            open_issue "LocalSend ${latest#v} is out" \
+              "$crate is a copy of $copied. Release notes: https://github.com/localsend/localsend/releases/tag/$latest. How to move: $crate/UPSTREAM.md."
+          fi
+
+          gh api --paginate "$upstream/security-advisories?state=published&per_page=100" \
+            --jq '.[].ghsa_id' > advisories
+          [ -s advisories ] || { echo "::error::no advisory was returned, the API may have changed"; exit 1; }
+          while read -r id; do
+            if ! grep -qF -- "$id" "$crate/UPSTREAM.md"; then
+              open_issue "LocalSend advisory $id" \
+                "https://github.com/localsend/localsend/security/advisories/$id is not listed in $crate/UPSTREAM.md. Check whether the copy is concerned, then add it to the table."
+            fi
+          done < advisories

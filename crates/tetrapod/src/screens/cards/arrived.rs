@@ -1,0 +1,136 @@
+//! What came of a transfer, and the texts that arrived.
+
+use super::{Desk, Sheet};
+use crate::app::{CARD, Letter, Message};
+use crate::engine::clean::is_deceptive;
+use crate::engine::state::{Direction, Phase, Transfer};
+use crate::i18n::{t, t_with};
+use crate::ui::controls::{one_line, pill, plain, words};
+use crate::wording;
+use iced::Length;
+use iced::widget::Column;
+
+/// The failures shown. The others are counted.
+const MOST_FAILURES: usize = 50;
+
+pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
+    let look = &desk.look;
+    let name = [("name", transfer.peer.name.as_str())];
+    let is_sending = transfer.direction == Direction::Sending;
+    let close = || Message::Dismiss(transfer.id);
+    let what = if transfer.text.is_some() {
+        t("text_title").to_string()
+    } else {
+        wording::what(transfer)
+    };
+
+    if let Phase::Stopped(why) = &transfer.phase {
+        let above = if is_sending {
+            "result_not_sent"
+        } else {
+            "result_not_received"
+        };
+        // What arrived before the cut is whole and stays.
+        let kept =
+            (!is_sending && !transfer.received.is_empty()).then(|| desk.below(t("result_kept")));
+        let again = is_sending.then_some(Message::SendAgain(transfer.id));
+        let main = match (again, &transfer.folder) {
+            (Some(again), _) => Some(pill(look, t("send_again"), Some(again)).id(CARD)),
+            (None, Some(folder)) if !transfer.received.is_empty() => {
+                let show = Message::ShowFolder(folder.clone());
+                Some(pill(look, t("show_folder"), Some(show)).id(CARD))
+            }
+            _ => None,
+        };
+        let content = desk
+            .column()
+            .push(desk.above(t_with(above, &name)))
+            .push(desk.head(&what, close()))
+            .push(desk.error(wording::explain(why)))
+            .push(kept)
+            .push(main.map(|main| desk.actions([main])));
+        return Sheet {
+            content,
+            warns: true,
+        };
+    }
+
+    let above = if is_sending {
+        "result_partly_sent"
+    } else {
+        "result_received"
+    };
+    let size = wording::size(transfer.bytes.done);
+    let detail = match &transfer.folder {
+        Some(folder) if !is_sending => {
+            let folder = wording::folder_name(folder);
+            t_with("size_in", &[("size", &size), ("folder", &folder)])
+        }
+        _ => size,
+    };
+    let failures = (!transfer.failures.is_empty()).then(|| failures(desk, transfer));
+    // The choice of the other user, not something that went wrong.
+    let left = transfer.left_there();
+    let left = (is_sending && left > 0).then(|| desk.below(wording::left_there(left)));
+    let show = transfer.folder.clone().filter(|_| !is_sending);
+    let show = show.map(|folder| {
+        let show = Some(Message::ShowFolder(folder));
+        pill(look, t("show_folder"), show).id(CARD)
+    });
+    let content = desk
+        .column()
+        .push(desk.above(t_with(above, &name)))
+        .push(desk.head(&what, close()))
+        .push(desk.below(detail))
+        .push(left)
+        .push(failures)
+        .push(show.map(|show| desk.actions([show])));
+    Sheet {
+        warns: !transfer.failures.is_empty(),
+        content,
+    }
+}
+
+fn failures<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Column<'a, Message> {
+    let look = &desk.look;
+    let count = transfer.failures.len();
+    let lines = transfer.failures.iter().take(MOST_FAILURES).map(|file| {
+        Column::new()
+            .push(one_line(look, &file.name, 12.0, look.text, desk.width))
+            .push(words(look, wording::explain(&file.why), 11.0, look.muted))
+            .into()
+    });
+    let others = count.saturating_sub(MOST_FAILURES) as u64;
+    let others = (others > 0)
+        .then(|| desk.below(t_with("and_others", &[("count", &wording::number(others))])));
+    let lines = Column::with_children(lines)
+        .push(others)
+        .spacing(look.px(5.0));
+    Column::new()
+        .push(desk.error(wording::missing(count as u64)))
+        .push(desk.scrolled(lines))
+        .spacing(look.px(5.0))
+}
+
+pub fn letter<'a>(desk: &Desk<'a>, letter: &'a Letter) -> Sheet<'a> {
+    let look = &desk.look;
+    // It can hold anything, and what is copied is what was sent.
+    let is_hidden = |c: &char| is_deceptive(*c) && *c != '\n' && *c != '\t';
+    let shown: String = letter.text.chars().filter(|c| !is_hidden(c)).collect();
+    let has_hidden = shown.len() != letter.text.len();
+    let text = words(look, shown, 13.0, look.heading).width(Length::Fill);
+    let copy = if letter.copied { "copied" } else { "copy" };
+    let content = desk
+        .column()
+        .push(desk.above(t_with("letter_from", &[("name", &letter.from.name)])))
+        .push(desk.scrolled(text))
+        .push(has_hidden.then(|| desk.error(t("letter_hidden"))))
+        .push(desk.actions([
+            pill(look, t(copy), Some(Message::CopyLetter)).id(CARD),
+            plain(look, t("close"), Some(Message::CloseLetter)),
+        ]));
+    Sheet {
+        content,
+        warns: false,
+    }
+}

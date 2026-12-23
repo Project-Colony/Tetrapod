@@ -1,0 +1,515 @@
+//! The radar: this computer with its four arms, and the devices around it.
+
+use crate::app::{App, Message, OnPress, Panel, Spot, control};
+use crate::engine::state::{Device, Direction, Kind, Phase, Standing, Transfer};
+use crate::engine::{Failure, Fingerprint};
+use crate::i18n::{t, t_with};
+use crate::ui::controls::{bold, line, one_line, title, words};
+use crate::ui::fit::measure;
+use crate::ui::look::mix;
+use crate::ui::plan::{CENTRE, NAME_GAP};
+use crate::ui::press::{Disc, Press};
+use crate::ui::shapes::{self, Edge, Portrait, Ring, SHEET};
+use crate::ui::sky::{Sky, Travel, Trip};
+use crate::ui::{Look, Plan};
+use crate::wording;
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{column, container, pin, space};
+use iced::{Color, Element, Length, Padding, Point, Rectangle, Size, Vector};
+use std::f32::consts::FRAC_1_SQRT_2;
+use std::time::Duration;
+
+/// The name of the centre for the keyboard.
+const HERE: &str = "here";
+
+/// Who is on the radar, with the number of the seat.
+pub fn seated(app: &App) -> Vec<(usize, Spot)> {
+    let look = Look::current(app.size);
+    app.seated(Plan::new(app.size, &look).seats().len())
+}
+
+/// What lies under the devices.
+pub fn sky(app: &App, look: &Look, plan: &Plan) -> Sky {
+    Sky {
+        look: *look,
+        plan: *plan,
+        searching: app.state.search != Default::default(),
+        trips: trips(app, plan),
+    }
+}
+
+/// The roads between the centre and the devices.
+fn trips(app: &App, plan: &Plan) -> Vec<Trip> {
+    let seats = plan.seats();
+    app.seated(seats.len())
+        .into_iter()
+        .filter_map(|(seat, spot)| {
+            let Spot::Device(fingerprint) = spot else {
+                return None;
+            };
+            let transfer = app.last_trip(&fingerprint)?;
+            let state = match &transfer.phase {
+                Phase::Moving if transfer.silent.is_none() => Travel::Moving,
+                Phase::Stopped(Failure::Cancelled) | Phase::Done => return None,
+                Phase::Stopped(_) => Travel::Broken,
+                _ => Travel::Waiting,
+            };
+            Some(Trip {
+                device: seats[seat],
+                inwards: transfer.direction == Direction::Receiving,
+                state,
+            })
+        })
+        .collect()
+}
+
+/// Everything on the radar that can be pressed, in the order of the keyboard.
+pub fn controls<'a>(app: &'a App, look: &Look, plan: &Plan) -> Vec<Element<'a, Message>> {
+    let mut controls = vec![centre(app, look, plan)];
+    controls.extend(arms(app, look, plan));
+    let seats = plan.seats();
+    for (seat, spot) in app.seated(seats.len()) {
+        controls.extend(place(app, look, plan, seats[seat], &spot));
+    }
+    controls
+}
+
+fn centre<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
+    let look = *look;
+    let radius = plan.px(CENTRE);
+    let parcel = &app.state.parcel;
+    let count = parcel.files();
+    // The longest that fits is shown.
+    let details = if app.is_writing() {
+        vec![t("a_text").to_string()]
+    } else if parcel.items.is_empty() {
+        vec![t("nothing_ready").to_string()]
+    } else if parcel.sent {
+        vec![wording::files_sent(count), t("caption_sent").to_string()]
+    } else {
+        let short = t_with("files_short", &[("count", &wording::number(count))]);
+        vec![wording::files(count), short, wording::number(count)]
+    };
+    let is_link = !parcel.items.is_empty();
+    let over = look.over(look.surface);
+    let name = t("this_computer");
+    let fits = |text: &str, size: f32, font, width: f32| {
+        measure(text, font, look.px(size).round(), f32::MAX).width <= width
+    };
+    // The words are on two lines near the middle: the circle is a little
+    // narrower there.
+    let name = fits(name, 17.0, look.typo.bold, 1.8 * radius)
+        .then(|| bold(&over, name, 17.0, over.heading));
+    let mut details = details.into_iter();
+    let detail = details.find(|text| fits(text, 12.0, look.typo.regular, 1.72 * radius));
+    // The outline is half outside of the circle.
+    let half = radius + plan.px(4.0);
+    // Without the name, a number alone would say nothing: a document is above.
+    let sheet = (name.is_none() && is_link).then(|| plan.px(SHEET.height));
+    // The words lead to the list, as a link does.
+    let link = detail.as_deref().filter(|_| is_link).map(|text| {
+        let size =
+            |size: f32, font, text: &str| measure(text, font, look.px(size).round(), f32::MAX);
+        let detail = size(12.0, look.typo.regular, text);
+        let above = sheet.unwrap_or_else(|| {
+            let name = size(17.0, look.typo.bold, t("this_computer"));
+            name.height
+        });
+        let tall = above + look.px(4.0) + detail.height;
+        let corner = Point::new(half - detail.width / 2.0, half + tall / 2.0);
+        let underline = Rectangle::new(corner, Size::new(detail.width, look.px(1.0)));
+        let sheet = sheet.map(|height| Point::new(half, half - (tall - height) / 2.0));
+        (underline, sheet)
+    });
+    let line = mix(look.surface, over.muted, 0.6);
+    let detail = detail.map(|text| words(&over, text, 12.0, over.muted));
+    let content = column![]
+        .push(sheet.map(|height| space().height(height)))
+        .push(name)
+        .push(detail)
+        .spacing(look.px(4.0))
+        .align_x(Horizontal::Center);
+    let awake = app.dragging;
+    let scale = plan.scale;
+    let press = Press::new(content, move |frame, status| {
+        shapes::centre(frame, &look, scale, status, awake);
+        if let Some((underline, sheet)) = link {
+            frame.fill_rectangle(underline.position(), underline.size(), line);
+            if let Some(at) = sheet {
+                shapes::document(frame, &look, at, 0.0, scale, 1.0);
+            }
+        }
+    })
+    .id(HERE)
+    .disc(Disc {
+        centre: Point::new(half, half),
+        radius,
+    })
+    .on_press(Message::Open(Panel::Parcel))
+    .width(2.0 * half)
+    .height(2.0 * half);
+    pin(press)
+        .x(plan.centre.x - half)
+        .y(plan.centre.y - half)
+        .into()
+}
+
+/// The four arms, each a way to add something. Their names show as long as no
+/// road and no device is in the way, then under the pointer.
+fn arms<'a>(app: &App, look: &Look, plan: &Plan) -> impl Iterator<Item = Element<'a, Message>> {
+    let look = *look;
+    let plan = *plan;
+    let is_calm = trips(app, &plan).is_empty();
+    let seats = plan.seats();
+    let devices: Vec<Rectangle> = app
+        .seated(seats.len())
+        .into_iter()
+        .map(|(seat, _)| plan.taken(seats[seat]))
+        .collect();
+    let actions = [
+        ("arm_files", -1.0, -1.0, Message::PickFiles),
+        ("arm_folder", 1.0, -1.0, Message::PickFolders),
+        ("arm_paste", -1.0, 1.0, Message::Paste),
+        ("arm_text", 1.0, 1.0, Message::Open(Panel::Write(None))),
+    ];
+    actions.into_iter().map(move |(key, x, y, message)| {
+        let name = t(key);
+        let size = look.px(12.0).round();
+        let words_width = measure(name, look.typo.regular, size, f32::MAX)
+            .width
+            .ceil()
+            + 8.0;
+        let radius = plan.px(21.0).max(11.0);
+        let height = (2.0 * radius).max(look.px(20.0));
+        let side = plan.px(80.0) * FRAC_1_SQRT_2;
+        let middle = Point::new(plan.centre.x + x * side, plan.centre.y + y * side);
+        let width = 2.0 * radius + words_width;
+        let is_left = x < 0.0;
+        let corner = Point::new(
+            if is_left {
+                middle.x + radius - width
+            } else {
+                middle.x - radius
+            },
+            middle.y - height / 2.0,
+        );
+        let whole = Rectangle::new(corner, Size::new(width, height));
+        let is_named = is_calm && !devices.iter().any(|device| device.intersects(&whole));
+        let hit = Point::new(middle.x - corner.x, height / 2.0);
+        let centre = Point::ORIGIN + (plan.centre - corner);
+        let outwards = Vector::new(x * FRAC_1_SQRT_2, y * FRAC_1_SQRT_2);
+        let padding = if is_left {
+            Padding::ZERO.right(2.0 * radius + 4.0)
+        } else {
+            Padding::ZERO.left(2.0 * radius + 4.0)
+        };
+        let color = if is_named { look.muted } else { look.text };
+        let label = words(&look, name, 12.0, color).wrapping(iced::widget::text::Wrapping::None);
+        let press = Press::new(label, move |frame, status| {
+            shapes::arm(frame, &look, plan.scale, centre, outwards, status);
+        })
+        .shy(!is_named)
+        .disc(Disc {
+            centre: hit,
+            radius,
+        })
+        .on_press(message)
+        .align(
+            if is_left {
+                Horizontal::Right
+            } else {
+                Horizontal::Left
+            },
+            Vertical::Center,
+        )
+        .padding(padding)
+        .width(width)
+        .height(height);
+        pin(press).x(corner.x).y(corner.y).into()
+    })
+}
+
+/// How the last line under a device is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Plain,
+    Alarm,
+    /// What a press would do.
+    Action,
+}
+
+/// The last line under a device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caption {
+    pub text: String,
+    /// Says less, for a place where `text` does not fit.
+    pub short: Option<String>,
+    pub tone: Tone,
+}
+
+impl Caption {
+    fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            short: None,
+            tone,
+        }
+    }
+
+    fn or(mut self, short: impl Into<String>) -> Self {
+        self.short = Some(short.into());
+        self
+    }
+
+    /// The one that fits in `width`.
+    pub fn fit(&self, look: &Look, size: f32, width: f32) -> &str {
+        let taken = measure(
+            &self.text,
+            look.typo.regular,
+            look.px(size).round(),
+            f32::MAX,
+        );
+        match &self.short {
+            Some(short) if taken.width > width => short,
+            _ => &self.text,
+        }
+    }
+}
+
+/// A device, then its name.
+fn place<'a>(
+    app: &'a App,
+    look: &Look,
+    plan: &Plan,
+    seat: Point,
+    spot: &Spot,
+) -> [Element<'a, Message>; 2] {
+    let look = *look;
+    let (portrait, name, caption, panel) = match spot {
+        Spot::Device(fingerprint) => {
+            let Some(device) = app.device(fingerprint) else {
+                return [space().into(), space().into()];
+            };
+            let caption = if app.pointed.as_ref() == Some(spot) {
+                on_press(app, fingerprint)
+            } else {
+                caption(app, device)
+            };
+            let panel = Panel::Device(fingerprint.clone());
+            let portrait = portrait(app, device);
+            (Some(portrait), device.name.clone(), caption, panel)
+        }
+        Spot::Unencrypted(address) => {
+            let mut devices = app.state.unencrypted.iter();
+            let Some(device) = devices.find(|device| device.address == *address) else {
+                return [space().into(), space().into()];
+            };
+            let portrait = Portrait {
+                kind: device.kind,
+                edge: Edge::Dashed,
+                away: true,
+                ring: None,
+            };
+            let caption = Caption::new(Tone::Plain, t("not_encrypted"));
+            let panel = Panel::Unencrypted(address.clone());
+            (Some(portrait), device.name.clone(), caption, panel)
+        }
+        Spot::Others(count) => (
+            None,
+            t("others").to_string(),
+            Caption::new(Tone::Plain, wording::devices(*count as u64)),
+            Panel::Others,
+        ),
+    };
+
+    let scale = plan.target(1.0);
+    let reach = portrait.map_or(34.0, |portrait| portrait.reach()) * scale;
+    // Room for the ring of the keyboard.
+    let radius = reach + 7.0;
+    let content: Element<'a, Message> = match (portrait, spot) {
+        (None, Spot::Others(count)) => bold(
+            &look,
+            format!("+{count}"),
+            15.0,
+            look.over(look.body).heading,
+        )
+        .into(),
+        _ => space().into(),
+    };
+    let circle = Press::new(content, move |frame, status| match portrait {
+        Some(portrait) => portrait.draw(frame, &look, scale, status),
+        None => shapes::crowd(frame, &look, scale, status),
+    })
+    .id(control(spot))
+    .disc(Disc {
+        centre: Point::new(radius, radius),
+        radius: reach,
+    })
+    .on_press(Message::Press(spot.clone()))
+    .on_point(
+        Message::Point(spot.clone(), true),
+        Message::Point(spot.clone(), false),
+    )
+    .width(2.0 * radius)
+    .height(2.0 * radius);
+    let circle = pin(circle).x(seat.x - radius).y(seat.y - radius);
+
+    let width = plan.name_width();
+    let side = look.px(2.0);
+    let room = width - 2.0 * side;
+    let color = color(&look, caption.tone);
+    let words = column![
+        title(&look, &name, 15.0, look.heading, room, 1),
+        one_line(&look, caption.fit(&look, 12.0, room), 12.0, color, room),
+    ]
+    .spacing(look.px(2.0))
+    .align_x(Horizontal::Center);
+    let label = line(&look, words, Message::Open(panel))
+        .width(Length::Shrink)
+        .align(Horizontal::Center, Vertical::Center)
+        .padding([look.px(2.0), side]);
+    let has_ring = portrait.is_some_and(|portrait| portrait.ring.is_some());
+    let gap = NAME_GAP + if has_ring { 2.5 } else { 0.0 };
+    // The rings go through the names. With high contrast they would cut the
+    // letters.
+    let label = container(label).style(move |_theme| container::Style {
+        background: look.strong.then(|| look.ground.into()),
+        ..container::Style::default()
+    });
+    let label = pin(container(label).center_x(width))
+        .x(seat.x - width / 2.0)
+        .y(seat.y + reach + look.px(gap - 2.0));
+    [circle.into(), label.into()]
+}
+
+pub fn portrait(app: &App, device: &Device) -> Portrait {
+    let transfer = app.last_trip(&device.fingerprint);
+    let ring = transfer.and_then(|transfer| match &transfer.phase {
+        Phase::Stopped(Failure::Cancelled) => None,
+        phase => Some(Ring {
+            part: transfer.part_done(),
+            broken: matches!(phase, Phase::Stopped(_)),
+        }),
+    });
+    Portrait {
+        kind: device.kind,
+        edge: match device.standing {
+            Standing::Known(_) => Edge::Full,
+            Standing::Unknown => Edge::Dashed,
+            Standing::Impostor { .. } => Edge::Alarm,
+        },
+        away: !device.here && ring.is_none(),
+        ring,
+    }
+}
+
+/// What a press on the device does, while it is pointed at.
+fn on_press(app: &App, fingerprint: &Fingerprint) -> Caption {
+    let action = |key| Caption::new(Tone::Action, t(key));
+    match app.on_press(fingerprint) {
+        OnPress::SendFiles => {
+            let files = wording::files(app.state.parcel.files());
+            let text = t_with("press_send", &[("files", &files)]);
+            Caption::new(Tone::Action, text).or(t("press_send_short"))
+        }
+        OnPress::SendText => action("press_text"),
+        OnPress::Follow => action("press_follow"),
+        OnPress::Look => action("press_look"),
+    }
+}
+
+/// The line under the name of a device: what happens with it, else who it is.
+pub fn caption(app: &App, device: &Device) -> Caption {
+    let plain = |text: &str| Caption::new(Tone::Plain, text);
+    if let Some(transfer) = app.last_trip(&device.fingerprint)
+        && let Some(told) = progress(transfer)
+    {
+        return told;
+    }
+    let code = [("code", device.fingerprint.code())];
+    match device.standing {
+        Standing::Impostor { .. } => Caption::new(Tone::Alarm, t("caption_impostor")),
+        _ if !device.here => plain(&seen(app, device)),
+        Standing::Known(_) => plain(t("caption_known")),
+        Standing::Unknown => {
+            // A word for a feminine kind of device, in French.
+            let key = if device.kind == Kind::Tablet {
+                "caption_unknown_tablet"
+            } else {
+                "caption_unknown"
+            };
+            plain(&t_with(key, &code)).or(t_with("code", &code))
+        }
+    }
+}
+
+pub fn seen(app: &App, device: &Device) -> String {
+    let since = app.now.and_then(|now| {
+        // Never seen by this version of the list.
+        let is_dated = device.last_seen > std::time::UNIX_EPOCH;
+        now.duration_since(device.last_seen)
+            .ok()
+            .filter(|_| is_dated)
+    });
+    match since {
+        Some(since) => t_with("seen", &[("when", &wording::ago(since))]),
+        None => t("caption_away").to_string(),
+    }
+}
+
+/// How far a transfer is, in a few words. `None` when there is nothing left to
+/// say about it.
+pub fn progress(transfer: &Transfer) -> Option<Caption> {
+    let percent = wording::percent(transfer.part_done());
+    let is_sending = transfer.direction == Direction::Sending;
+    let plain = |text: String| Caption::new(Tone::Plain, text);
+    let alarm = |text: String| Caption::new(Tone::Alarm, text);
+    Some(match &transfer.phase {
+        Phase::Preparing => plain(t("caption_preparing").to_string()),
+        Phase::Asking => plain(t("caption_asking").to_string()),
+        Phase::Pin { .. } => plain(t("caption_pin").to_string()),
+        Phase::Moving => match (transfer.silent, transfer.speed) {
+            (Some(silent), _) => {
+                let time = wording::lasting(silent.max(Duration::from_secs(1)));
+                plain(t_with("caption_silent", &[("time", &time)]))
+            }
+            (None, Some(speed)) if speed > 0 => {
+                plain(format!("{percent}, {}", wording::speed(speed))).or(percent)
+            }
+            _ => plain(percent),
+        },
+        Phase::Done => {
+            let word = t(if is_sending {
+                "caption_sent"
+            } else {
+                "caption_received"
+            });
+            match wording::part(transfer) {
+                None => plain(word.to_string()),
+                Some(part) => plain(format!("{word}, {part}")).or(part),
+            }
+        }
+        Phase::Stopped(Failure::Cancelled) => return None,
+        Phase::Stopped(Failure::Refused) => alarm(t("caption_refused").to_string()),
+        // Nothing had left.
+        Phase::Stopped(_) if transfer.bytes.done == 0 => alarm(
+            t(if is_sending {
+                "caption_not_sent"
+            } else {
+                "caption_not_received"
+            })
+            .to_string(),
+        ),
+        Phase::Stopped(_) => alarm(t_with("caption_cut", &[("percent", &percent)])),
+    })
+}
+
+/// The colour of a caption on `look`.
+pub fn color(look: &Look, tone: Tone) -> Color {
+    match tone {
+        Tone::Plain => look.muted,
+        Tone::Alarm => look.error,
+        Tone::Action => look.text,
+    }
+}

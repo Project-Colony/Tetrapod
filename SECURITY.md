@@ -1,8 +1,15 @@
 # Security Policy
 
-Tetrapod is an empty base for now. It has no network code. It reads one file,
-its own preferences, and writes that file and a log. A preferences file that
-crashes it, hangs it or makes it write anywhere else is in scope.
+Tetrapod listens on port 53317 for every device of the local network, and
+writes what they send once the user accepts. In scope: writing outside the
+chosen folder or over an existing file, receiving without the user's agreement,
+passing for a known device, sending to another device than the chosen one,
+filling the disk or the memory, a received name that runs or hides something,
+and reading the private key in `identity.json` from another account.
+
+The network core in `crates/tetrapod-localsend` is LocalSend's. A flaw that is
+also in LocalSend 1.19.1 is better reported
+[there](https://github.com/localsend/localsend/security/advisories/new) too.
 
 ## Supported versions
 

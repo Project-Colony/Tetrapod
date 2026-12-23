@@ -1,0 +1,907 @@
+//! The window: its state, and what each message does. `crate::screens` draws
+//! it.
+
+mod cards;
+#[cfg(test)]
+pub mod demo;
+#[cfg(test)]
+mod driver;
+mod edit;
+mod keys;
+mod outside;
+mod seats;
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod tests;
+mod windows;
+
+pub use cards::{Card, Letter, Panel};
+pub use edit::{Edit, Page};
+pub use keys::control;
+pub use seats::Spot;
+
+use crate::desktop::clipboard::{self, Copied};
+use crate::desktop::files::{self, Picked};
+use crate::desktop::{About, Desk, Said};
+use crate::engine::state::{Offer, Phase, Reception, Request, Standing, Transfer};
+use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Setup, State, Update};
+use crate::i18n::{t, t_with};
+use crate::instance::{Order, Orders};
+use crate::preferences::{self, Prefs};
+use crate::ui::{Look, focus};
+use crate::{NAME, places, screens, wording};
+use colony_ui::theme::{active_palette, effective_accent};
+use iced::time::Instant;
+use iced::widget::text_editor;
+use iced::{Element, Size, Subscription, Task, Theme, keyboard, window};
+use seats::Seats;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+/// How long a message that needs no answer stays.
+const NOTICE: Duration = Duration::from_secs(6);
+/// How long "sent" stays under a device.
+const SENT: Duration = Duration::from_secs(8);
+/// How long the radar takes to make room for a card.
+const MAKES_ROOM: Duration = Duration::from_millis(220);
+/// How often an open window learns who has come and who has left.
+const LOOK_AROUND: Duration = Duration::from_secs(150);
+/// A request cannot be answered in its first moments: the card may come under a
+/// click or a key that was for something else.
+const TOO_SOON: Duration = Duration::from_millis(800);
+
+/// The fields and cards that the keyboard is sent to.
+pub const PIN: &str = "pin";
+pub const ADDRESS: &str = "address";
+pub const DRAFT: &str = "draft";
+pub const CARD: &str = "card";
+
+#[derive(Default)]
+pub struct App {
+    pub prefs: Prefs,
+    /// Where preferences are saved. `None` keeps them in memory: in the tests,
+    /// and on a system without a configuration folder.
+    prefs_path: Option<PathBuf>,
+    pub page: Page,
+    /// `None` in the tests, and when it could not start.
+    engine: Option<Engine>,
+    /// What the engine last said.
+    pub state: State,
+
+    window: Option<window::Id>,
+    pub size: Size,
+    focused: bool,
+    /// The window hears of files dropped on it. iced does not on Wayland.
+    pub can_drop: bool,
+    /// Files are held over the window.
+    pub dragging: bool,
+    desk: Desk,
+    /// The desktop shows the icon, so the window can be closed.
+    pub has_icon: bool,
+    /// The desktop shows no notification with buttons.
+    no_buttons: bool,
+    /// The user was told that the program goes on without its window.
+    told_staying: bool,
+
+    seats: Seats,
+    /// The device under the pointer or the keyboard.
+    pub pointed: Option<Spot>,
+    /// How far the radar has moved to make room for a wide card, from 0 to 1.
+    pub aside: f32,
+    /// The last frame of that movement.
+    last_frame: Option<Instant>,
+    pub panel: Option<Panel>,
+    /// The panel was opened over a request, which waits behind it.
+    request_behind: bool,
+    pub letters: VecDeque<Letter>,
+    pub answer: Answer,
+    /// The text to send, kept until it is sent.
+    pub draft: text_editor::Content,
+    pub address: String,
+    pub address_state: Knock,
+    pub pin: String,
+    /// The device that the next press on "forget" forgets.
+    pub about_to_forget: Option<Fingerprint>,
+    pub notice: Option<Notice>,
+    number: u64,
+    pub now: Option<SystemTime>,
+}
+
+/// What the user chose on the card of a request, before the answer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Answer {
+    /// The request that can be answered now.
+    ready: Option<u64>,
+    pub details: bool,
+    pub always: bool,
+    /// Another folder than the usual one.
+    pub folder: Option<PathBuf>,
+}
+
+/// What a press on a device of the radar does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnPress {
+    SendFiles,
+    SendText,
+    /// Shows the transfer that runs.
+    Follow,
+    /// Shows who it is.
+    Look,
+}
+
+/// The address typed by hand.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Knock {
+    #[default]
+    Idle,
+    Waiting,
+    Failed(Failure),
+}
+
+/// A message over the window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    /// Stays until it is read.
+    pub is_error: bool,
+    number: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Preferences
+    TogglePreferences,
+    Edit(Edit),
+
+    // The window and what is around it
+    Window(window::Id, window::Event),
+    Key(keyboard::Event),
+    Desk(Said),
+    /// Another launch of the program asks for something.
+    Order(Order),
+    Quit,
+    /// The same, although a transfer runs.
+    QuitNow,
+    Leave,
+    DismissNotice,
+    NoticeExpired(u64),
+
+    /// A frame, while the radar makes room for a card.
+    Frame(Instant),
+
+    Engine(Update),
+    LookAround,
+    RenewIdentity,
+    TryPortAgain,
+
+    // The parcel
+    PickFiles,
+    PickFolders,
+    Picked(Picked),
+    Paste,
+    Pasted(Copied),
+    RemoveItem(u64),
+    EmptyParcel,
+
+    // The radar
+    Point(Spot, bool),
+    Press(Spot),
+    Open(Panel),
+    ClosePanel,
+    Search,
+    SearchNeighbours,
+    Address(String),
+    AddAddress,
+
+    // One device
+    Send(Fingerprint),
+    Accept(Fingerprint, Accept),
+    Forget(Fingerprint),
+    CancelTransfer(u64),
+    Dismiss(u64),
+    SendAgain(u64),
+    Pin(String),
+    SendPin(u64),
+    Write(text_editor::Action),
+    SendDraft(Option<Fingerprint>),
+
+    // A request, and what arrived
+    Ready(u64),
+    Details,
+    Always(bool),
+    OtherFolder(u64),
+    FolderPicked(u64, Picked),
+    Yes(u64),
+    No(u64),
+    CopyLetter,
+    CloseLetter,
+    Copy(String),
+    ShowFolder(PathBuf),
+}
+
+/// Runs until the user quits. The window can come and go.
+pub fn run(order: Order, orders: Orders) -> iced::Result {
+    // iced wants to be able to boot again, and never does.
+    let start = Mutex::new(Some((order, orders)));
+    // The Colony fonts: JetBrainsMono Nerd Font for the interface and its
+    // glyphs, OpenDyslexic for the accessibility swap, Font Awesome.
+    colony_ui::fonts::BYTES
+        .into_iter()
+        .fold(
+            iced::daemon(
+                move || App::boot(start.lock().ok().and_then(|mut start| start.take())),
+                App::update,
+                App::view,
+            ),
+            |daemon, font| daemon.font(font),
+        )
+        .title(|_: &App, _window| NAME.to_string())
+        .theme(|app: &App, _window| app.theme())
+        .subscription(App::subscription)
+        .default_font(colony_ui::ui_font())
+        // The radar is made of slanted lines and circles.
+        .antialiasing(true)
+        .run()
+}
+
+impl App {
+    /// The state at launch, with the saved preferences in effect before the
+    /// first frame is drawn.
+    fn boot(start: Option<(Order, Orders)>) -> (Self, Task<Message>) {
+        let prefs_path = preferences::file_path();
+        let loaded = prefs_path
+            .as_deref()
+            .map_or(Ok(Prefs::default()), preferences::load);
+        let (prefs, error) = match loaded {
+            Ok(prefs) => (prefs, None),
+            Err(error) => (Prefs::default(), Some(error)),
+        };
+        // Before the notice below, so it is written in the chosen language.
+        prefs.apply();
+
+        let (desk, said) = Desk::connect();
+        let mut app = Self {
+            prefs,
+            prefs_path,
+            desk,
+            size: crate::ui::look::DRAWN_FOR,
+            can_drop: !windows::is_wayland(),
+            now: Some(SystemTime::now()),
+            ..Self::default()
+        };
+        if let Some(error) = error {
+            tracing::warn!("cannot read the preferences: {error}");
+            app.fail(t_with("preferences_load_failed", &[("error", &error)]));
+        }
+        app.page.starts_with_session = edit::repair_startup();
+        let mut tasks = vec![Task::run(said, Message::Desk), app.start_engine()];
+        if let Some((order, orders)) = start {
+            tasks.push(app.obey(order));
+            tasks.push(Task::run(orders.stream(), Message::Order));
+        }
+        app.wear_face();
+        (app, Task::batch(tasks))
+    }
+
+    fn start_engine(&mut self) -> Task<Message> {
+        let settings = self.prefs.transfers.clone();
+        let started =
+            places::engine().and_then(|places| Engine::start(Setup::new(places, settings)));
+        match started {
+            Ok((engine, updates)) => {
+                self.engine = Some(engine);
+                Task::run(updates.stream(), Message::Engine)
+            }
+            Err(error) => {
+                tracing::error!("cannot start: {error}");
+                self.state.reception = Reception::Broken {
+                    detail: error.to_string(),
+                };
+                Task::none()
+            }
+        }
+    }
+
+    fn obey(&mut self, order: Order) -> Task<Message> {
+        match order {
+            Order::Run => Task::none(),
+            Order::Show => self.come_forward(),
+            Order::Add(files) => {
+                self.add(files.into_iter().map(PathBuf::from).collect());
+                self.come_forward()
+            }
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        if !cfg!(test) {
+            self.now = Some(SystemTime::now());
+        }
+        let before = self.request_in_front();
+        let mut task = self.act(message);
+        let request = self.request_in_front();
+        if request.is_some() && request != before {
+            task = Task::batch([task, self.arm()]);
+        }
+        if !colony_ui::effects_enabled() {
+            self.aside = self.aside_goal();
+        }
+        self.wear_face();
+        task
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
+        // Any other action takes the question back.
+        let about_to_forget = self.about_to_forget.take();
+        match message {
+            Message::TogglePreferences => return self.toggle_preferences(),
+            Message::Edit(edit) => {
+                self.about_to_forget = about_to_forget;
+                return self.edit(edit);
+            }
+
+            Message::Window(id, event) => {
+                self.about_to_forget = about_to_forget;
+                return self.window_said(id, event);
+            }
+            Message::Key(event) => return self.key(event),
+            Message::Desk(said) => return self.desk_said(said),
+            Message::Order(order) => return self.obey(order),
+            Message::Quit => return self.quit(),
+            Message::QuitNow => return self.quit_now(),
+            Message::Leave => return self.leave(),
+            Message::DismissNotice => self.notice = None,
+            Message::NoticeExpired(number) => {
+                self.about_to_forget = about_to_forget;
+                self.notice.take_if(|notice| notice.number == number);
+            }
+
+            Message::Frame(now) => {
+                self.about_to_forget = about_to_forget;
+                self.move_aside(now);
+            }
+
+            Message::LookAround => {
+                self.about_to_forget = about_to_forget;
+                self.tell(Engine::refresh);
+            }
+            Message::Engine(update) => {
+                self.about_to_forget = about_to_forget;
+                return match update {
+                    Update::State(state) => self.changed(*state),
+                    Update::Event(event) => self.happened(*event),
+                };
+            }
+            Message::RenewIdentity => {
+                self.panel = None;
+                self.tell(Engine::renew_identity);
+            }
+            Message::TryPortAgain => {
+                let settings = self.prefs.transfers.clone();
+                self.tell(|engine| engine.configure(settings));
+            }
+
+            Message::PickFiles => {
+                let title = t("pick_files").to_string();
+                return Task::perform(files::pick_files(title), Message::Picked);
+            }
+            Message::PickFolders => {
+                let title = t("pick_folders").to_string();
+                return Task::perform(files::pick_folders(title), Message::Picked);
+            }
+            Message::Picked(Picked::Paths(paths)) => self.add(paths),
+            Message::Picked(Picked::Nothing) => {}
+            Message::Picked(Picked::NoPicker) | Message::FolderPicked(_, Picked::NoPicker) => {
+                self.fail(t("no_picker").to_string());
+            }
+            Message::Paste => return Task::perform(clipboard::read(), Message::Pasted),
+            Message::Pasted(copied) => return self.paste(copied),
+            Message::RemoveItem(item) => self.tell(|engine| engine.remove(item)),
+            Message::EmptyParcel => self.tell(Engine::clear),
+
+            Message::Point(spot, true) => {
+                self.about_to_forget = about_to_forget;
+                self.pointed = Some(spot);
+            }
+            Message::Point(spot, false) => {
+                self.about_to_forget = about_to_forget;
+                self.pointed.take_if(|pointed| *pointed == spot);
+            }
+            Message::Press(spot) => return self.press(&spot),
+            Message::Open(panel) => return self.open(panel),
+            Message::ClosePanel => self.panel = None,
+            Message::Search => self.tell(Engine::search),
+            Message::SearchNeighbours => {
+                self.panel.take_if(|panel| *panel == Panel::Guide);
+                self.tell(Engine::search_neighbours);
+            }
+            Message::Address(address) => {
+                self.address = address;
+                self.address_state = Knock::Idle;
+            }
+            Message::AddAddress => {
+                let typed = self.address.trim().to_string();
+                if !typed.is_empty() && self.address_state != Knock::Waiting {
+                    self.address_state = Knock::Waiting;
+                    self.tell(|engine| engine.add_address(typed));
+                }
+            }
+
+            Message::Send(device) => self.send(device),
+            Message::Accept(device, accept) => {
+                self.tell(|engine| engine.set_accept(device, accept));
+            }
+            Message::Forget(device) => {
+                if about_to_forget.as_ref() == Some(&device) {
+                    self.panel
+                        .take_if(|panel| *panel == Panel::Device(device.clone()));
+                    self.tell(|engine| engine.forget(device));
+                } else {
+                    self.about_to_forget = Some(device);
+                }
+            }
+            Message::CancelTransfer(id) => self.tell(|engine| engine.cancel(id)),
+            Message::Dismiss(id) => self.dismiss(id),
+            Message::SendAgain(id) => self.tell(|engine| engine.send_again(id)),
+            Message::Pin(pin) => self.pin = pin,
+            Message::SendPin(id) => {
+                let pin = std::mem::take(&mut self.pin).trim().to_string();
+                if !pin.is_empty() {
+                    self.tell(|engine| engine.pin(id, pin));
+                }
+            }
+            Message::Write(action) => self.draft.perform(action),
+            Message::SendDraft(device) => return self.send_draft(device),
+
+            Message::Ready(id) => {
+                self.about_to_forget = about_to_forget;
+                self.answer.ready = Some(id);
+            }
+            Message::Details => self.answer.details = !self.answer.details,
+            Message::Always(always) => self.answer.always = always,
+            Message::OtherFolder(id) => {
+                let title = t("pick_received").to_string();
+                return Task::perform(files::pick_folder(title), move |picked| {
+                    Message::FolderPicked(id, picked)
+                });
+            }
+            Message::FolderPicked(id, Picked::Paths(mut paths)) => {
+                if self.request_is(id) {
+                    self.answer.folder = paths.pop();
+                }
+            }
+            Message::FolderPicked(_, Picked::Nothing) => {}
+            Message::Yes(id) => {
+                if self.can_answer(id) {
+                    let always = self.answer.always;
+                    let folder = self.answer.folder.clone();
+                    self.tell(|engine| engine.accept(id, always, folder));
+                }
+            }
+            Message::No(id) => {
+                if self.can_answer(id) {
+                    self.tell(|engine| engine.refuse(id));
+                }
+            }
+            Message::CopyLetter => {
+                if let Some(letter) = self.letters.front_mut() {
+                    letter.copied = true;
+                    return iced::clipboard::write(letter.text.to_string());
+                }
+            }
+            Message::CloseLetter => {
+                self.letters.pop_front();
+            }
+            Message::Copy(text) => {
+                let copy = iced::clipboard::write(text);
+                return Task::batch([copy, self.say(t("copied").to_string())]);
+            }
+            Message::ShowFolder(folder) => self.show_folder(&folder),
+        }
+        Task::none()
+    }
+
+    /// Gives an order to the engine, if there is one.
+    fn tell(&self, order: impl FnOnce(&Engine)) {
+        if let Some(engine) = &self.engine {
+            order(engine);
+        }
+    }
+
+    pub fn transfer(&self, id: u64) -> Option<&Transfer> {
+        self.state.transfers.iter().find(|one| one.id == id)
+    }
+
+    fn dismiss(&self, id: u64) {
+        self.tell(|engine| engine.dismiss(id));
+    }
+
+    /// Every way to add files ends here.
+    fn add(&self, paths: Vec<PathBuf>) {
+        self.tell(|engine| engine.add(paths));
+    }
+
+    fn paste(&mut self, copied: Copied) -> Task<Message> {
+        match copied {
+            Copied::Files(paths) => {
+                self.add(paths);
+                Task::none()
+            }
+            Copied::Text(text) => {
+                self.draft
+                    .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                let text = text_editor::Edit::Paste(text.into());
+                self.draft.perform(text_editor::Action::Edit(text));
+                self.open(Panel::Write(None))
+            }
+            Copied::Nothing => self.say(t("nothing_copied").to_string()),
+        }
+    }
+
+    fn open(&mut self, panel: Panel) -> Task<Message> {
+        let field = match panel {
+            Panel::Write(_) => DRAFT,
+            Panel::Address => {
+                self.address_state = Knock::Idle;
+                ADDRESS
+            }
+            _ => CARD,
+        };
+        self.page.open = false;
+        self.panel = Some(panel);
+        self.request_behind = self.state.request.is_some();
+        // Never on a button of another card, which Enter would press.
+        match self.cards().first() {
+            Some(Card::Panel(_)) => focus::on(field),
+            _ => Task::none(),
+        }
+    }
+
+    /// A device on the radar was pressed: it gets what is ready to go, or shows
+    /// its card when there is something to decide first.
+    fn press(&mut self, spot: &Spot) -> Task<Message> {
+        let Spot::Device(fingerprint) = spot else {
+            return match spot {
+                Spot::Unencrypted(address) => self.open(Panel::Unencrypted(address.clone())),
+                _ => self.open(Panel::Others),
+            };
+        };
+        let device = fingerprint.clone();
+        match self.on_press(fingerprint) {
+            OnPress::SendText => self.send_draft(Some(device)),
+            OnPress::SendFiles => {
+                self.send(device);
+                Task::none()
+            }
+            // The text stays on its card, which says who the device is.
+            OnPress::Look if self.is_writing() && self.trip_with(&device).is_none() => {
+                self.open(Panel::Write(Some(device)))
+            }
+            OnPress::Look | OnPress::Follow => self.open(Panel::Device(device)),
+        }
+    }
+
+    /// What a press on a device does now.
+    pub fn on_press(&self, fingerprint: &Fingerprint) -> OnPress {
+        if self.trip_with(fingerprint).is_some() {
+            return OnPress::Follow;
+        }
+        let is_known = self
+            .device(fingerprint)
+            .is_some_and(|device| device.here && matches!(device.standing, Standing::Known(_)));
+        if !is_known {
+            OnPress::Look
+        } else if self.is_writing() {
+            OnPress::SendText
+        } else if self.has_files() && !self.state.parcel.sent {
+            OnPress::SendFiles
+        } else {
+            OnPress::Look
+        }
+    }
+
+    /// A text is on screen, ready to go.
+    pub fn is_writing(&self) -> bool {
+        matches!(self.panel, Some(Panel::Write(_))) && self.has_draft()
+    }
+
+    /// Who is on each of the `room` seats that the window has.
+    pub fn seated(&self, room: usize) -> Vec<(usize, Spot)> {
+        self.seats.seated(room)
+    }
+
+    pub fn has_files(&self) -> bool {
+        self.state.parcel.files() > 0
+    }
+
+    pub fn has_draft(&self) -> bool {
+        !self.draft.text().trim().is_empty()
+    }
+
+    fn send(&mut self, device: Fingerprint) {
+        self.panel
+            .take_if(|panel| *panel == Panel::Device(device.clone()));
+        if self.has_files() {
+            self.tell(|engine| engine.send(device));
+        }
+    }
+
+    /// The device that a text goes to without a choice: the one that is alone.
+    pub fn only_device(&self) -> Option<Fingerprint> {
+        let mut here = self
+            .state
+            .devices
+            .iter()
+            .filter(|device| device.here && matches!(device.standing, Standing::Known(_)));
+        let first = here.next()?;
+        here.next().is_none().then(|| first.fingerprint.clone())
+    }
+
+    /// To `device`, or to the one the card was opened for.
+    fn send_draft(&mut self, device: Option<Fingerprint>) -> Task<Message> {
+        let opened_for = match &self.panel {
+            Some(Panel::Write(device)) => device.clone(),
+            _ => None,
+        };
+        let Some(device) = device.or(opened_for).or_else(|| self.only_device()) else {
+            return Task::none();
+        };
+        if !self.has_draft() {
+            return Task::none();
+        }
+        let text = self.draft.text();
+        self.tell(|engine| engine.send_text(device, text));
+        self.panel = None;
+        Task::none()
+    }
+
+    /// The engine has another state.
+    fn changed(&mut self, state: State) -> Task<Message> {
+        let before = std::mem::replace(&mut self.state, state);
+        self.seats.follow(&self.state);
+        let mut tasks = Vec::new();
+
+        let old = before.request.as_ref();
+        let new = self.state.request.as_ref();
+        if old.map(|one| one.id) != new.map(|one| one.id) {
+            let is_replaced = new.is_some() && !self.is_in_front();
+            self.answer = Answer::default();
+            self.request_behind = false;
+            // The notification of a new request took the place of the old one.
+            if old.is_some() && !is_replaced {
+                self.desk.take_back(About::Request);
+            }
+        }
+        // The answer came from a notification, and something is in the way.
+        let has_problem =
+            |request: Option<&Request>| request.is_some_and(|request| request.problem.is_some());
+        if has_problem(self.state.request.as_ref()) && !has_problem(before.request.as_ref()) {
+            self.answer.details = true;
+            if !self.focused {
+                tasks.push(self.come_forward());
+            }
+        }
+
+        let asks_pin = |state: &State| {
+            let mut transfers = state.transfers.iter();
+            transfers.any(|transfer| matches!(transfer.phase, Phase::Pin { .. }))
+        };
+        if asks_pin(&self.state) && !asks_pin(&before) {
+            self.pin.clear();
+            if self.is_in_front() {
+                tasks.push(focus::on(PIN));
+            } else {
+                self.announce_pin();
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// The user sees the radar and its cards.
+    pub(super) fn is_in_front(&self) -> bool {
+        self.focused && !self.page.open
+    }
+
+    /// The request whose card is on screen.
+    fn request_in_front(&self) -> Option<u64> {
+        match self.cards().first() {
+            Some(Card::Request(request)) if !self.page.open => Some(request.id),
+            _ => None,
+        }
+    }
+
+    /// Lets the request on screen be answered in a moment.
+    fn arm(&mut self) -> Task<Message> {
+        self.answer.ready = None;
+        let Some(request) = &self.state.request else {
+            return Task::none();
+        };
+        let id = request.id;
+        after(TOO_SOON, Message::Ready(id))
+    }
+
+    fn request_is(&self, id: u64) -> bool {
+        self.state.request.as_ref().is_some_and(|one| one.id == id)
+    }
+
+    pub fn can_answer(&self, id: u64) -> bool {
+        self.answer.ready == Some(id) && self.request_is(id)
+    }
+
+    /// Something happened once.
+    fn happened(&mut self, event: Event) -> Task<Message> {
+        let outside = self.announce(&event);
+        let inside = match event {
+            Event::Text { from, text } => {
+                self.letters.push_back(Letter::new(from, text));
+                Task::none()
+            }
+            Event::Finished(transfer) => self.finished(&transfer),
+            Event::Added(peer) => {
+                self.address.clear();
+                self.address_state = Knock::Idle;
+                self.panel.take_if(|panel| *panel == Panel::Address);
+                self.say(t_with("address_added", &[("name", &peer.name)]))
+            }
+            Event::NotFound { why, .. } => {
+                if self.panel == Some(Panel::Address) {
+                    self.address_state = Knock::Failed(why);
+                } else {
+                    self.address_state = Knock::Idle;
+                    self.fail(wording::explain(&why));
+                }
+                Task::none()
+            }
+            Event::Withdrawn(peer) => {
+                self.say(t_with("request_withdrawn", &[("name", &peer.name)]))
+            }
+            Event::Missed(peer) => {
+                self.fail(t_with("request_missed", &[("name", &peer.name)]));
+                Task::none()
+            }
+            Event::TurnedAway { peer, why } => {
+                let why = wording::explain(&why);
+                let vars = [("name", peer.name.as_str()), ("why", &why)];
+                self.fail(t_with("request_turned_away", &vars));
+                Task::none()
+            }
+            Event::NotAdded { path, why } => {
+                let vars = [
+                    ("file", &*path.display().to_string()),
+                    ("why", &wording::explain(&why)),
+                ];
+                self.fail(t_with("not_added", &vars));
+                Task::none()
+            }
+            Event::Trouble(why) => {
+                self.fail(wording::explain(&why));
+                Task::none()
+            }
+            // The state has them.
+            Event::Asked(_) | Event::AcceptedAlone(_) => Task::none(),
+        };
+        Task::batch([outside, inside])
+    }
+
+    fn finished(&mut self, transfer: &Transfer) -> Task<Message> {
+        if cards::has_result(transfer) {
+            return Task::none();
+        }
+        // Stopped here, on purpose.
+        if transfer.phase != Phase::Done {
+            self.dismiss(transfer.id);
+            return Task::none();
+        }
+        // Another text can have been written since.
+        if transfer.text.as_deref() == Some(&*self.draft.text()) {
+            self.draft = text_editor::Content::new();
+        }
+        after(SENT, Message::Dismiss(transfer.id))
+    }
+
+    fn show_folder(&mut self, folder: &std::path::Path) {
+        if let Err(error) = files::show(folder) {
+            tracing::warn!("cannot show a folder: {error}");
+            let folder = folder.display().to_string();
+            self.fail(t_with("folder_not_shown", &[("path", &folder)]));
+        }
+    }
+
+    /// Says something that needs no answer, for a few seconds.
+    fn say(&mut self, text: String) -> Task<Message> {
+        self.put_notice(text, false);
+        after(NOTICE, Message::NoticeExpired(self.number))
+    }
+
+    /// Says that something went wrong, until it is read.
+    fn fail(&mut self, text: String) {
+        self.put_notice(text, true);
+    }
+
+    fn put_notice(&mut self, text: String, is_error: bool) {
+        self.number += 1;
+        self.notice = Some(Notice {
+            text,
+            is_error,
+            number: self.number,
+        });
+    }
+
+    /// The folder where files arrive.
+    pub fn received_folder(&self) -> Option<PathBuf> {
+        let chosen = self.prefs.transfers.folder.clone();
+        chosen.or_else(dirs::download_dir).or_else(dirs::home_dir)
+    }
+
+    /// Where the files of a request go if it is accepted now.
+    pub fn destination(&self) -> Option<PathBuf> {
+        let chosen = self.answer.folder.clone();
+        chosen.or_else(|| match &self.state.request.as_ref()?.offer {
+            Offer::Files { folder, .. } => Some(folder.clone()),
+            Offer::Text(_) => None,
+        })
+    }
+
+    /// Whether the radar has to make room for a card.
+    fn aside_goal(&self) -> f32 {
+        f32::from(u8::from(screens::cards::needs_room(self)))
+    }
+
+    /// Moves the radar a little more, `now`.
+    fn move_aside(&mut self, now: Instant) {
+        let goal = self.aside_goal();
+        let elapsed = self.last_frame.map_or(Duration::ZERO, |last| {
+            now.saturating_duration_since(last)
+                .min(Duration::from_millis(50))
+        });
+        let step = elapsed.as_secs_f32() / MAKES_ROOM.as_secs_f32();
+        self.aside += (goal - self.aside).clamp(-step, step);
+        self.last_frame = (self.aside != goal).then_some(now);
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut all = vec![
+            iced::event::listen_raw(windows::event),
+            keyboard::listen().map(Message::Key),
+        ];
+        if self.window.is_some() {
+            all.push(iced::time::every(LOOK_AROUND).map(|_| Message::LookAround));
+        }
+        if self.aside != self.aside_goal() {
+            all.push(window::frames().map(Message::Frame));
+        }
+        Subscription::batch(all)
+    }
+
+    /// The iced theme built from the active palette, so the widgets the
+    /// program does not draw itself (scrollbars, text fields) match the rest.
+    pub fn theme(&self) -> Theme {
+        let palette = active_palette();
+        Theme::custom(
+            "Colony",
+            iced::theme::Palette {
+                background: Look::current(self.size).ground,
+                text: palette.text_primary,
+                primary: effective_accent(),
+                success: palette.success,
+                warning: palette.warning,
+                danger: palette.error,
+            },
+        )
+    }
+
+    /// There is one window at most.
+    pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
+        screens::view(self)
+    }
+}
+
+/// `message`, some time from now.
+fn after(wait: Duration, message: Message) -> Task<Message> {
+    Task::perform(async move { tokio::time::sleep(wait).await }, move |()| {
+        message
+    })
+}

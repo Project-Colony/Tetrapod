@@ -1,0 +1,602 @@
+//! Draws the window in all of its states, without a display. Every run checks
+//! that each one can be drawn. To look at them, name a folder that exists:
+//!
+//! `TETRAPOD_SHOTS=/some/folder cargo test shots`
+
+use super::demo::{self, LAPTOP, PHONE, TABLET, app, with_globals};
+use super::driver::Driver;
+use super::{App, Edit, Knock, Message, Panel};
+use crate::engine::state::{
+    Count, Direction, LeftOut, Offer, Peer, Phase, Reception, Request, Search, Standing, State,
+    Transfer, Unencrypted, WhyLeftOut,
+};
+use crate::engine::{Event, Failure, Update, firewall};
+use crate::i18n::{Locale, set_locale};
+use colony_ui::preferences::Change;
+use colony_ui::{FontSize, TextSize, set_reduced_motion};
+use iced::Size;
+use iced::widget::text_editor;
+use std::fs::File;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Draws a window and saves it when the pictures were asked for.
+fn save(driver: &mut Driver, name: &str) -> Vec<u8> {
+    driver.wait(0.4);
+    let (size, pixels) = driver.picture(1.5);
+    if let Some(folder) = std::env::var_os("TETRAPOD_SHOTS") {
+        let file = File::create(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
+        let mut picture = png::Encoder::new(file, size.width, size.height);
+        picture.set_color(png::ColorType::Rgba);
+        let mut picture = picture.write_header().unwrap();
+        picture.write_image_data(&pixels).unwrap();
+    }
+    pixels
+}
+
+fn shot(app: App, name: &str) -> Vec<u8> {
+    save(&mut Driver::new(app), name)
+}
+
+fn sized(mut app: App, width: f32, height: f32) -> App {
+    app.size = Size::new(width, height);
+    app
+}
+
+/// Lets `app` do something, without the tasks that would touch the computer.
+fn with(mut app: App, messages: impl IntoIterator<Item = Message>) -> App {
+    for message in messages {
+        let _ = app.update(message);
+    }
+    app
+}
+
+fn theme(family: &'static str, variant: &'static str) {
+    colony_ui::set_active_theme(family, variant);
+}
+
+fn main_screen() -> App {
+    app(demo::busy())
+}
+
+#[test]
+fn shots_of_the_design() {
+    with_globals(|| {
+        // The sweep and the documents stand where the design has them.
+        set_reduced_motion(true);
+        shot(main_screen(), "main");
+        shot(sized(main_screen(), 1920.0, 1080.0), "main-1920x1080");
+        shot(sized(main_screen(), 3440.0, 1440.0), "main-3440x1440");
+        for (family, variant, name) in [
+            ("stellar_blade", "enya", "main-light-enya"),
+            ("parchment", "light", "main-light-parchment"),
+            ("catppuccin", "mocha", "main-dark-mocha"),
+            ("gruvbox", "dark", "main-dark-gruvbox"),
+        ] {
+            theme(family, variant);
+            shot(main_screen(), name);
+        }
+    });
+}
+
+/// Opens Preferences on a category, with some of its sections.
+fn preferences(app: App, category: usize, sections: &[&'static str]) -> App {
+    let sections = sections.iter().map(|key| Message::Edit(Edit::Section(key)));
+    let open = Message::Edit(Edit::Category(category));
+    with(app, [open].into_iter().chain(sections))
+}
+
+fn opened(state: State, panel: Panel) -> App {
+    with(app(state), [Message::Open(panel)])
+}
+
+fn told(state: State, event: Event) -> App {
+    with(
+        app(state),
+        [Message::Engine(Update::Event(Box::new(event)))],
+    )
+}
+
+fn loaded() -> State {
+    State {
+        parcel: demo::parcel(),
+        ..demo::calm()
+    }
+}
+
+fn during(transfer: Transfer) -> State {
+    State {
+        transfers: vec![transfer],
+        ..loaded()
+    }
+}
+
+fn asked(request: Request) -> State {
+    State {
+        request: Some(request),
+        ..demo::calm()
+    }
+}
+
+fn behind_a_firewall(state: State) -> State {
+    State {
+        firewall: Some(firewall::help("public", "192.168.1.0/24", 53317)),
+        reached: false,
+        ..state
+    }
+}
+
+const LONG: &str = "Le très vieux téléphone de la cuisine, celui avec l'écran fendu";
+
+#[test]
+fn shots_of_the_controls() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let plain = shot(app(loaded()), "calm-with-files");
+        let mut seen = vec![plain];
+        for (name, x, y) in [
+            ("hover-device", 356.0, 178.0),
+            ("hover-unknown", 396.0, 440.0),
+            ("hover-centre", 580.0, 286.0),
+            ("hover-arm", 523.0, 229.0),
+            ("hover-name", 356.0, 236.0),
+            ("hover-title", 80.0, 40.0),
+        ] {
+            let mut driver = Driver::new(app(loaded()));
+            driver.point_at(x, y);
+            seen.push(save(&mut driver, name));
+        }
+        let mut driver = Driver::new(app(loaded()));
+        driver.point_at(356.0, 178.0);
+        driver.hold();
+        seen.push(save(&mut driver, "pressed-device"));
+        for stops in 1..=8 {
+            let mut driver = Driver::new(app(loaded()));
+            (0..stops).for_each(|_| driver.tab());
+            seen.push(save(&mut driver, &format!("focus-{stops}")));
+        }
+        let mut driver = Driver::new(main_screen());
+        driver.click_on(super::CARD);
+        let mut driver = Driver::new(main_screen());
+        driver.focus(super::CARD);
+        save(&mut driver, "focus-accept");
+        for (index, picture) in seen.iter().enumerate() {
+            assert!(!seen[..index].contains(picture), "picture {index} is new");
+        }
+    });
+}
+
+#[test]
+fn shots_of_finding() {
+    with_globals(|| {
+        shot(app(State::default()), "starting");
+        let calling = State {
+            search: Search::Calling,
+            ..demo::alone()
+        };
+        let mut driver = Driver::new(app(calling));
+        driver.wait(1.5);
+        save(&mut driver, "first-search");
+        shot(app(demo::alone()), "nobody");
+        shot(app(behind_a_firewall(demo::alone())), "nobody-firewall");
+        let mut away = demo::calm();
+        for device in &mut away.devices {
+            device.here = false;
+            device.last_seen = demo::now() - Duration::from_secs(7_300);
+        }
+        shot(app(away), "everyone-away");
+        shot(app(behind_a_firewall(demo::calm())), "firewall-probably");
+        shot(app(demo::calm()), "calm");
+        let neighbours = State {
+            search: Search::Neighbours,
+            ..demo::alone()
+        };
+        shot(app(neighbours), "neighbours");
+
+        let mut no_network = demo::alone();
+        no_network.me.addresses.clear();
+        shot(app(no_network), "no-network");
+        let taken = State {
+            reception: Reception::PortTaken { port: 53317 },
+            ..demo::calm()
+        };
+        shot(app(taken), "port-taken");
+        let damaged = State {
+            reception: Reception::NoIdentity(Failure::IdentityDamaged {
+                path: "/home/ada/.local/share/Colony/Tetrapod/identity.json".into(),
+            }),
+            ..State::default()
+        };
+        shot(app(damaged.clone()), "no-identity");
+        shot(opened(damaged, Panel::Identity), "no-identity-card");
+
+        let mut crowd = demo::calm();
+        crowd.devices.extend((4..=14).map(demo::device));
+        shot(app(crowd.clone()), "fourteen-devices");
+        shot(opened(crowd, Panel::Others), "device-list");
+        let mut strange = demo::calm();
+        strange.devices[1].name = LONG.to_string();
+        strange.devices[2].name = "Téléphone".to_string();
+        strange.devices[2].standing = Standing::Impostor { known_as: None };
+        strange.devices.push(demo::device(4));
+        strange.unencrypted.push(Unencrypted {
+            name: "Vieux téléphone".to_string(),
+            kind: crate::engine::state::Kind::Phone,
+            address: "192.168.1.77".to_string(),
+        });
+        shot(app(strange.clone()), "strange-devices");
+        shot(
+            opened(strange, Panel::Unencrypted("192.168.1.77".to_string())),
+            "card-unencrypted",
+        );
+    });
+}
+
+#[test]
+fn shots_of_the_cards() {
+    with_globals(|| {
+        shot(opened(loaded(), Panel::Parcel), "card-parcel");
+        shot(opened(demo::calm(), Panel::Parcel), "card-parcel-empty");
+        let mut counting = loaded();
+        let folder = &mut counting.parcel.items[0];
+        folder.name = "Un dossier dont le nom est vraiment très long, presque une phrase".into();
+        folder.counting = true;
+        counting.parcel.items[1].left_out = [LeftOut {
+            path: "/home/ada/lien".into(),
+            why: WhyLeftOut::Link,
+        }]
+        .into();
+        shot(opened(counting, Panel::Parcel), "card-parcel-counting");
+
+        let phone = demo::fingerprint(PHONE);
+        let tablet = demo::fingerprint(TABLET);
+        shot(opened(loaded(), Panel::Device(phone.clone())), "card-known");
+        shot(
+            opened(loaded(), Panel::Device(tablet.clone())),
+            "card-unknown",
+        );
+        let forget = [
+            Message::Open(Panel::Device(phone.clone())),
+            Message::Forget(phone.clone()),
+        ];
+        shot(with(app(demo::calm()), forget), "card-forget");
+        let mut impostor = demo::calm();
+        impostor.devices[2].standing = Standing::Impostor { known_as: None };
+        shot(
+            opened(impostor.clone(), Panel::Device(tablet.clone())),
+            "card-impostor",
+        );
+        impostor.devices[2].standing = Standing::Impostor {
+            known_as: Some("Tablette de Tom".to_string()),
+        };
+        shot(
+            opened(impostor, Panel::Device(tablet.clone())),
+            "card-renamed",
+        );
+        // A text is being written when an unknown device is pressed.
+        let mut write = opened(loaded(), Panel::Write(None));
+        write.draft = text_editor::Content::with_text("https://example.org/une-page");
+        let write = with(write, [Message::Press(super::Spot::Device(tablet))]);
+        assert!(matches!(write.panel, Some(Panel::Write(Some(_)))));
+        shot(write, "card-write-unknown");
+        let mut away = loaded();
+        away.devices[0].here = false;
+        shot(opened(away, Panel::Device(phone.clone())), "card-away");
+        let running = opened(during(demo::sending()), Panel::Device(phone.clone()));
+        shot(running, "card-running");
+        shot(opened(during(demo::sending()), Panel::Quit), "card-quit");
+
+        let firewall = behind_a_firewall(demo::calm());
+        shot(opened(firewall, Panel::Firewall), "card-firewall");
+        shot(opened(demo::calm(), Panel::Firewall), "card-firewall-works");
+        shot(opened(demo::calm(), Panel::Address), "card-address");
+        let mut wrong = opened(demo::calm(), Panel::Address);
+        wrong.address = "192.168.1.300".to_string();
+        wrong.address_state = Knock::Failed(Failure::NotAnAddress);
+        shot(wrong, "card-address-wrong");
+
+        shot(opened(demo::calm(), Panel::Write(None)), "card-write-empty");
+        let mut write = opened(demo::calm(), Panel::Write(Some(phone)));
+        write.draft =
+            text_editor::Content::with_text("https://example.org/une-page\nÀ lire ce soir.");
+        let mut driver = Driver::new(write);
+        driver.focus(super::DRAFT);
+        save(&mut driver, "card-write");
+    });
+}
+
+#[test]
+fn shots_of_the_transfers() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let of = |phase: Phase| Transfer {
+            phase,
+            ..demo::sending()
+        };
+        let asking = Transfer {
+            bytes: Count {
+                done: 0,
+                total: 64_000_000,
+            },
+            ..of(Phase::Asking)
+        };
+        shot(app(during(asking)), "waiting-for-an-answer");
+        shot(app(during(of(Phase::Pin { wrong: false }))), "card-pin");
+        let mut wrong = app(during(of(Phase::Pin { wrong: true })));
+        wrong.pin = "1234".to_string();
+        shot(wrong, "card-pin-wrong");
+        let silent = Transfer {
+            silent: Some(Duration::from_secs(8)),
+            ..demo::sending()
+        };
+        shot(app(during(silent)), "silent");
+        shot(app(during(of(Phase::Stopped(Failure::Cut)))), "cut");
+        shot(app(during(of(Phase::Stopped(Failure::Refused)))), "refused");
+        let done = Transfer {
+            files: Count {
+                done: 12,
+                total: 12,
+            },
+            ..of(Phase::Done)
+        };
+        let mut sent = during(done);
+        sent.parcel.sent = true;
+        shot(app(sent.clone()), "sent");
+        let laptop = Panel::Device(demo::fingerprint(LAPTOP));
+        shot(opened(sent, laptop), "card-send-again");
+        let chosen = Transfer {
+            files: Count { done: 1, total: 3 },
+            ..of(Phase::Done)
+        };
+        shot(app(during(chosen)), "sent-partly");
+        let nothing = Transfer {
+            bytes: Count::default(),
+            ..of(Phase::Stopped(Failure::NothingTaken))
+        };
+        shot(app(during(nothing)), "nothing-taken");
+        let nobody = Transfer {
+            bytes: Count { done: 0, total: 9 },
+            ..of(Phase::Stopped(Failure::NoAnswer))
+        };
+        shot(app(during(nobody.clone())), "no-answer");
+        theme("parchment", "light");
+        shot(app(during(nobody)), "no-answer-parchment");
+        theme("stellar_blade", "kaya");
+        let coming = Transfer {
+            id: 12,
+            direction: Direction::Receiving,
+            peer: demo::peer(LAPTOP),
+            title: "photos.zip".to_string(),
+            files: Count { done: 0, total: 1 },
+            speed: Some(41_000_000),
+            ..demo::sending()
+        };
+        let mut both = during(demo::sending());
+        both.transfers.push(coming);
+        shot(app(both), "both-ways");
+        shot(app(during(demo::received())), "received");
+        let failures = [
+            ("IMG_0412.jpg", Failure::Damaged),
+            ("IMG_0413.jpg", Failure::Vanished),
+        ];
+        let failures = failures.map(|(name, why)| crate::engine::state::FailedFile {
+            name: name.to_string(),
+            why,
+        });
+        let partly = Transfer {
+            title: "Camera".to_string(),
+            files: Count {
+                done: 310,
+                total: 312,
+            },
+            failures: failures.into(),
+            ..demo::received()
+        };
+        let mut several = during(partly);
+        several.transfers.push(demo::received());
+        shot(app(several), "received-partly");
+    });
+}
+
+#[test]
+fn shots_of_the_requests() {
+    with_globals(|| {
+        let many: Vec<(String, u64)> = (1..=312)
+            .map(|number| (format!("Camera/IMG_{number:04}.jpg"), 3_100_000))
+            .collect();
+        let many: Vec<_> = many.iter().map(|(name, size)| (&**name, *size)).collect();
+        let unknown = Request {
+            from: demo::peer(TABLET),
+            standing: Standing::Unknown,
+            offer: demo::offered(&many),
+            ..demo::request()
+        };
+        shot(app(asked(unknown.clone())), "request-unknown");
+        shot(
+            with(
+                app(asked(unknown)),
+                [Message::Details, Message::Always(true)],
+            ),
+            "request-details",
+        );
+        let impostor = Request {
+            standing: Standing::Impostor { known_as: None },
+            from: Peer {
+                name: "PC portable".to_string(),
+                ..demo::peer(TABLET)
+            },
+            ..demo::request()
+        };
+        shot(app(asked(impostor)), "request-impostor");
+        let full = Request {
+            problem: Some(Failure::NoRoom {
+                needed: 84_000_000,
+                free: 900_000_000,
+            }),
+            ..demo::request()
+        };
+        shot(app(asked(full)), "request-no-room");
+        let long = Request {
+            from: Peer {
+                name: LONG.to_string(),
+                ..demo::peer(LAPTOP)
+            },
+            offer: demo::offered(&[(
+                "Compte rendu de la réunion de copropriété du 12 décembre 2026, version finale.pdf",
+                2_400_000,
+            )]),
+            ..demo::request()
+        };
+        shot(app(asked(long)), "request-long-names");
+        let text = Request {
+            offer: Offer::Text("https://example.org".into()),
+            ..demo::request()
+        };
+        shot(app(asked(text)), "request-text");
+        let mut soon = app(asked(demo::request()));
+        soon.answer.ready = None;
+        shot(soon, "request-too-soon");
+
+        let text = Event::Text {
+            from: demo::peer(PHONE),
+            text: "Le code de la porte est 4821.\n\nLe magasin ferme à 19 h, pensez au pain."
+                .into(),
+        };
+        shot(told(demo::calm(), text), "text-arrived");
+        let missed = Event::Missed(demo::peer(LAPTOP));
+        shot(told(demo::calm(), missed), "message-error");
+        let mut behind = loaded();
+        behind.request = Some(demo::request());
+        let behind = with(app(behind), [Message::Open(Panel::Parcel)]);
+        shot(behind, "request-behind");
+        let gone = Event::Withdrawn(demo::peer(LAPTOP));
+        shot(told(demo::calm(), gone), "message");
+    });
+}
+
+const LARGE: [Change; 2] = [
+    Change::FontSize(FontSize::Large),
+    Change::TextSize(TextSize::XLarge),
+];
+
+fn changed(app: App, changes: impl IntoIterator<Item = Change>) -> App {
+    let changes = changes.into_iter();
+    let mut app = with(
+        app,
+        changes.map(|change| Message::Edit(Edit::Standard(change))),
+    );
+    app.notice = None;
+    app
+}
+
+#[test]
+fn shots_of_the_accessibility() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let reset = || {
+            crate::preferences::Prefs::default().standard.apply();
+            set_reduced_motion(true);
+        };
+        shot(changed(main_screen(), LARGE), "text-168");
+        let nobody = app(behind_a_firewall(demo::alone()));
+        shot(changed(nobody, LARGE), "text-168-nobody");
+        let parcel = opened(loaded(), Panel::Parcel);
+        shot(changed(parcel, LARGE), "text-168-parcel");
+        reset();
+        let dyslexia = [Change::DyslexiaFont(true)];
+        shot(changed(main_screen(), dyslexia), "dyslexia");
+        reset();
+        let contrast = [Change::HighContrast(true)];
+        shot(changed(main_screen(), contrast), "high-contrast");
+        theme("stellar_blade", "enya");
+        shot(main_screen(), "high-contrast-light");
+        reset();
+        // With its movements, one second after the start.
+        set_reduced_motion(false);
+        let mut driver = Driver::new(main_screen());
+        driver.wait(1.0);
+        save(&mut driver, "in-motion");
+    });
+}
+
+#[test]
+fn shots_of_the_windows() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        for (width, height) in [
+            (900.0, 560.0),
+            (640.0, 700.0),
+            (400.0, 700.0),
+            (360.0, 320.0),
+            (1160.0, 340.0),
+            (760.0, 1200.0),
+        ] {
+            let name = format!("window-{width}x{height}");
+            shot(sized(main_screen(), width, height), &name);
+        }
+        let narrow = |app| sized(app, 400.0, 700.0);
+        shot(narrow(app(loaded())), "narrow-calm");
+        shot(narrow(app(demo::alone())), "narrow-nobody");
+        shot(
+            narrow(opened(behind_a_firewall(demo::alone()), Panel::Guide)),
+            "narrow-guide",
+        );
+        shot(narrow(opened(loaded(), Panel::Others)), "narrow-list");
+        shot(narrow(opened(loaded(), Panel::Parcel)), "narrow-parcel");
+        let large = narrow(app(loaded()));
+        shot(changed(large, LARGE), "narrow-text-168");
+        let low = sized(opened(loaded(), Panel::Parcel), 360.0, 320.0);
+        shot(low, "low-parcel");
+    });
+}
+
+#[test]
+fn shots_of_preferences_and_english() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let state = || behind_a_firewall(demo::calm());
+        let general = preferences(app(state()), 0, &["startup", "shortcuts"]);
+        shot(sized(general, 1160.0, 1000.0), "preferences");
+        shot(preferences(app(state()), 1, &[]), "preferences-appearance");
+        shot(preferences(app(state()), 3, &[]), "preferences-receiving");
+        let mut renamed = state();
+        renamed.devices[1].standing = Standing::Impostor {
+            known_as: Some("PC de Tom".to_string()),
+        };
+        renamed.request = Some(demo::request());
+        shot(preferences(app(renamed), 4, &[]), "preferences-devices");
+        let network = preferences(app(state()), 5, &[]);
+        shot(sized(network, 1160.0, 900.0), "preferences-network");
+        shot(preferences(app(state()), 6, &[]), "preferences-about");
+        let narrow = preferences(sized(app(state()), 420.0, 700.0), 3, &[]);
+        shot(narrow, "preferences-narrow");
+        theme("stellar_blade", "enya");
+        shot(preferences(app(state()), 3, &[]), "preferences-light");
+        theme("stellar_blade", "kaya");
+
+        set_locale(Locale::En);
+        let english = |mut state: State| {
+            for (device, name) in state.devices.iter_mut().zip(["Phone", "Laptop", "Tablet"]) {
+                device.name = name.to_string();
+            }
+            for transfer in &mut state.transfers {
+                transfer.peer.name = "Phone".to_string();
+            }
+            state
+        };
+        let state = || english(behind_a_firewall(demo::calm()));
+        // These two are in assets/screenshots.
+        let mut busy = english(demo::busy());
+        if let Some(request) = &mut busy.request {
+            request.from.name = "Laptop".to_string();
+            if let Offer::Files { folder, .. } = &mut request.offer {
+                *folder = "/home/ada/Downloads".into();
+            }
+        }
+        shot(app(busy), "english");
+        shot(app(behind_a_firewall(demo::alone())), "english-nobody");
+        shot(opened(state(), Panel::Firewall), "english-firewall");
+        shot(preferences(app(state()), 3, &[]), "english-preferences");
+        shot(app(english(demo::calm())), "english-calm");
+    });
+}

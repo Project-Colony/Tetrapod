@@ -731,6 +731,8 @@ impl Hub {
             links,
             kept: kept.is_some(),
             seat: kept.and_then(|device| device.seat),
+            folder: kept.and_then(|device| device.folder.clone()),
+            is_silenced: self.is_silenced(&seen.peer.fingerprint),
             fingerprint: seen.peer.fingerprint,
             name: seen.peer.name,
             kind: seen.peer.kind,

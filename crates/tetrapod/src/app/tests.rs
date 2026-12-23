@@ -3,14 +3,16 @@
 
 use super::demo::{self, LAPTOP, PHONE, TABLET, app, fingerprint, show, with_globals};
 use super::driver::Driver;
-use super::{App, Card, Edit, Knock, LOOK_AROUND, Message, Page, Panel, Spot, TRY_AGAIN, control};
+use super::{
+    App, Card, Edit, Knock, LOOK_AROUND, Message, Page, Panel, Spot, TRY_AGAIN, Trust, control,
+};
 use crate::desktop::clipboard::Copied;
 use crate::desktop::files::Picked;
 use crate::desktop::{About, Choice, Desk, Order, Said};
 use crate::engine::state::{
     Count, Fate, Offer, Phase, Reception, Request, Standing, State, Transfer, Wait,
 };
-use crate::engine::{Accept, Command, Door, Engine, Event, Failure, Update};
+use crate::engine::{Accept, Command, Completes, Door, Engine, Event, Failure, Update, Yes};
 use crate::i18n::{Locale, set_locale, t};
 use crate::preferences::{self, OnClose};
 use colony_ui::preferences::Change;
@@ -18,6 +20,7 @@ use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::text_editor;
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A window whose orders are read.
@@ -151,13 +154,13 @@ fn a_request_is_not_answered_in_its_first_moments() {
         assert_eq!(bench.asked(), []);
 
         bench.update(Message::Ready(request.id));
-        bench.update(Message::Always(true));
+        bench.update(Message::Trust(Trust::Always));
         bench.driver.click_on(super::CARD);
-        let yes = Command::Accept {
-            request: request.id,
-            always: true,
-            folder: None,
+        let yes = Yes {
+            trust: Some(Accept::Always),
+            ..Yes::default()
         };
+        let yes = Command::Accept(request.id, yes);
         assert_eq!(bench.asked(), [yes]);
         bench.key("r", Code::KeyR, Modifiers::ALT);
         assert_eq!(bench.asked(), [Command::Refuse(request.id)]);
@@ -175,7 +178,7 @@ fn a_request_is_not_answered_in_its_first_moments() {
         bench.update(Message::Yes(request.id));
         bench.update(Message::Yes(21));
         assert_eq!(bench.asked(), []);
-        assert!(!bench.app().answer.always);
+        assert_eq!(bench.app().answer.trust, None);
     });
 }
 
@@ -217,15 +220,26 @@ fn another_folder_goes_with_the_answer() {
         let id = demo::request().id;
         let picked = Picked::Paths(vec!["/mnt/disk".into()]);
         bench.update(Message::FolderPicked(99, picked.clone()));
-        assert_ne!(bench.app().destination(), Some("/mnt/disk".into()));
+        assert_eq!(bench.asked(), [], "for another request");
         bench.update(Message::FolderPicked(id, picked));
+        assert_eq!(
+            bench.asked(),
+            [Command::PutRequestIn(id, "/mnt/disk".into())]
+        );
+
+        // The offer comes back with that folder, and the device keeps it.
+        let mut request = demo::request();
+        if let Offer::Files { folder, .. } = &mut request.offer {
+            *folder = "/mnt/disk".into();
+        }
+        bench.state(State {
+            request: Some(request),
+            ..demo::calm()
+        });
+        bench.update(Message::KeepFolder);
         bench.update(Message::Yes(id));
-        let yes = Command::Accept {
-            request: id,
-            always: false,
-            folder: Some("/mnt/disk".into()),
-        };
-        assert_eq!(bench.asked(), [yes]);
+        let kept = Command::PutIn(fingerprint(LAPTOP), Some("/mnt/disk".into()));
+        assert_eq!(bench.asked(), [Command::Accept(id, Yes::default()), kept]);
     });
 }
 
@@ -470,7 +484,14 @@ fn the_notification_of_a_second_request_stays() {
             request: Some(second),
             ..demo::calm()
         });
-        assert!(matches!(&bench.told()[..], [Order::Show(_)]));
+        let told = bench.told();
+        let [Order::Show(notice), Order::TakeBack(gone)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(
+            (notice.about, *gone),
+            (About::Transfer(21), About::Transfer(20))
+        );
     });
 }
 
@@ -866,18 +887,19 @@ fn a_notification_answers_while_the_window_is_closed() {
             [Choice::Accept(request.id), Choice::Refuse(request.id)]
         );
 
-        let choose = |id| Message::Desk(Said::Chosen(About::Request, Choice::Accept(id)));
+        let choose = |id| {
+            Message::Desk(Said::Chosen(
+                About::Transfer(request.id),
+                Choice::Accept(id),
+            ))
+        };
         bench.update(choose(99));
         assert_eq!(bench.asked(), [], "an old notification");
         bench.update(choose(request.id));
-        let yes = Command::Accept {
-            request: request.id,
-            always: false,
-            folder: None,
-        };
+        let yes = Command::Accept(request.id, Yes::default());
         assert_eq!(bench.asked(), [yes]);
         bench.state(demo::calm());
-        assert_eq!(bench.told(), [Order::TakeBack(About::Request)]);
+        assert_eq!(bench.told(), [Order::TakeBack(About::Transfer(request.id))]);
     });
 }
 
@@ -889,7 +911,10 @@ fn a_device_accepted_without_a_question_is_always_told() {
             phase: Phase::Moving,
             ..demo::received()
         };
-        bench.event(Event::AcceptedAlone(transfer));
+        bench.event(Event::AcceptedAlone {
+            transfer,
+            goes_on: false,
+        });
         assert_eq!(bench.told().len(), 1);
     });
 }
@@ -991,15 +1016,17 @@ fn trust_is_changed_on_the_card_and_in_preferences() {
         bench.update(Message::TogglePreferences);
         bench.update(Message::Edit(Edit::Category(4)));
         // Every control of the page is reached: the name, Close, seven
-        // categories, and two for each known device.
-        assert_eq!(bench.driver.stops().len(), 1 + 1 + 7 + 2 * 2);
+        // categories, and for each known device the four ways to accept it, its
+        // folder and the way to forget it.
+        let stops = bench.driver.stops();
+        assert_eq!(stops.len(), 1 + 1 + 7 + 2 * 6);
 
         // In the order they are read: the drop-down lists are the kit's, the
         // fields are not.
         bench.update(Message::Edit(Edit::Category(3)));
         let stops = bench.driver.stops();
         let heights: Vec<f32> = stops[9..].iter().map(|(_, bounds)| bounds.y).collect();
-        assert_eq!(heights.len(), 4, "a name, two lists and a button");
+        assert_eq!(heights.len(), 6, "a name, three lists and two buttons");
         assert!(heights.is_sorted(), "{heights:?}");
     });
 }
@@ -1237,5 +1264,187 @@ fn one_button_tries_again_all_that_failed() {
         assert_eq!(crate::wording::retry(7), "Réessayer ces 7 fichiers");
         bench.driver.click_on(super::CARD);
         assert_eq!(bench.asked(), [Command::SendAgain(demo::sending().id)]);
+    });
+}
+
+/// The phone offers its folder again: 14 new photos, 312 that are here.
+fn again() -> State {
+    State {
+        request: Some(Request {
+            from: demo::peer(PHONE),
+            offer: demo::camera(),
+            ..demo::request()
+        }),
+        ..demo::calm()
+    }
+}
+
+#[test]
+fn what_is_ticked_on_the_card_goes_with_the_answer() {
+    with_globals(|| {
+        let mut bench = Bench::new(again());
+        let id = demo::request().id;
+        // As it comes: the new ones, in a folder of their own.
+        bench.driver.click_on(super::CARD);
+        assert_eq!(bench.asked(), [Command::Accept(id, Yes::default())]);
+
+        bench.update(Message::Details);
+        let cards = bench.app().cards();
+        assert!(matches!(cards[..], [Card::Request(_)]));
+        // One new photo stays there, and one of the old ones comes again.
+        for message in [
+            Message::Tick(0),
+            Message::Tick(14),
+            Message::Completes(Completes::Always),
+            Message::Trust(Trust::Month),
+        ] {
+            bench.update(message);
+        }
+        bench.driver.click_on(super::CARD);
+        let month = demo::now() + Duration::from_secs(30 * 86_400);
+        let yes = Yes {
+            files: Some((1..15).collect()),
+            completes: Some(Completes::Always),
+            trust: Some(Accept::Until(month)),
+        };
+        assert_eq!(bench.asked(), [Command::Accept(id, yes)]);
+
+        // Without a single tick, there is nothing to accept.
+        bench.update(Message::TickAll(0));
+        bench.update(Message::TickAll(0));
+        bench.key("a", Code::KeyA, Modifiers::ALT);
+        assert_eq!(bench.asked(), []);
+    });
+}
+
+#[test]
+fn a_request_its_start_and_its_end_are_one_notification() {
+    with_globals(|| {
+        let mut bench = Bench::new(demo::calm());
+        bench.driver.app.focused = false;
+        let state = again();
+        let request = state.request.clone().unwrap();
+        bench.event(Event::Asked(request.clone()));
+        bench.state(state);
+        let transfer = Transfer {
+            id: request.id,
+            phase: Phase::Moving,
+            ..demo::received()
+        };
+        let during = |transfer: &Transfer| State {
+            transfers: vec![transfer.clone()],
+            ..demo::calm()
+        };
+        bench.state(during(&transfer));
+        // The bytes that come say nothing.
+        for done in 1..5 {
+            let mut moving = transfer.clone();
+            moving.bytes.done = done;
+            bench.state(during(&moving));
+        }
+        let done = Transfer {
+            phase: Phase::Done,
+            ..transfer
+        };
+        bench.event(Event::Finished(done.clone()));
+        bench.state(during(&done));
+
+        let told = bench.told();
+        let notices: Vec<_> = told
+            .iter()
+            .map(|order| match order {
+                Order::Show(notice) => notice,
+                Order::TakeBack(about) => panic!("{about:?} taken back"),
+            })
+            .collect();
+        assert_eq!(notices.len(), 3, "asked, begun, over");
+        let same = About::Transfer(request.id);
+        assert!(notices.iter().all(|notice| notice.about == same));
+        assert!(notices[0].body.contains("312"), "{}", notices[0].body);
+        let choices: Vec<_> = notices[2]
+            .choices
+            .iter()
+            .map(|(choice, _)| *choice)
+            .collect();
+        assert_eq!(choices, [Choice::ShowFiles, Choice::Copy]);
+    });
+}
+
+#[test]
+fn a_request_nobody_answered_stays_as_a_missed_one() {
+    with_globals(|| {
+        let state = again();
+        let request = state.request.clone().unwrap();
+        let mut bench = Bench::new(state);
+        bench.driver.app.focused = false;
+        bench.event(Event::Missed(request.clone()));
+        bench.state(demo::calm());
+        let told = bench.told();
+        let [Order::Show(notice)] = &told[..] else {
+            panic!("{told:?}")
+        };
+        assert_eq!(notice.about, About::Transfer(request.id));
+        assert!(matches!(bench.app().cards()[..], [Card::Missed(_)]));
+        assert_eq!(bench.app().notice, None);
+
+        // A device that insists does not fill the window.
+        for id in 100..120 {
+            let request = Request {
+                id,
+                ..request.clone()
+            };
+            bench.event(Event::Missed(request));
+        }
+        assert_eq!(bench.app().missed.len(), super::MOST_MISSED);
+        assert_eq!(bench.app().missed[0].request.id, 119, "the last one first");
+        for _ in 0..super::MOST_MISSED {
+            bench.named(Named::Escape, Modifiers::empty());
+        }
+        assert!(bench.app().cards().is_empty());
+    });
+}
+
+#[test]
+fn the_door_opens_from_the_tray_and_closes_by_itself() {
+    with_globals(|| {
+        let mut bench = Bench::new(demo::calm());
+        bench.driver.app.prefs.transfers.door = Door::Known;
+        bench.update(Message::Desk(Said::Moment(true)));
+        let [Command::Configure(settings)] = &bench.asked()[..] else {
+            panic!("one order")
+        };
+        assert_eq!(settings.door, Door::Known);
+        assert_eq!(settings.door_at(demo::now()), Door::Everyone);
+        assert!(bench.app().open_for().is_some());
+
+        bench.update(Message::Passed);
+        assert_eq!(bench.asked(), [], "not yet");
+        bench.driver.app.now = Some(demo::now() + Duration::from_secs(601));
+        assert_eq!(bench.app().open_for(), None);
+        bench.update(Message::Passed);
+        assert_eq!(bench.app().prefs.transfers.open_until, None);
+        assert_eq!(bench.asked().len(), 1);
+
+        // Any other choice closes it at once.
+        bench.update(Message::Moment(true));
+        bench.update(Message::Desk(Said::Door(Door::Nobody)));
+        let settings = &bench.app().prefs.transfers;
+        assert_eq!((settings.door, settings.open_until), (Door::Nobody, None));
+    });
+}
+
+#[test]
+fn many_texts_leave_the_last_ones() {
+    with_globals(|| {
+        let mut bench = Bench::new(demo::calm());
+        for number in 0..super::MOST_LETTERS + 5 {
+            bench.event(Event::Text {
+                from: demo::peer(PHONE),
+                text: number.to_string().into(),
+            });
+        }
+        let letters = &bench.app().letters;
+        assert_eq!(letters.len(), super::MOST_LETTERS);
+        assert_eq!(&*letters[0].text, "5");
     });
 }

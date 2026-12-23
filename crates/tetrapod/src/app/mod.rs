@@ -1,6 +1,7 @@
 //! The window: its state, and what each message does. `crate::screens` draws
 //! it.
 
+mod answer;
 mod cards;
 #[cfg(test)]
 pub mod demo;
@@ -17,7 +18,8 @@ mod shots;
 mod tests;
 mod windows;
 
-pub use cards::{Card, Letter, Panel};
+pub use answer::{Answer, Taken, Trust};
+pub use cards::{Card, Letter, Missed, Panel};
 pub use edit::{Edit, Page};
 pub use keys::control;
 pub use seats::Spot;
@@ -26,8 +28,11 @@ use crate::computer::{self, ThisComputer};
 use crate::desktop::clipboard::{self, Copied};
 use crate::desktop::files::{self, Picked};
 use crate::desktop::{About, Desk, Said};
-use crate::engine::state::{Fate, Offer, Phase, Reception, Request, Standing, Transfer, Wait};
-use crate::engine::{Accept, Engine, Event, Failure, Fingerprint, Setup, State, Update};
+use crate::engine::state::{Fate, Offer, OfferedFile, Phase, Reception, Standing, Transfer, Wait};
+use crate::engine::weblink::WebLink;
+use crate::engine::{
+    Accept, Completes, Engine, Event, Failure, Fingerprint, Settings, Setup, State, Update,
+};
 use crate::i18n::{t, t_with};
 use crate::instance::{Asked, Order, Orders};
 use crate::preferences::{self, Prefs};
@@ -58,6 +63,10 @@ const TRY_AGAIN: Duration = Duration::from_secs(8);
 /// A request cannot be answered in its first moments: the card may come under a
 /// click or a key that was for something else.
 const TOO_SOON: Duration = Duration::from_millis(800);
+
+/// The texts and the missed requests kept for the user. A device can send many.
+const MOST_LETTERS: usize = 50;
+const MOST_MISSED: usize = 5;
 
 /// The fields and cards that the keyboard is sent to.
 pub const PIN: &str = "pin";
@@ -107,6 +116,8 @@ pub struct App {
     /// The panel was opened over a request, which waits behind it.
     request_behind: bool,
     pub letters: VecDeque<Letter>,
+    /// The requests that nobody answered, the last one first.
+    pub missed: VecDeque<Missed>,
     pub answer: Answer,
     /// The text to send, kept until it is sent.
     pub draft: text_editor::Content,
@@ -126,17 +137,6 @@ pub struct App {
     errands: Errands,
     number: u64,
     pub now: Option<SystemTime>,
-}
-
-/// What the user chose on the card of a request, before the answer.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Answer {
-    /// The request that can be answered now.
-    ready: Option<u64>,
-    pub details: bool,
-    pub always: bool,
-    /// Another folder than the usual one.
-    pub folder: Option<PathBuf>,
 }
 
 /// What a press on a device of the radar does.
@@ -227,6 +227,11 @@ pub enum Message {
     // One device
     Send(Fingerprint),
     Accept(Fingerprint, Accept),
+    /// Asks where its files go from now on.
+    PickOwnFolder(Fingerprint),
+    OwnFolder(Fingerprint, Picked),
+    UsualFolder(Fingerprint),
+    ListenAgain(Fingerprint),
     Forget(Fingerprint),
     CancelTransfer(u64),
     Dismiss(u64),
@@ -243,17 +248,34 @@ pub enum Message {
     // A request, and what arrived
     Ready(u64),
     Details,
-    Always(bool),
+    /// One file of the offer, by its place in it.
+    Tick(usize),
+    /// All of them from there on.
+    TickAll(usize),
+    Completes(Completes),
+    Trust(Trust),
+    KeepFolder,
     OtherFolder(u64),
     FolderPicked(u64, Picked),
     Yes(u64),
     No(u64),
+    CloseMissed,
     CopyLetter,
     CloseLetter,
+    OpenLink(WebLink),
+    /// What a transfer brought, in the file manager.
+    ShowReceived(u64),
+    CopyReceived(u64),
+    CopyPaths(u64),
+    FilesCopied(bool),
+    Shown(PathBuf, bool),
     Copy(String),
     /// Copies the commands that open the firewall.
     CopyRules,
-    ShowFolder(PathBuf),
+    /// Opens the door to everyone for a moment, or closes it again.
+    Moment(bool),
+    /// Time has passed: the door may be closed by now.
+    Passed,
 }
 
 /// Runs until the user quits. The window can come and go.
@@ -505,6 +527,19 @@ impl App {
             Message::Accept(device, accept) => {
                 self.tell(|engine| engine.set_accept(device, accept));
             }
+            Message::PickOwnFolder(device) => {
+                let title = t("pick_received").to_string();
+                return Task::perform(files::pick_folder(title), move |picked| {
+                    Message::OwnFolder(device.clone(), picked)
+                });
+            }
+            Message::OwnFolder(device, Picked::Paths(mut paths)) => {
+                self.tell(|engine| engine.put_in(device, paths.pop()));
+            }
+            Message::OwnFolder(_, Picked::Nothing) => {}
+            Message::OwnFolder(_, Picked::NoPicker) => self.fail(t("no_picker").to_string()),
+            Message::UsualFolder(device) => self.tell(|engine| engine.put_in(device, None)),
+            Message::ListenAgain(device) => self.tell(|engine| engine.listen_again(device)),
             Message::Forget(device) => {
                 if about_to_forget.as_ref() == Some(&device) {
                     self.panel
@@ -534,7 +569,15 @@ impl App {
                 self.answer.ready = Some(id);
             }
             Message::Details => self.answer.details = !self.answer.details,
-            Message::Always(always) => self.answer.always = always,
+            Message::Tick(at) => self.answer.tick(at),
+            Message::TickAll(from) => {
+                if let Some(files) = self.offered() {
+                    self.answer.tick_all(&files, from);
+                }
+            }
+            Message::Completes(completes) => self.answer.completes = Some(completes),
+            Message::Trust(trust) => self.answer.trust = Some(trust),
+            Message::KeepFolder => self.answer.keeps_folder = !self.answer.keeps_folder,
             Message::OtherFolder(id) => {
                 let title = t("pick_received").to_string();
                 return Task::perform(files::pick_folder(title), move |picked| {
@@ -542,16 +585,15 @@ impl App {
                 });
             }
             Message::FolderPicked(id, Picked::Paths(mut paths)) => {
-                if self.request_is(id) {
-                    self.answer.folder = paths.pop();
+                if let Some(folder) = paths.pop().filter(|_| self.request_is(id)) {
+                    self.answer.has_moved = true;
+                    self.tell(|engine| engine.put_request_in(id, folder));
                 }
             }
             Message::FolderPicked(_, Picked::Nothing) => {}
             Message::Yes(id) => {
                 if self.can_answer(id) {
-                    let always = self.answer.always;
-                    let folder = self.answer.folder.clone();
-                    self.tell(|engine| engine.accept(id, always, folder));
+                    self.say_yes(id);
                 }
             }
             Message::No(id) => {
@@ -568,6 +610,29 @@ impl App {
             Message::CloseLetter => {
                 self.letters.pop_front();
             }
+            Message::CloseMissed => {
+                self.missed.pop_front();
+            }
+            Message::OpenLink(link) => {
+                if let Err(error) = files::open(&link) {
+                    tracing::warn!("cannot open a link: {error}");
+                    self.fail(t("link_not_opened").to_string());
+                }
+            }
+            Message::ShowReceived(id) => return self.show_received(id),
+            Message::CopyReceived(id) => {
+                if let Some(paths) = self.received(id) {
+                    return Task::perform(clipboard::put_files(paths), Message::FilesCopied);
+                }
+            }
+            Message::CopyPaths(id) => {
+                if let Some(paths) = self.received(id) {
+                    let paths = paths.iter().map(|path| path.display().to_string());
+                    return self.copy(paths.collect::<Vec<_>>().join("\n"));
+                }
+            }
+            Message::FilesCopied(true) => return self.say(t("files_copied").to_string()),
+            Message::FilesCopied(false) => self.fail(t("files_not_copied").to_string()),
             Message::Copy(text) => return self.copy(text),
             Message::CopyRules => {
                 if let Some(help) = &self.state.firewall {
@@ -576,7 +641,16 @@ impl App {
                     return self.copy(commands);
                 }
             }
-            Message::ShowFolder(folder) => self.show_folder(&folder),
+            Message::Shown(_, true) => {}
+            Message::Shown(folder, false) => self.show_folder(&folder),
+            Message::Moment(is_open) => self.open_for_a_moment(is_open),
+            Message::Passed => {
+                self.about_to_forget = about_to_forget;
+                let settings = &self.prefs.transfers;
+                if settings.open_until.is_some() && self.open_for().is_none() {
+                    self.set(|settings| settings.open_until = None);
+                }
+            }
         }
         Task::none()
     }
@@ -807,18 +881,19 @@ impl App {
         let old = before.request.as_ref();
         let new = self.state.request.as_ref();
         if old.map(|one| one.id) != new.map(|one| one.id) {
-            let is_replaced = new.is_some() && !self.is_in_front();
             self.answer = Answer::default();
             self.request_behind = false;
             // The notification of a new request took the place of the old one.
-            if old.is_some() && !is_replaced {
-                self.desk.take_back(About::Request);
+            if let Some(old) = old {
+                self.follow_request(old.id);
             }
         }
         // The answer came from a notification, and something is in the way.
-        let has_problem =
-            |request: Option<&Request>| request.is_some_and(|request| request.problem.is_some());
-        if has_problem(self.state.request.as_ref()) && !has_problem(before.request.as_ref()) {
+        let was_fine = old.is_some_and(|old| {
+            let is_same = new.is_some_and(|new| new.id == old.id);
+            is_same && old.problem.is_none()
+        });
+        if was_fine && new.is_some_and(|new| new.problem.is_some()) {
             self.answer.details = true;
             if !self.focused {
                 tasks.push(self.come_forward());
@@ -901,6 +976,9 @@ impl App {
         let outside = self.announce(&event);
         let inside = match event {
             Event::Text { from, text } => {
+                if self.letters.len() == MOST_LETTERS {
+                    self.letters.pop_front();
+                }
                 self.letters.push_back(Letter::new(from, text));
                 Task::none()
             }
@@ -929,9 +1007,14 @@ impl App {
             Event::Withdrawn(peer) => {
                 self.say(t_with("request_withdrawn", &[("name", &peer.name)]))
             }
-            Event::Missed(peer) => {
-                self.fail(t_with("request_missed", &[("name", &peer.name)]));
+            Event::Missed(request) => {
+                self.missed.truncate(MOST_MISSED - 1);
+                self.missed.push_front(Missed::new(request, self.now));
                 Task::none()
+            }
+            Event::Silenced(peer) => self.say(t_with("silenced", &[("name", &peer.name)])),
+            Event::NothingNew { peer, count } => {
+                self.say(wording::nothing_new(&peer.name, count as u64))
             }
             Event::TurnedAway { peer, why } => {
                 let why = wording::explain(&why);
@@ -956,7 +1039,7 @@ impl App {
                 Task::none()
             }
             // The state has them.
-            Event::Asked(_) | Event::AcceptedAlone(_) | Event::Outdated(_) => Task::none(),
+            Event::Asked(_) | Event::AcceptedAlone { .. } | Event::Outdated(_) => Task::none(),
         };
         Task::batch([outside, inside])
     }
@@ -1012,13 +1095,61 @@ impl App {
         chosen.unwrap_or_else(computer::downloads)
     }
 
-    /// Where the files of a request go if it is accepted now.
-    pub fn destination(&self) -> Option<PathBuf> {
-        let chosen = self.answer.folder.clone();
-        chosen.or_else(|| match &self.state.request.as_ref()?.offer {
-            Offer::Files { folder, .. } => Some(folder.clone()),
+    /// The files of the request.
+    fn offered(&self) -> Option<Arc<[OfferedFile]>> {
+        match &self.state.request.as_ref()?.offer {
+            Offer::Files { files, .. } => Some(files.clone()),
             Offer::Text(_) => None,
+        }
+    }
+
+    /// Accepts the request with what was chosen on its card.
+    fn say_yes(&mut self, id: u64) {
+        let files = self.offered().unwrap_or_default();
+        if !files.is_empty() && self.answer.taken(&files).files.is_empty() {
+            return;
+        }
+        let now = self.now.unwrap_or_else(SystemTime::now);
+        let yes = self.answer.yes(&files, now);
+        self.tell(|engine| engine.accept(id, yes));
+        if self.answer.keeps_folder
+            && let Some(request) = &self.state.request
+            && let Offer::Files { folder, .. } = &request.offer
+        {
+            // The device is known once it is accepted.
+            let (device, folder) = (request.from.fingerprint.clone(), folder.clone());
+            self.tell(|engine| engine.put_in(device, Some(folder)));
+        }
+    }
+
+    /// What a transfer brought, of which something is still there.
+    fn received(&self, id: u64) -> Option<Vec<PathBuf>> {
+        let received = self.transfer(id)?.received.clone();
+        (!received.is_empty()).then_some(received)
+    }
+
+    fn show_received(&mut self, id: u64) -> Task<Message> {
+        let Some(transfer) = self.transfer(id) else {
+            return Task::none();
+        };
+        let Some(folder) = transfer.folder.clone() else {
+            return Task::none();
+        };
+        let show = files::show_items(transfer.received.clone());
+        // A desktop without a way to select files opens the folder.
+        Task::perform(show, move |is_shown| {
+            Message::Shown(folder.clone(), is_shown)
         })
+    }
+
+    /// How long the door still stays open to everyone.
+    pub fn open_for(&self) -> Option<Duration> {
+        self.prefs.transfers.open_for(self.now?)
+    }
+
+    fn open_for_a_moment(&mut self, is_open: bool) {
+        let until = self.now.filter(|_| is_open);
+        self.set(|settings| settings.open_until = until.map(|now| now + Settings::MOMENT));
     }
 
     /// Whether the radar has to make room for a card.
@@ -1060,6 +1191,9 @@ impl App {
         }
         if !self.errands.is_empty() {
             all.push(iced::time::every(terminal::PULSE).map(|_| Message::Terminals));
+        }
+        if self.prefs.transfers.open_until.is_some() {
+            all.push(iced::time::every(Duration::from_secs(20)).map(|_| Message::Passed));
         }
         if self.aside != self.aside_goal() {
             all.push(window::frames().map(Message::Frame));

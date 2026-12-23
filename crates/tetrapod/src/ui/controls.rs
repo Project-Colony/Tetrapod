@@ -239,13 +239,22 @@ pub fn tick<'a, Message: Clone + 'a>(
     ticked: bool,
     message: Message,
 ) -> Press<'a, Message> {
+    let label = words(look, label, 12.0, look.text).width(Length::Fill);
+    tick_with(look, label, ticked, Some(message))
+}
+
+/// The same with anything beside the box. Without a message, the box is there
+/// and cannot be ticked.
+pub fn tick_with<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: impl Into<Element<'a, Message>>,
+    ticked: bool,
+    message: Option<Message>,
+) -> Press<'a, Message> {
     let look = *look;
     let side = look.px(16.0);
-    let label = row![
-        space().width(side),
-        words(&look, label, 12.0, look.text).width(Length::Fill),
-    ]
-    .spacing(look.px(9.0));
+    let is_live = message.is_some();
+    let label = row![space().width(side), label.into()].spacing(look.px(9.0));
     Press::new(label, move |frame: &mut Frame, status: Status| {
         let at = Point::new(look.px(3.0), (frame.height() - side) / 2.0);
         let radius = border::radius(look.px(4.0));
@@ -268,14 +277,18 @@ pub fn tick<'a, Message: Clone + 'a>(
             );
         } else {
             frame.fill(&shape, mix(look.ground, look.accent, 0.2 * status.hover));
-            let edge = mix(look.muted, look.accent, status.hover);
+            let edge = if is_live {
+                mix(look.muted, look.accent, status.hover)
+            } else {
+                look.disabled
+            };
             frame.stroke(&shape, shapes::line(edge, 1.5));
         }
         if status.focused {
             draw_ring(frame, &look, 6.0);
         }
     })
-    .on_press(message)
+    .on_press_maybe(message)
     .width(Length::Fill)
     .align(iced::alignment::Horizontal::Left, Vertical::Center)
     .padding(Padding::from([look.px(5.0), look.px(3.0)]))

@@ -9,17 +9,18 @@ use super::{App, Edit, Knock, Message, Panel};
 use crate::engine::address::Address;
 use crate::engine::link::Link;
 use crate::engine::state::{
-    Count, Direction, Fate, Kind, LeftOut, Offer, Peer, Phase, Reception, Request, Search,
-    Standing, State, Transfer, Tunnel, Unencrypted, Wait, WhyLeftOut,
+    Because, Count, Direction, Fate, Here, Kind, LeftOut, Odd, Offer, OfferedFile, Peer, Phase,
+    Reception, Request, Search, Standing, State, Transfer, Tunnel, Unencrypted, Wait, WhyLeftOut,
 };
-use crate::engine::{Event, Failure, Update, firewall};
+use crate::engine::{Accept, Completes, Door, Event, Failure, Rule, Update, firewall};
 use crate::i18n::{Locale, set_locale};
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, TextSize, set_reduced_motion};
 use iced::Size;
 use iced::widget::text_editor;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Draws a window and saves it when the pictures were asked for.
@@ -800,7 +801,7 @@ fn shots_of_the_requests() {
         shot(
             with(
                 app(asked(unknown)),
-                [Message::Details, Message::Always(true)],
+                [Message::Details, Message::Trust(super::Trust::Month)],
             ),
             "request-details",
         );
@@ -848,14 +849,161 @@ fn shots_of_the_requests() {
                 .into(),
         };
         shot(told(demo::calm(), text), "text-arrived");
-        let missed = Event::Missed(demo::peer(LAPTOP));
-        shot(told(demo::calm(), missed), "message-error");
+        let missed = Event::Missed(demo::request());
+        shot(told(demo::calm(), missed), "request-missed");
         let mut behind = loaded();
         behind.request = Some(demo::request());
         let behind = with(app(behind), [Message::Open(Panel::Parcel)]);
         shot(behind, "request-behind");
         let gone = Event::Withdrawn(demo::peer(LAPTOP));
         shot(told(demo::calm(), gone), "message");
+    });
+}
+
+/// The phone offers a folder that it has sent before.
+fn from_phone(offer: Offer) -> Request {
+    Request {
+        from: demo::peer(PHONE),
+        offer,
+        ..demo::request()
+    }
+}
+
+fn odd(name: &str, odd: Option<Odd>, here: Here) -> OfferedFile {
+    OfferedFile {
+        name: name.to_string(),
+        bytes: 24_000,
+        here,
+        odd,
+        elsewhere: None,
+    }
+}
+
+#[test]
+fn shots_of_what_comes_again() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        let camera = || app(asked(from_phone(demo::camera())));
+        shot(camera(), "request-again");
+        let into = Message::Completes(Completes::Once);
+        shot(with(camera(), [into.clone()]), "request-again-complete");
+        let details = [into, Message::Details, Message::Tick(1)];
+        shot(with(camera(), details.clone()), "request-again-details");
+        shot(with(camera(), [Message::TickAll(14)]), "request-again-all");
+        let narrow = sized(with(camera(), details.clone()), 400.0, 700.0);
+        shot(narrow, "narrow-request-details");
+        shot(sized(camera(), 360.0, 320.0), "low-request");
+        shot(
+            changed(with(camera(), details.clone()), LARGE),
+            "text-168-request",
+        );
+        crate::preferences::Prefs::default().standard.apply();
+        set_reduced_motion(true);
+        theme("parchment", "light");
+        shot(with(camera(), details), "request-parchment");
+        theme("stellar_blade", "kaya");
+
+        let strange = Offer::Files {
+            files: [
+                odd("projet/.bashrc", Some(Odd::Hidden), Here::New),
+                odd("projet/facture gpj.exe", Some(Odd::Renamed), Here::New),
+                OfferedFile {
+                    elsewhere: Some(Arc::from(Path::new("/mnt/livres/Bandes dessinées"))),
+                    ..odd("tome 12.cbz", None, Here::New)
+                },
+                odd("projet/.git/config", Some(Odd::Hidden), Here::Refused),
+                odd("projet/.git/hooks/post-checkout", None, Here::Refused),
+            ]
+            .into(),
+            folder: "/home/ada/Téléchargements".into(),
+            free: Some(212_000_000_000),
+            old: [].into(),
+        };
+        let strange = app(asked(from_phone(strange)));
+        shot(strange, "request-strange");
+        let mut moved = app(asked(from_phone(demo::offered(&[("a.pdf", 4_000_000)]))));
+        moved.answer.has_moved = true;
+        shot(with(moved, [Message::Details]), "request-moved");
+        for (because, name) in [
+            (Because::Large, "request-large"),
+            (Because::Day, "request-day"),
+        ] {
+            let request = Request {
+                standing: Standing::Known(Accept::Always),
+                because: Some(because),
+                ..from_phone(demo::offered(&[("film.mkv", 7_400_000_000)]))
+            };
+            shot(app(asked(request)), name);
+        }
+        let missing = Request {
+            problem: Some(Failure::FolderMissing {
+                path: "/mnt/disque/Photos".into(),
+            }),
+            ..from_phone(demo::camera())
+        };
+        shot(app(asked(missing)), "request-no-disk");
+
+        let text = "La réservation : https://example.org/reservation/4821?jour=2026-12-24\n\
+            et le plan https://bank.example@xn--pln-8ka.example/plan";
+        let text = Event::Text {
+            from: demo::peer(PHONE),
+            text: text.into(),
+        };
+        shot(told(demo::calm(), text), "text-with-links");
+        let nothing = Event::NothingNew {
+            peer: demo::peer(PHONE),
+            count: 312,
+        };
+        shot(told(demo::calm(), nothing), "nothing-new");
+        let silenced = Event::Silenced(demo::peer(TABLET));
+        shot(told(demo::calm(), silenced), "silenced");
+        let folder = Transfer {
+            title: "Camera/IMG_0313.jpg".to_string(),
+            files: Count {
+                done: 14,
+                total: 14,
+            },
+            received: vec!["/home/ada/Téléchargements/Camera".into()],
+            ..demo::received()
+        };
+        shot(app(during(folder)), "received-folder");
+
+        let phone = || Panel::Device(demo::fingerprint(PHONE));
+        let mut trusted = demo::calm();
+        let end = demo::now() + Duration::from_secs(12 * 86_400 + 60);
+        trusted.devices[0].standing = Standing::Known(Accept::Until(end));
+        trusted.devices[0].folder = Some("/home/ada/Images/Téléphone".into());
+        shot(opened(trusted.clone(), phone()), "card-trusted");
+        trusted.devices[0].is_silenced = true;
+        shot(opened(trusted.clone(), phone()), "card-silenced");
+        shot(preferences(app(trusted), 4, &[]), "preferences-trust");
+
+        let guest = |app: App| {
+            let mut app = app;
+            app.prefs.transfers.door = Door::Known;
+            with(app, [Message::Moment(true)])
+        };
+        shot(guest(app(demo::calm())), "door-open");
+        let mut receiving = guest(app(demo::calm()));
+        receiving.prefs.transfers.rules = vec![
+            Rule {
+                extensions: "cbz, cbr".to_string(),
+                folder: "/mnt/livres/Bandes dessinées".into(),
+            },
+            Rule {
+                extensions: String::new(),
+                folder: "/home/ada/Images".into(),
+            },
+        ];
+        let receiving = preferences(receiving, 3, &[]);
+        shot(sized(receiving, 1160.0, 860.0), "preferences-rules");
+
+        set_locale(Locale::En);
+        let english = with(
+            camera(),
+            [Message::Completes(Completes::Once), Message::Details],
+        );
+        shot(english, "request-english");
     });
 }
 

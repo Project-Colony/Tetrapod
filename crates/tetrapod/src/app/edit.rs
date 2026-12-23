@@ -4,7 +4,7 @@
 use super::{App, Message, after};
 use crate::desktop::files::{self, Picked};
 use crate::desktop::startup;
-use crate::engine::{Door, Engine, Settings};
+use crate::engine::{Door, Engine, Rule, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, OnClose};
 use colony_ui::preferences::Change;
@@ -57,6 +57,12 @@ pub enum Edit {
     Typed(u64),
     Door(Door),
     Limit(u64),
+    DayLimit(u64),
+    /// Picks the folder of a new rule, or of one that is there.
+    PickRule(Option<usize>),
+    RuleFolder(Option<usize>, Picked),
+    RuleKinds(usize, String),
+    RemoveRule(usize),
     PickFolder,
     Folder(Picked),
     UsualFolder,
@@ -131,7 +137,40 @@ impl App {
                     self.apply_typed();
                 }
             }
-            Edit::Door(door) => self.set(|settings| settings.door = door),
+            Edit::Door(door) => self.choose_door(door),
+            Edit::DayLimit(limit) => self.set(|settings| settings.day_limit = limit),
+            Edit::PickRule(at) => {
+                let title = t("pick_rule").to_string();
+                let picked = move |picked| Message::Edit(Edit::RuleFolder(at, picked));
+                return Task::perform(files::pick_folder(title), picked);
+            }
+            Edit::RuleFolder(at, Picked::Paths(mut paths)) => {
+                if let Some(folder) = paths.pop() {
+                    self.set(|settings| match at {
+                        Some(at) => {
+                            if let Some(rule) = settings.rules.get_mut(at) {
+                                rule.folder = folder;
+                            }
+                        }
+                        None => settings.rules.push(Rule {
+                            extensions: String::new(),
+                            folder,
+                        }),
+                    });
+                }
+            }
+            Edit::RuleFolder(_, Picked::Nothing) => {}
+            Edit::RuleFolder(_, Picked::NoPicker) => self.fail(t("no_picker").to_string()),
+            Edit::RuleKinds(at, kinds) => self.set(|settings| {
+                if let Some(rule) = settings.rules.get_mut(at) {
+                    rule.extensions = kinds;
+                }
+            }),
+            Edit::RemoveRule(at) => self.set(|settings| {
+                if at < settings.rules.len() {
+                    settings.rules.remove(at);
+                }
+            }),
             Edit::Limit(limit) => self.set(|settings| settings.limit = limit),
             Edit::PickFolder => {
                 let title = t("pick_received").to_string();
@@ -167,6 +206,14 @@ impl App {
         self.set(|settings| {
             settings.name = name;
             settings.port = port.unwrap_or(settings.port);
+        });
+    }
+
+    /// Who can ask from now on: a door that was open for a moment closes.
+    pub(super) fn choose_door(&mut self, door: Door) {
+        self.set(|settings| {
+            settings.door = door;
+            settings.open_until = None;
         });
     }
 

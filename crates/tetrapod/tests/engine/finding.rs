@@ -10,6 +10,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tetrapod::computer::ThisComputer;
+use tetrapod::engine::Yes;
 use tetrapod::engine::cause::{Cause, cause};
 use tetrapod::engine::computer::Computer;
 use tetrapod::engine::network::Card;
@@ -175,7 +176,7 @@ async fn a_call_from_outside_the_local_network_proves_nothing() {
     let caller = Phone::new("Container", &desk);
     let offer = tokio::spawn(async move { caller.offer(vec![file("1", "a.txt", 1)]).await });
     let request = desk.request().await;
-    desk.engine.accept(request.id, false, None);
+    desk.engine.accept(request.id, Yes::default());
     offer.await.unwrap().unwrap();
     desk.until("it is known", |state| {
         assert!(!state.reached);
@@ -220,7 +221,7 @@ async fn what_came_to_one_port_proves_nothing_of_another() {
     let caller = Phone::new("Laptop", &desk);
     let offer = tokio::spawn(async move { caller.offer(vec![file("1", "a.txt", 1)]).await });
     let request = desk.request().await;
-    desk.engine.accept(request.id, false, None);
+    desk.engine.accept(request.id, Yes::default());
     let session = offer.await.unwrap().unwrap().unwrap();
     assert!(!session.id.is_empty());
     desk.until("it works", |state| {
@@ -288,7 +289,7 @@ async fn a_device_that_never_calls_back_points_at_the_firewall() {
     let request = desk.request().await;
     desk.until("it works", |state| state.reached && cause(state).is_none())
         .await;
-    desk.engine.accept(request.id, false, None);
+    desk.engine.accept(request.id, Yes::default());
     offer.await.unwrap().unwrap();
     desk.until("it is known", |state| {
         state.devices.iter().any(|one| {

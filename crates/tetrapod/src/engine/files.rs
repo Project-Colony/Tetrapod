@@ -40,6 +40,14 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     written
 }
 
+/// Removes a file, if there is one.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Opens a file that other users cannot read, if this creates it.
 pub fn open_private(options: &mut fs::OpenOptions, path: &Path) -> io::Result<fs::File> {
     #[cfg(unix)]

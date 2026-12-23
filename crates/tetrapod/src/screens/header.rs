@@ -133,7 +133,7 @@ pub fn behind_page<'a>(app: &App, look: &Look) -> Option<Element<'a, Message>> {
             let name = [("name", letter.from.name.as_str())];
             Some((Line::new(Tone::Plain, t_with("text_from", &name)), "read"))
         }
-        Card::Panel(_) | Card::Result(_) | Card::Outdated(_) => None,
+        Card::Panel(_) | Card::Result(_) | Card::Outdated(_) | Card::Missed(_) => None,
     })?;
     let shown = text.link(key, Message::TogglePreferences);
     Some(line(look, shown, Length::Fill).into())
@@ -240,6 +240,13 @@ fn aside(app: &App) -> Option<Line> {
         return None;
     }
     let state = &app.state;
+    if let Some(left) = app.open_for() {
+        let left = [("time", &*wording::lasting(left))];
+        return Some(
+            Line::new(Tone::Plain, t_with("door_open_line", &left))
+                .link("door_close", Message::Moment(false)),
+        );
+    }
     match app.prefs.transfers.door {
         Door::Nobody => {
             let open = Message::Edit(Edit::Category(RECEPTION));
@@ -289,6 +296,9 @@ pub fn summary(app: &App) -> String {
     let waiting = waiting.filter(|one| one.wait().is_some()).count() as u64;
     if waiting > 0 {
         return wording::parcels_waiting(waiting);
+    }
+    if let Some(left) = app.open_for() {
+        return t_with("door_open_line", &[("time", &wording::lasting(left))]);
     }
     t(match app.prefs.transfers.door {
         Door::Everyone => "tray_ready",

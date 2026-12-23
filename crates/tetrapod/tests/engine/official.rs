@@ -5,6 +5,7 @@ use crate::desk::Desk;
 use std::fs;
 use std::process::{Child, Command, Stdio};
 use tetrapod::engine::USUAL_PORT;
+use tetrapod::engine::Yes;
 use tetrapod::engine::state::{Offer, Phase};
 
 /// The command line on a terminal of its own, with its files in `desk`.
@@ -31,7 +32,7 @@ async fn localsend_sends_to_tetrapod() {
     );
     let request = desk.request().await;
     assert_eq!(request.from.name, "Cli");
-    desk.engine.accept(request.id, false, None);
+    desk.engine.accept(request.id, Yes::default());
     let got = desk.finished().await;
     assert_eq!((got.phase, got.files.done), (Phase::Done, 2));
     assert_eq!(desk.received(), ["Camera/1.jpg", "Camera/trip/2.jpg"]);
@@ -43,7 +44,7 @@ async fn localsend_sends_to_tetrapod() {
     );
     let request = desk.request().await;
     assert_eq!(request.offer, Offer::Text("hello".into()));
-    desk.engine.accept(request.id, false, None);
+    desk.engine.accept(request.id, Yes::default());
     assert!(cli.wait().unwrap().success());
 }
 

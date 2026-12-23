@@ -11,6 +11,20 @@ const LONGEST: usize = 255;
 /// The most folders a path can have, the file itself included.
 const DEEPEST: usize = 32;
 
+/// The folder where git keeps a repository, with programs that it runs.
+pub const REPOSITORY: &str = ".git";
+
+/// Whether a path goes into a repository, written in any way that a disk takes
+/// for the same name.
+pub fn is_in_repository(parts: &[String]) -> bool {
+    parts.iter().any(|part| {
+        // Some disks of Apple do not see the two joiners.
+        let seen: String = part.chars().filter(|c| !clean::is_joiner(*c)).collect();
+        // The second is the short name that Windows gives to the first.
+        seen.eq_ignore_ascii_case(REPOSITORY) || seen.eq_ignore_ascii_case("git~1")
+    })
+}
+
 /// The parts of the path a device sent: folders, then the file. Never empty.
 pub fn parts(sent: &str) -> Vec<String> {
     let mut parts: Vec<String> = sent
@@ -123,6 +137,23 @@ mod tests {
         assert_eq!(parts("-rf"), ["_rf"]);
         #[cfg(windows)]
         assert_eq!(parts("con.txt"), ["_.txt"]);
+    }
+
+    #[test]
+    fn a_repository_is_seen_under_all_its_names() {
+        for sent in [
+            ".git",
+            "code/.git/hooks/post-checkout",
+            "a/.GIT/config",
+            "a/.g\u{200C}it/x",
+            "a/.g\u{200B}it/x",
+            "a/GIT~1/x",
+        ] {
+            assert!(is_in_repository(&parts(sent)), "{sent:?}");
+        }
+        for sent in [".gitignore", "git/a", "a.git", ".github/x"] {
+            assert!(!is_in_repository(&parts(sent)), "{sent:?}");
+        }
     }
 
     #[test]

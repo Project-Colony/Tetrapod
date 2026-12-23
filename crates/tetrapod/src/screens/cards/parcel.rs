@@ -62,6 +62,7 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .vertical_spacing(look.px(8.0));
     let no_drop = (!app.can_drop).then(|| desk.below(t("no_drop")));
     Sheet {
+        foot: None,
         content: content
             .push(container(add).padding(Padding::ZERO.top(look.px(8.0)).bottom(look.px(6.0))))
             .push(no_drop),

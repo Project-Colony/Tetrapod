@@ -286,7 +286,7 @@ mod tests {
         let (said, mut heard) = unbounded_channel();
         let serving = tokio::spawn(async move { serve(&client, &mut received, &said).await });
         let notice = Notice {
-            about: About::Request,
+            about: About::Transfer(7),
             title: "<b>Phone</b>".into(),
             body: "a & <a href='x'>b</a>".into(),
             choices: vec![
@@ -310,14 +310,14 @@ mod tests {
         for (key, choice) in [("1", Choice::Refuse(7)), ("default", Choice::Open)] {
             Service::action_invoked(&emitter, 1, key).await.unwrap();
             let chosen = timeout(Duration::from_secs(5), heard.recv()).await.unwrap();
-            assert_eq!(chosen, Some(Said::Chosen(About::Request, choice)));
+            assert_eq!(chosen, Some(Said::Chosen(About::Transfer(7), choice)));
         }
 
         // The next one takes its place, then it is taken back.
         orders.send(Order::Show(notice)).unwrap();
         until(|| service.calls.lock().unwrap().len() == 2).await;
         assert_eq!(service.calls.lock().unwrap()[1].0, 1);
-        orders.send(Order::TakeBack(About::Request)).unwrap();
+        orders.send(Order::TakeBack(About::Transfer(7))).unwrap();
         until(|| *service.closed.lock().unwrap() == [1]).await;
         drop(orders);
         assert!(serving.await.unwrap().is_ok());

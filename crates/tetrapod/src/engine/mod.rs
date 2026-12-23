@@ -8,6 +8,7 @@
 //! `tetrapod-localsend`; nothing here speaks it by hand.
 
 pub mod address;
+mod admit;
 pub mod cause;
 pub mod clean;
 pub mod computer;
@@ -15,6 +16,7 @@ pub mod failure;
 mod files;
 pub mod fingerprint;
 pub mod firewall;
+mod folder;
 mod hub;
 mod identity;
 #[cfg(test)]
@@ -22,13 +24,17 @@ pub mod invented;
 mod journal;
 pub mod known;
 mod landing;
+mod ledger;
 pub mod link;
+mod made;
 mod manifest;
 mod names;
 pub mod network;
+mod offer;
 pub mod outbox;
 mod parcel;
 mod progress;
+mod quiet;
 mod receive;
 mod report;
 mod rest;
@@ -38,15 +44,15 @@ mod shelf;
 mod sleep;
 pub mod state;
 mod stop;
+pub mod weblink;
 
 pub use failure::Failure;
 pub use fingerprint::Fingerprint;
 pub use known::Accept;
 pub use landing::RESERVE;
-pub use receive::MOST_FILES;
 pub use rest::at_rest;
 pub use send::LONGEST_MESSAGE;
-pub use settings::{Door, Settings, USUAL_PORT};
+pub use settings::{Door, Rule, Settings, USUAL_PORT};
 pub use shelf::TakeUp;
 pub use state::{Event, State};
 
@@ -92,11 +98,24 @@ impl Places {
         self.folder.join("outbox")
     }
 
+    /// What each device has sent, to know it again.
+    fn received(&self) -> PathBuf {
+        self.folder.join("received")
+    }
+
+    /// The folders that came from the devices.
+    fn folders(&self) -> PathBuf {
+        self.folder.join("folders.json")
+    }
+
     /// The hidden folders of transfers that are not over.
     fn unfinished(&self) -> PathBuf {
         self.folder.join("unfinished.json")
     }
 }
+
+/// The most files one request can have.
+pub const MOST_FILES: usize = 10_000;
 
 /// How long to wait for others. Shorter in the tests.
 #[derive(Debug, Clone, Copy)]
@@ -158,6 +177,28 @@ impl Setup {
     }
 }
 
+/// How a request of files is accepted.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Yes {
+    /// The files, by their place in the offer. `None`: all the new ones.
+    pub files: Option<Vec<usize>>,
+    /// `None`: as [`state::OldFolder::is_usual`] says.
+    pub completes: Option<Completes>,
+    /// Changes how the device is accepted from now on. No effect on one that has
+    /// the name of another.
+    pub trust: Option<Accept>,
+}
+
+/// Whether files go into the folder that the same device sent before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Completes {
+    /// They get a new one.
+    No,
+    Once,
+    /// This time and the next ones, without a question.
+    Always,
+}
+
 /// What the window asks of the engine.
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -188,11 +229,10 @@ pub(crate) enum Command {
     Pin(u64, String),
     Cancel(u64),
     Dismiss(u64),
-    Accept {
-        request: u64,
-        always: bool,
-        folder: Option<PathBuf>,
-    },
+    Accept(u64, Yes),
+    PutRequestIn(u64, PathBuf),
+    PutIn(Fingerprint, Option<PathBuf>),
+    ListenAgain(Fingerprint),
     Refuse(u64),
     SetAccept(Fingerprint, Accept),
     Forget(Fingerprint),
@@ -370,17 +410,30 @@ impl Engine {
         self.order(Command::Dismiss(transfer));
     }
 
-    /// Accepts a request, into `folder` or the usual one. With `always`, the
-    /// device is no longer asked about; that has no effect on one that has the
-    /// name of another.
-    pub fn accept(&self, request: u64, always: bool, folder: Option<PathBuf>) {
-        self.order(Command::Accept {
-            request,
-            always,
-            folder,
-        });
+    /// Accepts a request.
+    pub fn accept(&self, request: u64, yes: Yes) {
+        self.order(Command::Accept(request, yes));
     }
 
+    /// Chooses another folder for all the files of a request. The offer says what
+    /// that changes.
+    pub fn put_request_in(&self, request: u64, folder: PathBuf) {
+        self.order(Command::PutRequestIn(request, folder));
+    }
+
+    /// Chooses where the files of a known device go from now on, `None` for the
+    /// usual folder.
+    pub fn put_in(&self, device: Fingerprint, folder: Option<PathBuf>) {
+        self.order(Command::PutIn(device, folder));
+    }
+
+    /// Hears a device again, before the end of its silence.
+    pub fn listen_again(&self, device: Fingerprint) {
+        self.order(Command::ListenAgain(device));
+    }
+
+    /// Refuses a request. A device that is refused twice in a row is not heard
+    /// for 10 minutes.
     pub fn refuse(&self, request: u64) {
         self.order(Command::Refuse(request));
     }

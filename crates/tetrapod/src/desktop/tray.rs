@@ -108,6 +108,13 @@ impl Tray for Item {
             Self::entry(&face.open_received, Said::OpenReceived),
             MenuItem::Separator,
             doors.into(),
+            StandardItem {
+                enabled: face.is_open || face.door != Door::Everyone,
+                label: face.moment.replace('_', "__"),
+                activate: Box::new(|item: &mut Self| item.say(Said::Moment(!item.face.is_open))),
+                ..StandardItem::default()
+            }
+            .into(),
             MenuItem::Separator,
             Self::entry(&face.quit, Said::Quit),
         ]

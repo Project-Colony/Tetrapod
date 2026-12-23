@@ -8,7 +8,7 @@ use super::known::Accept;
 use super::link::Link;
 use localsend::model::discovery::DeviceType;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -124,6 +124,10 @@ pub struct Device {
     pub kept: bool,
     /// The place it had on the radar.
     pub seat: Option<u8>,
+    /// Where its files go, when it is not the usual folder.
+    pub folder: Option<PathBuf>,
+    /// It was refused twice, and is not heard for a while.
+    pub is_silenced: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +258,8 @@ pub struct Request {
     pub standing: Standing,
     pub offer: Offer,
     pub since: SystemTime,
+    /// Why it is asked, for a device that usually is not.
+    pub because: Option<Because>,
     /// Why the last attempt to accept did not work: the request still waits.
     pub problem: Option<Failure>,
 }
@@ -272,13 +278,15 @@ pub enum Offer {
     /// character.
     Text(Arc<str>),
     Files {
-        /// In the order of their paths, folders first in them.
+        /// The new ones first, then in the order of their paths.
         files: Arc<[OfferedFile]>,
-        bytes: u64,
-        /// Where they would go.
+        /// Where they would go, except for those that a rule sends elsewhere.
         folder: PathBuf,
         /// What is free there now. `None` when the folder cannot be asked.
         free: Option<u64>,
+        /// The folders that came from this device before, and that these files
+        /// can complete.
+        old: Arc<[OldFolder]>,
     },
 }
 
@@ -287,6 +295,51 @@ pub struct OfferedFile {
     /// The clean path, with `/` between the folders.
     pub name: String,
     pub bytes: u64,
+    pub here: Here,
+    pub odd: Option<Odd>,
+    /// The folder that a rule gives it.
+    pub elsewhere: Option<Arc<Path>>,
+}
+
+/// Whether an offered file is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Here {
+    New,
+    /// It came from the same device, and is still there as it came.
+    Already,
+    /// It would go into a `.git` folder, whose programs git runs.
+    Refused,
+}
+
+/// Why a name deserves a second look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Odd {
+    /// It starts with a dot, so file managers do not show it.
+    Hidden,
+    /// It was sent with characters that hide or climb, and is written without.
+    Renamed,
+}
+
+/// A folder that was received before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldFolder {
+    /// Its name in the offer.
+    pub sent: String,
+    /// Its name on the disk.
+    pub name: String,
+    /// What happens unless the user chooses: the files go into it.
+    pub is_usual: bool,
+    /// The user has said so once and for all.
+    pub always: bool,
+}
+
+/// Why a device that comes in without a question is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Because {
+    /// More than one parcel may have.
+    Large,
+    /// More than it may send in 24 hours.
+    Day,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -477,11 +530,16 @@ pub enum Event {
     /// The request is over without an answer from here: the sender gave up.
     Withdrawn(Peer),
     /// Nobody answered in time, so it was refused to let other devices in.
-    Missed(Peer),
+    Missed(Request),
+    /// It was refused twice in a row: it is not heard for 10 minutes.
+    Silenced(Peer),
+    /// A known device offered files that are all here already.
+    NothingNew { peer: Peer, count: usize },
     /// A request that was refused without a question.
     TurnedAway { peer: Peer, why: Failure },
-    /// A device accepted always has begun to send.
-    AcceptedAlone(Transfer),
+    /// A transfer has begun without a question: the device is trusted, or it
+    /// `goes_on` with what the user had accepted.
+    AcceptedAlone { transfer: Transfer, goes_on: bool },
     /// A transfer is over, well or not.
     Finished(Transfer),
     /// A parcel has waited for a week: does it still have to go?

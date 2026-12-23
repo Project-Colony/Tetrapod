@@ -6,6 +6,7 @@ use crate::engine::state::{Device, Direction, Peer, Phase, Request, Transfer, Wa
 use crate::engine::{Failure, Fingerprint};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// A card that the user opened.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,6 +50,19 @@ impl Letter {
     }
 }
 
+/// A request that nobody answered in time.
+#[derive(Debug, Clone)]
+pub struct Missed {
+    pub request: Request,
+    pub when: Option<SystemTime>,
+}
+
+impl Missed {
+    pub fn new(request: Request, when: Option<SystemTime>) -> Self {
+        Self { request, when }
+    }
+}
+
 /// What a card is about.
 #[derive(Debug, Clone, Copy)]
 pub enum Card<'a> {
@@ -57,6 +71,7 @@ pub enum Card<'a> {
     /// A parcel has waited for a week.
     Outdated(&'a Transfer),
     Panel(&'a Panel),
+    Missed(&'a Missed),
     Letter(&'a Letter),
     Result(&'a Transfer),
 }
@@ -72,6 +87,7 @@ impl Card<'_> {
             Self::Letter(letter) => (3, Arc::as_ptr(&letter.text).addr()).hash(&mut hasher),
             Self::Result(transfer) => (4, transfer.id).hash(&mut hasher),
             Self::Outdated(transfer) => (5, transfer.id).hash(&mut hasher),
+            Self::Missed(missed) => (6, missed.request.id).hash(&mut hasher),
         }
         hasher.finish()
     }
@@ -117,6 +133,7 @@ impl App {
             .chain(pins)
             .chain(under.into_iter().flatten())
             .chain(letters)
+            .chain(self.missed.iter().map(Card::Missed))
             .chain(results.map(Card::Result))
             .collect()
     }

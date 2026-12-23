@@ -1,10 +1,11 @@
 //! What goes well, and how a transfer is stopped.
 
-use crate::desk::{Desk, ReceivingPhone, is_in, names_of};
+use crate::desk::{Desk, ReceivingPhone, is_in, names_of, trusting};
 use localsend::http::server::v2::PrepareUploadDecisionV2;
 use std::collections::HashSet;
 use std::fs;
 use std::time::{Duration, SystemTime};
+use tetrapod::engine::Yes;
 use tetrapod::engine::state::{Count, Fate, Offer, Phase, Standing, Wait};
 use tetrapod::engine::{Accept, Event, Failure, State};
 
@@ -43,7 +44,7 @@ async fn files_and_folders_arrive_whole_with_their_dates() {
             "film.mkv"
         ]
     );
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
 
     let sent = ada.finished().await;
     assert_eq!(sent.phase, Phase::Done, "{sent:?}");
@@ -79,14 +80,19 @@ async fn files_and_folders_arrive_whole_with_their_dates() {
     let known = fs::read_to_string(ada.root.path().join("data/known.json")).unwrap();
     assert_eq!(known.matches("\"host\"").count(), 1, "{known}");
 
-    // The same again: nothing is replaced.
+    // The same again: nobody is asked, and nothing travels.
     ada.send(&to.fingerprint, vec![camera]).await;
-    let request = bob.request().await;
-    assert_eq!(request.standing, ask);
-    bob.engine.accept(request.id, false, None);
-    let got = bob.finished().await;
-    assert_eq!(got.received, [bob.downloads().join("Camera (1)")]);
-    assert_eq!(bob.received().len(), 7);
+    let count = bob
+        .event(|event| match event {
+            Event::NothingNew { count, .. } => Some(*count),
+            Event::Asked(_) => panic!("asked"),
+            _ => None,
+        })
+        .await;
+    assert_eq!(count, 3);
+    let sent = ada.finished().await;
+    assert_eq!((sent.phase, sent.files.done), (Phase::Done, 0));
+    assert_eq!(bob.received().len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -112,7 +118,7 @@ async fn many_small_files_and_the_same_name_twice() {
     let to = ada.meet(bob.port()).await.fingerprint;
     ada.send(&to, vec![many, first, second]).await;
     let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     assert_eq!(bob.finished().await.files.done, 402);
 
     for number in [0, 57, 399] {
@@ -134,7 +140,7 @@ async fn a_text_is_read_without_a_file_and_a_long_one_is_a_file() {
     ada.engine.send_text(to.clone(), text.to_string());
     let request = bob.request().await;
     assert_eq!(request.offer, Offer::Text(text.into()));
-    bob.engine.accept(request.id, true, None);
+    bob.engine.accept(request.id, trusting());
     let read = |event: &Event| match event {
         Event::Text { text, .. } => Some(text.to_string()),
         Event::Asked(_) => panic!("asked again"),
@@ -191,8 +197,13 @@ async fn either_side_can_stop() {
 
     for stopped_by_sender in [true, false] {
         ada.send(&to, vec![path.clone()]).await;
-        let request = bob.request().await;
-        bob.engine.accept(request.id, false, None);
+        if stopped_by_sender {
+            let request = bob.request().await;
+            bob.engine.accept(request.id, Yes::default());
+        } else {
+            // It was accepted, and Bob has not changed his mind.
+            bob.goes_on().await;
+        }
         let moving = |state: &State| {
             state
                 .transfers
@@ -218,7 +229,7 @@ async fn either_side_can_stop() {
     let small = ada.make(&[("a.txt", b"a")]);
     ada.send(&to, vec![small]).await;
     let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     assert_eq!(ada.finished().await.phase, Phase::Done);
 }
 
@@ -241,7 +252,7 @@ async fn the_sender_gives_up_before_the_answer() {
         .await;
     assert_eq!(gone, "Ada");
     // Too late to say yes.
-    bob.engine.accept(request.id, true, None);
+    bob.engine.accept(request.id, trusting());
     bob.until("the card is gone", |state| state.request.is_none())
         .await;
 }
@@ -376,7 +387,7 @@ async fn sending_again_sends_the_same_files_whatever_is_ready_now() {
     ada.engine.send_again(refused.id);
     let request = bob.request().await;
     assert_eq!(names_of(&request), ["photo.jpg"]);
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     let sent = ada.finished().await;
     assert_eq!((sent.id, sent.phase), (refused.id, Phase::Done));
     assert_eq!(ada.state.parcel.fate, Fate::Ready, "the payslip is here");
@@ -385,7 +396,7 @@ async fn sending_again_sends_the_same_files_whatever_is_ready_now() {
     // What arrived is marked, and the next file begins another parcel.
     ada.engine.send(to);
     let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     ada.until("sent", |state| state.parcel.fate == Fate::Sent)
         .await;
     let next = ada.make(&[("next.txt", b"next")]);
@@ -416,7 +427,7 @@ async fn a_file_that_vanished_is_named_and_the_rest_goes() {
     assert_eq!(names_of(&request), ["grows.log", "stays.txt"]);
     // Between the offer and the yes of the other user.
     fs::write(grows, "after, and longer").unwrap();
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
 
     let mut sent = ada.finished().await;
     assert_eq!(sent.phase, Phase::Done);

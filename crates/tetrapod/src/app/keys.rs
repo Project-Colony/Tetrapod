@@ -101,6 +101,9 @@ impl App {
         if self.letters.front().is_some() {
             return self.act(Message::CloseLetter);
         }
+        if !self.missed.is_empty() {
+            return self.act(Message::CloseMissed);
+        }
         let mut transfers = self.state.transfers.iter();
         match transfers.find(|one| super::cards::has_result(one)) {
             Some(result) => self.act(Message::Dismiss(result.id)),

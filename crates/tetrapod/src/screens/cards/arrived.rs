@@ -4,12 +4,14 @@ use super::{Desk, Sheet};
 use crate::app::{CARD, Letter, Message};
 use crate::engine::clean::is_deceptive;
 use crate::engine::state::{Direction, Phase, Transfer};
+use crate::engine::weblink;
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{one_line, outline, pill, plain, words};
+use crate::ui::controls::{link, one_line, outline, pill, plain, words};
+use crate::ui::fit::fit;
 use crate::ui::press::Press;
 use crate::wording;
-use iced::Length;
-use iced::widget::Column;
+use iced::widget::{Column, container, row};
+use iced::{Element, Length, Padding};
 
 /// The failures shown. The others are counted.
 const MOST_FAILURES: usize = 50;
@@ -45,8 +47,8 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
                 let key = if done > 0 { "send_rest" } else { "send_again" };
                 Some(pill(look, t(key), Some(again)).id(CARD))
             }
-            (None, Some(folder)) if !transfer.received.is_empty() => {
-                let show = Message::ShowFolder(folder.clone());
+            (None, Some(_)) if !transfer.received.is_empty() => {
+                let show = Message::ShowReceived(transfer.id);
                 Some(pill(look, t("show_folder"), Some(show)).id(CARD))
             }
             _ => None,
@@ -61,6 +63,7 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
             .push(kept)
             .push(desk.actions(main.into_iter().chain(copy_list(desk, transfer))));
         return Sheet {
+            foot: None,
             content,
             warns: true,
         };
@@ -77,7 +80,12 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
     let size = wording::size(transfer.bytes.done);
     let detail = match &transfer.folder {
         Some(folder) if !is_sending => {
-            let folder = wording::folder_name(folder);
+            // The folder that came, when it is all that came.
+            let came = match transfer.received.as_slice() {
+                [one] if transfer.files.total > 1 => one,
+                _ => folder,
+            };
+            let folder = wording::folder_name(came);
             t_with("size_in", &[("size", &size), ("folder", &folder)])
         }
         _ => size,
@@ -86,10 +94,20 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
     // The choice of the other user, not something that went wrong.
     let left = transfer.left_there();
     let left = (is_sending && left > 0).then(|| desk.below(wording::left_there(left)));
-    let show = transfer.folder.clone().filter(|_| !is_sending);
-    let show = show.map(|folder| {
-        let show = Some(Message::ShowFolder(folder));
+    let has_files = !is_sending && !transfer.received.is_empty();
+    let show = has_files.then(|| {
+        let show = Some(Message::ShowReceived(transfer.id));
         pill(look, t("show_folder"), show).id(CARD)
+    });
+    let copy = has_files.then(|| {
+        let paths = wording::copy_paths(transfer.received.len());
+        row![
+            link(look, t("copy"), Message::CopyReceived(transfer.id)),
+            link(look, paths, Message::CopyPaths(transfer.id)),
+        ]
+        .spacing(look.px(10.0))
+        .wrap()
+        .vertical_spacing(0.0)
     });
     // One button for all that did not go through.
     let failed = transfer.failures.len() as u64;
@@ -119,8 +137,10 @@ pub fn result<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
                     .chain(retry)
                     .chain(copy_list(desk, transfer)),
             ),
-        );
+        )
+        .push(copy);
     Sheet {
+        foot: None,
         warns: !transfer.failures.is_empty(),
         content,
     }
@@ -141,6 +161,7 @@ fn nothing<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
         .push(desk.below(t("result_nothing_desc")))
         .push(desk.actions([pill(look, t("offer_again"), again).id(CARD)]));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }
@@ -174,6 +195,44 @@ fn failures<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Column<'a, Message> 
         .spacing(look.px(5.0))
 }
 
+/// The links of a text. Each with its whole address, since the text around it can
+/// say anything, and with the way to copy it before the way to open it.
+fn links<'a>(desk: &Desk<'a>, text: &str) -> Option<Element<'a, Message>> {
+    let look = &desk.look;
+    let found = weblink::links(text);
+    let has_any = !found.is_empty();
+    let lines = found.into_iter().map(|found| {
+        let host = [("host", found.host.as_str())];
+        // Not wider than the card, whatever the name: its end says who it is.
+        let open = fit(
+            &t_with("open_link", &host),
+            look.typo.regular,
+            look.px(12.0).round(),
+            desk.width - look.px(16.0),
+            1,
+        );
+        let address = found.address.clone();
+        Column::new()
+            .push(words(look, address.clone(), 11.0, look.muted).width(Length::Fill))
+            .push(
+                row![
+                    link(look, t("copy_link"), Message::Copy(address)),
+                    link(look, open, Message::OpenLink(found)),
+                ]
+                .spacing(look.px(12.0))
+                .wrap()
+                .vertical_spacing(0.0),
+            )
+            .into()
+    });
+    let lines = Column::with_children(lines).spacing(look.px(8.0));
+    has_any.then(|| {
+        container(lines)
+            .padding(Padding::ZERO.top(look.px(12.0)))
+            .into()
+    })
+}
+
 pub fn letter<'a>(desk: &Desk<'a>, letter: &'a Letter) -> Sheet<'a> {
     let look = &desk.look;
     // It can hold anything, and what is copied is what was sent.
@@ -185,13 +244,14 @@ pub fn letter<'a>(desk: &Desk<'a>, letter: &'a Letter) -> Sheet<'a> {
     let content = desk
         .column()
         .push(desk.above(t_with("letter_from", &[("name", &letter.from.name)])))
-        .push(desk.scrolled(text))
+        .push(desk.scrolled(Column::new().push(text).push(links(desk, &letter.text))))
         .push(has_hidden.then(|| desk.error(t("letter_hidden"))))
         .push(desk.actions([
             pill(look, t(copy), Some(Message::CopyLetter)).id(CARD),
             plain(look, t("close"), Some(Message::CloseLetter)),
         ]));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }

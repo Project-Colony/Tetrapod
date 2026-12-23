@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
+use tetrapod::engine::Yes;
 use tetrapod::engine::state::{Fate, Phase, Standing, Wait};
 use tetrapod::engine::{Accept, Event, Failure, Fingerprint, State, TakeUp, at_rest};
 use tokio::sync::oneshot;
@@ -39,14 +40,16 @@ fn sums(folder: &Path, names: &[String]) -> (BTreeMap<String, String>, usize) {
     (sums.collect(), names.len())
 }
 
-/// Nothing may arrive twice, except a file whose answer was lost in the cut:
-/// four travel at once.
+/// All of it, once and in one folder. A file whose answer was lost in the cut is
+/// offered again, and the other side knows it.
 fn has_all(desk: &Desk, camera: &Path) {
     let names: Vec<String> = (0..300).map(|number| format!("{number:03}.jpg")).collect();
     let (sent, _) = sums(camera, &names);
     let (received, count) = sums(&desk.downloads(), &desk.received());
     assert_eq!(received, sent);
-    assert!((300..=304).contains(&count), "{count} files");
+    assert_eq!(count, 300);
+    let received = desk.received();
+    assert!(received.iter().all(|name| name.starts_with("Camera/")));
 }
 
 /// Waits until `part` of the files have arrived, then cuts.
@@ -68,7 +71,7 @@ async fn a_folder_that_was_cut_leaves_again_without_what_arrived() {
     let to = ada.meet(cable.port).await.fingerprint;
     ada.send(&to, vec![camera.clone()]).await;
     let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     cut_at(&mut ada, &cable, 0.4).await;
     ada.waits(Wait::Cut).await;
     let cut = ada.state.transfers[0].clone();
@@ -78,10 +81,8 @@ async fn a_folder_that_was_cut_leaves_again_without_what_arrived() {
     ada.regards(&to, Standing::Known(Accept::Ask)).await;
 
     cable.mend();
-    let request = bob.request().await;
-    let names = names_of(&request);
-    assert_eq!(names.len() as u64, 300 - cut.files.done);
-    bob.engine.accept(request.id, false, None);
+    let rest = bob.goes_on().await;
+    assert!(rest.files.total <= 300 - cut.files.done);
     let sent = ada.finished().await;
     assert_eq!((sent.id, &sent.phase), (cut.id, &Phase::Done));
     assert_eq!((sent.files.done, sent.is_whole()), (300, true));
@@ -119,7 +120,7 @@ async fn a_program_that_is_killed_goes_on_where_it_was() {
     let to = ada.meet(cable.port).await.fingerprint;
     ada.send(&to, vec![camera.clone()]).await;
     let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     cut_at(&mut ada, &cable, 0.5).await;
     ada.waits(Wait::Cut).await;
     let done = ada.state.transfers[0].files.done;
@@ -136,9 +137,7 @@ async fn a_program_that_is_killed_goes_on_where_it_was() {
     assert!(found.kept_until.is_some());
 
     cable.mend();
-    let request = bob.request().await;
-    assert_eq!(names_of(&request).len() as u64, 300 - done);
-    bob.engine.accept(request.id, false, None);
+    assert!(bob.goes_on().await.files.total <= 300 - done);
     assert!(ada.finished().await.is_whole());
     bob.until("nothing is left", |state| {
         state.transfers.iter().all(|one| one.is_over())
@@ -179,10 +178,9 @@ async fn a_program_that_is_closed_goes_on_the_next_time() {
         is_in(&ada.state, &Phase::Waiting(Wait::Turn)),
         "one at a time"
     );
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     assert_eq!(ada.finished().await.phase, Phase::Done);
-    let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    // Known by now: its text is shown at once.
     assert_eq!(ada.finished().await.phase, Phase::Done);
 }
 
@@ -273,7 +271,7 @@ async fn a_file_that_can_no_longer_be_read_is_named_and_can_be_tried_again() {
     }
     ada.send(&to, vec![open, secret.clone()]).await;
     let request = bob.request().await;
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     let sent = ada.finished().await;
     assert_eq!((sent.phase, sent.files.done), (Phase::Done, 1));
     assert_eq!(sent.failures[0].name, "secret.txt");
@@ -281,9 +279,8 @@ async fn a_file_that_can_no_longer_be_read_is_named_and_can_be_tried_again() {
 
     mode(0o600);
     ada.engine.send_again(sent.id);
-    let request = bob.request().await;
-    assert_eq!(names_of(&request), ["secret.txt"], "only that one");
-    bob.engine.accept(request.id, false, None);
+    let rest = bob.goes_on().await;
+    assert_eq!((rest.title.as_str(), rest.files.total), ("secret.txt", 1));
     let whole = ada.finished().await;
     assert_eq!((whole.id, whole.is_whole()), (sent.id, true));
     assert_eq!(whole.files.done, 2);
@@ -512,7 +509,7 @@ async fn five_thousand_small_files() {
     let request = bob.request().await;
     let opened = cable.opened.load(Ordering::SeqCst);
     let start = Instant::now();
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     ada.until("all have left", |state: &State| {
         let last = state.transfers.last();
         last.is_some_and(|last| last.files.done == 5_000)

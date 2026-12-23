@@ -31,6 +31,8 @@ pub enum Said {
     OpenReceived,
     Quit,
     Door(Door),
+    /// Opens the door to everyone for a moment, or closes it.
+    Moment(bool),
     /// A click on a notification.
     Chosen(About, Choice),
 }
@@ -39,7 +41,8 @@ pub enum Said {
 /// one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum About {
-    Request,
+    /// Its number is the one of the request before it: the question, the start
+    /// and the end share one notification.
     Transfer(u64),
     Text,
     Trouble,
@@ -53,7 +56,8 @@ pub enum Choice {
     Open,
     Accept(u64),
     Refuse(u64),
-    ShowFolder,
+    ShowFiles,
+    Copy,
     /// A parcel waits for another week, or no longer.
     Keep(u64),
     Drop(u64),
@@ -89,6 +93,9 @@ pub struct Face {
     pub open_received: String,
     pub doors: [String; 3],
     pub door: Door,
+    /// Opens the door for a moment, or closes it when it is open so.
+    pub moment: String,
+    pub is_open: bool,
     pub quit: String,
 }
 

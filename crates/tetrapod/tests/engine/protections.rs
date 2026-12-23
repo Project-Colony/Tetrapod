@@ -1,12 +1,13 @@
 //! Senders that are wrong, hostile or gone.
 
-use crate::desk::{Desk, Phone, ReceivingPhone, file, names_of};
+use crate::desk::{Desk, Phone, ReceivingPhone, file, names_of, trusting};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use localsend::reqwest::Body;
 use std::fs;
 use std::io;
 use std::time::Duration;
+use tetrapod::engine::Yes;
 use tetrapod::engine::state::{Phase, Standing};
 use tetrapod::engine::{Accept, Door, Event, Failure, MOST_FILES};
 
@@ -26,7 +27,7 @@ async fn a_silent_sender_does_not_keep_the_place() {
     let offer = phone.offer(vec![file("1", "a.bin", 10), file("2", "b.bin", 3)]);
     let accept = async {
         let request = desk.request().await;
-        desk.engine.accept(request.id, false, None);
+        desk.engine.accept(request.id, Yes::default());
     };
     let (session, ()) = tokio::join!(offer, accept);
     let session = session.unwrap().unwrap();
@@ -69,7 +70,7 @@ async fn a_request_nobody_answers_ends() {
     assert_eq!(answer.unwrap_err(), 403);
     let missed = desk
         .event(|event| match event {
-            Event::Missed(peer) => Some(peer.name.clone()),
+            Event::Missed(request) => Some(request.from.name.clone()),
             _ => None,
         })
         .await;
@@ -103,7 +104,7 @@ async fn hostile_names_stay_in_the_folder_and_off_the_screen() {
 
     let accept = async {
         let request = desk.request().await;
-        desk.engine.accept(request.id, false, None);
+        desk.engine.accept(request.id, Yes::default());
         request
     };
     let (session, request) = tokio::join!(phone.offer(files), accept);
@@ -172,7 +173,7 @@ async fn lies_about_the_size_are_caught() {
     ];
     let accept = async {
         let request = desk.request().await;
-        desk.engine.accept(request.id, false, None);
+        desk.engine.accept(request.id, Yes::default());
     };
     let (session, ()) = tokio::join!(phone.offer(files), accept);
     let session = session.unwrap().unwrap();
@@ -200,7 +201,7 @@ async fn a_disk_without_room_keeps_the_question_open() {
     let huge = vec![file("1", "huge", u64::MAX / 2)];
     let decide = async {
         let request = desk.request().await;
-        desk.engine.accept(request.id, true, None);
+        desk.engine.accept(request.id, trusting());
         desk.until("no room", |state| {
             let problem = state.request.as_ref().and_then(|one| one.problem.clone());
             matches!(problem, Some(Failure::NoRoom { .. }))
@@ -208,7 +209,8 @@ async fn a_disk_without_room_keeps_the_question_open() {
         .await;
         // On a disk that was unplugged.
         let gone = desk.root.path().join("gone");
-        desk.engine.accept(request.id, true, Some(gone));
+        desk.engine.put_request_in(request.id, gone);
+        desk.engine.accept(request.id, trusting());
         desk.until("still a problem", |state| {
             state
                 .request
@@ -233,7 +235,7 @@ async fn a_checksum_that_does_not_match_can_be_tried_again() {
     offered.sha256 = Some(localsend::crypto::hash::sha256_hex(b"right"));
     let accept = async {
         let request = desk.request().await;
-        desk.engine.accept(request.id, false, None);
+        desk.engine.accept(request.id, Yes::default());
     };
     let (session, ()) = tokio::join!(phone.offer(vec![offered]), accept);
     let session = session.unwrap().unwrap();
@@ -260,7 +262,7 @@ async fn the_name_of_a_known_device_opens_nothing() {
     let always = async {
         let request = desk.request().await;
         assert_eq!(request.standing, Standing::Unknown);
-        desk.engine.accept(request.id, true, None);
+        desk.engine.accept(request.id, trusting());
     };
     assert_eq!(tokio::join!(phone.offer(hello()), always).0, Ok(None));
     assert_eq!(phone.offer(hello()).await, Ok(None), "without a question");
@@ -271,7 +273,7 @@ async fn the_name_of_a_known_device_opens_nothing() {
         assert_eq!(request.standing, Standing::Impostor { known_as: None });
         assert_eq!(request.from.fingerprint, thief.fingerprint());
         // Even a wrong click does not make it trusted.
-        desk.engine.accept(request.id, true, None);
+        desk.engine.accept(request.id, trusting());
     };
     assert_eq!(tokio::join!(thief.offer(hello()), decide).0, Ok(None));
     let again = async {
@@ -308,7 +310,7 @@ async fn a_known_device_that_takes_the_name_of_another_is_announced() {
         let accept = async {
             let request = desk.request().await;
             assert_eq!(request.standing, Standing::Unknown);
-            desk.engine.accept(request.id, false, None);
+            desk.engine.accept(request.id, Yes::default());
         };
         let (session, ()) = tokio::join!(phone.offer(vec![file("1", "a", 1)]), accept);
         let session = session.unwrap().unwrap();
@@ -387,7 +389,7 @@ async fn the_door_and_the_limit() {
     phone.upload(&session, "1", "a").await.unwrap();
     let alone = desk
         .event(|event| match event {
-            Event::AcceptedAlone(transfer) => Some(transfer.title.clone()),
+            Event::AcceptedAlone { transfer, .. } => Some(transfer.title.clone()),
             Event::Asked(_) => panic!("asked"),
             _ => None,
         })
@@ -432,7 +434,8 @@ async fn a_disk_that_fills_up_ends_the_transfer() {
     let files = vec![file("1", "small", 3), file("2", "big", size)];
     let accept = async {
         let request = desk.request().await;
-        desk.engine.accept(request.id, false, Some(disk.clone()));
+        desk.engine.put_request_in(request.id, disk.clone());
+        desk.engine.accept(request.id, Yes::default());
     };
     let (session, ()) = tokio::join!(phone.offer(files), accept);
     let session = session.unwrap().unwrap();

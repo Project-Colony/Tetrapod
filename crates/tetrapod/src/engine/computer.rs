@@ -6,7 +6,7 @@ use super::network::Card;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use std::any::Any;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Keeps the computer awake until it is dropped.
 pub type Awake = Box<dyn Any + Send>;
@@ -26,4 +26,9 @@ pub trait Computer: std::fmt::Debug + Send + Sync {
 
     /// Where received files go when the user has not chosen a folder.
     fn downloads(&self) -> PathBuf;
+
+    /// What is free in a folder. `None` when it cannot be asked.
+    fn room(&self, folder: &Path) -> Option<u64> {
+        fs4::available_space(folder).ok()
+    }
 }

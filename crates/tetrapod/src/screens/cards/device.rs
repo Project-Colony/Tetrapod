@@ -1,20 +1,21 @@
 //! One device: who it is, what it may do, and what can be sent to it. And the
 //! list of all of them, for windows without room for the radar.
 
-use super::{Desk, Sheet, request::impostor_warning, waiting};
-use crate::app::{CARD, Message, Panel, Spot};
+use super::{Desk, Sheet, request::impostor_warning, trust, waiting};
+use crate::app::{CARD, Message, Panel, Spot, Trust};
 use crate::engine::state::{Device, Fate, Phase, Standing, Transfer};
 use crate::engine::{Accept, Fingerprint, USUAL_PORT};
 use crate::i18n::{t, t_with};
 use crate::screens::devices::{caption, color, portrait, progress};
 use crate::ui::Look;
-use crate::ui::controls::{line, link, one_line, outline, pill, tick, title, words};
+use crate::ui::controls::{line, link, one_line, outline, pill, title, words};
 use crate::ui::shapes::Portrait;
 use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::canvas::{self, Frame, Geometry};
 use iced::widget::{Canvas, Column, column, row};
 use iced::{Element, Length, Padding, Rectangle, Renderer, Theme, mouse};
+use std::time::SystemTime;
 
 pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     let look = &desk.look;
@@ -25,6 +26,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             .push(desk.head(t("device_gone"), Message::ClosePanel))
             .push(desk.below(t("device_gone_desc")));
         return Sheet {
+            foot: None,
             content,
             warns: false,
         };
@@ -37,6 +39,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     if let Some(transfer) = app.trip_with(fingerprint) {
         content = content.push(running(desk, transfer));
         return Sheet {
+            foot: None,
             content,
             warns: false,
         };
@@ -76,14 +79,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     if let Standing::Known(accept) = &device.standing
         && is_whole
     {
-        let always = *accept == Accept::Always;
-        let next = if always { Accept::Ask } else { Accept::Always };
-        content = content.push(tick(
-            look,
-            t("always_accept"),
-            always,
-            Message::Accept(id.clone(), next),
-        ));
+        content = content.push(coming_in(desk, device, *accept));
     }
 
     // What goes there already is not offered twice.
@@ -147,6 +143,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         )
     });
     Sheet {
+        foot: None,
         warns: matches!(device.standing, Standing::Impostor { .. }),
         content: content
             .push(desk.actions(files.into_iter().chain(text)))
@@ -157,9 +154,57 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
                     .push(trust)
                     .push(forget)
                     .spacing(look.px(14.0))
-                    .wrap(),
+                    .wrap()
+                    .vertical_spacing(0.0),
             ),
     }
+}
+
+/// How a known device comes in, and where its files go.
+fn coming_in<'a>(desk: &Desk<'a>, device: &'a Device, accept: Accept) -> Element<'a, Message> {
+    let look = &desk.look;
+    let app = desk.app;
+    let id = &device.fingerprint;
+    let choose = |trust: Trust| {
+        let accept = trust.accept(app.now.unwrap_or_else(SystemTime::now));
+        Message::Accept(id.clone(), accept)
+    };
+    let left = wording::trusted_for(accept, app.now).map(|left| desk.below(left));
+    let silenced = device.is_silenced.then(|| {
+        row![
+            words(look, t("silenced_now"), 12.0, look.warning),
+            link(look, t("listen_again"), Message::ListenAgain(id.clone())),
+        ]
+        .spacing(look.px(8.0))
+        .wrap()
+        .vertical_spacing(0.0)
+    });
+    let own = device.folder.as_ref();
+    let folder = own.cloned().unwrap_or_else(|| app.received_folder());
+    let folder = wording::folder_name(&folder);
+    let usual = own.is_some().then(|| {
+        let usual = Message::UsualFolder(id.clone());
+        link(look, t("usual_folder_short"), usual)
+    });
+    column![]
+        .push(silenced)
+        .push(desk.below(t("trust_title")))
+        .push(trust::choices(look, trust::now(desk, accept), choose))
+        .push(left)
+        .push(
+            row![
+                desk.below(t_with("own_folder", &[("folder", &folder)])),
+                link(look, t("change"), Message::PickOwnFolder(id.clone())),
+            ]
+            .push(usual)
+            .spacing(look.px(8.0))
+            .align_y(Vertical::Center)
+            .wrap()
+            .vertical_spacing(0.0),
+        )
+        .spacing(look.px(3.0))
+        .padding(Padding::ZERO.top(look.px(3.0)))
+        .into()
 }
 
 /// What waits for a device goes with it, and that is said before.
@@ -276,6 +321,7 @@ pub fn unencrypted<'a>(desk: &Desk<'a>, address: &str) -> Sheet<'a> {
             desk.actions([outline(&desk.look, t("search_again"), Some(Message::Search)).id(CARD)]),
         );
     Sheet {
+        foot: None,
         content,
         warns: false,
     }
@@ -330,6 +376,7 @@ pub fn list<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             outline(&look, t("address"), Some(Message::Open(Panel::Address))),
         ]));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }

@@ -1,11 +1,11 @@
 //! The icon beside the clock and the notifications: what they say, and what a
 //! click on them does.
 
-use super::{App, Message, cards};
+use super::{Answer, App, Message, cards};
 use crate::NAME;
 use crate::desktop::{About, Choice, Face, Notice, Said};
 use crate::engine::state::{Direction, Offer, Phase, Request, Standing, Transfer};
-use crate::engine::{Door, Engine, Event};
+use crate::engine::{Door, Engine, Event, Yes};
 use crate::i18n::{t, t_with};
 use crate::screens::{self, preferences::door_label};
 use crate::wording;
@@ -43,14 +43,15 @@ impl App {
             }
             Said::Quit | Said::Chosen(_, Choice::Quit) => self.quit(),
             Said::Door(door) => {
-                self.set(|settings| settings.door = door);
+                self.choose_door(door);
                 Task::none()
             }
+            Said::Moment(is_open) => self.update(Message::Moment(is_open)),
             // The notification has been read: no need to wait, as for a card
             // that comes under the hand.
             Said::Chosen(_, Choice::Accept(id)) => {
                 if self.request_is(id) {
-                    self.tell(|engine: &Engine| engine.accept(id, false, None));
+                    self.tell(|engine: &Engine| engine.accept(id, Yes::default()));
                 }
                 Task::none()
             }
@@ -60,17 +61,18 @@ impl App {
             }
             Said::Chosen(_, Choice::Keep(id)) => self.update(Message::Keep(id)),
             Said::Chosen(_, Choice::Drop(id)) => self.update(Message::CancelTransfer(id)),
-            Said::Chosen(about, Choice::ShowFolder) => {
-                let transfer = match about {
-                    About::Transfer(id) => self.transfer(id),
-                    _ => None,
-                };
-                let folder = transfer
-                    .and_then(|one| one.folder.clone())
-                    .unwrap_or_else(|| self.received_folder());
-                self.show_folder(&folder);
+            Said::Chosen(About::Transfer(id), Choice::ShowFiles) if self.transfer(id).is_some() => {
+                self.update(Message::ShowReceived(id))
+            }
+            // Its card was closed meanwhile.
+            Said::Chosen(_, Choice::ShowFiles) => {
+                self.show_folder(&self.received_folder());
                 Task::none()
             }
+            Said::Chosen(About::Transfer(id), Choice::Copy) => {
+                self.update(Message::CopyReceived(id))
+            }
+            Said::Chosen(_, Choice::Copy) => Task::none(),
         }
     }
 
@@ -85,6 +87,14 @@ impl App {
             doors: [Door::Everyone, Door::Known, Door::Nobody]
                 .map(|door| door_label(door).to_string()),
             door,
+            moment: match self.open_for() {
+                Some(left) => {
+                    let left = wording::lasting(left);
+                    t_with("door_close_now", &[("time", &left)])
+                }
+                None => t("door_moment").to_string(),
+            },
+            is_open: self.open_for().is_some(),
             quit: t("quit").to_string(),
         });
     }
@@ -93,7 +103,7 @@ impl App {
     /// it.
     pub(super) fn announce(&mut self, event: &Event) -> Task<Message> {
         // A device that is accepted without a question is always told.
-        let always = matches!(event, Event::AcceptedAlone(_));
+        let always = matches!(event, Event::AcceptedAlone { .. });
         if self.is_in_front() && !always {
             return Task::none();
         }
@@ -108,6 +118,22 @@ impl App {
             self.desk.show(notice);
         }
         Task::none()
+    }
+
+    /// A request is gone: its notification tells what came of it, or goes too.
+    pub(super) fn follow_request(&self, id: u64) {
+        let begun = self.transfer(id).filter(|_| !self.is_in_front());
+        if let Some(transfer) = begun {
+            if !transfer.is_over() {
+                self.desk.show(started(transfer, String::new()));
+            }
+            return;
+        }
+        // One that nobody answered is told in the same place.
+        let is_missed = self.missed.iter().any(|missed| missed.request.id == id);
+        if !is_missed || self.is_in_front() {
+            self.desk.take_back(About::Transfer(id));
+        }
     }
 
     /// The other device wants its PIN, and the card that asks for it is not
@@ -133,15 +159,22 @@ fn asked(request: &Request) -> Notice {
     let (title, mut body) = match &request.offer {
         Offer::Text(_) => (t_with("asks_text", &[("name", name)]), String::new()),
         Offer::Files {
-            files,
-            bytes,
-            folder,
-            ..
+            files, folder, old, ..
         } => {
-            let (what, size) = wording::offer(files, *bytes);
+            let answer = Answer::default();
+            let taken = answer.taken(files);
+            let (what, size) = wording::offer(&taken);
+            let folder = wording::destination(&taken, folder, old, answer.completes(old));
             let vars = [("name", name), ("what", &what)];
-            let vars_body = [("size", &*size), ("folder", &wording::folder_name(folder))];
-            (t_with("asks_files", &vars), t_with("size_into", &vars_body))
+            let vars_body = [("size", &*size), ("folder", &folder)];
+            let body = [
+                Some(t_with("size_into", &vars_body)),
+                wording::already(files),
+                wording::odd(files),
+                request.because.map(wording::because),
+            ];
+            let body: Vec<String> = body.into_iter().flatten().collect();
+            (t_with("asks_files", &vars), body.join("\n"))
         }
     };
     let is_warned = screens::cards::is_warned(request);
@@ -164,7 +197,7 @@ fn asked(request: &Request) -> Notice {
         ]
     };
     Notice {
-        about: About::Request,
+        about: About::Transfer(request.id),
         title,
         body: body.trim().to_string(),
         choices,
@@ -181,14 +214,13 @@ fn notice(event: &Event) -> Option<Notice> {
         waits: false,
     };
     match event {
-        Event::AcceptedAlone(transfer) => {
-            let what = wording::what(transfer);
-            let vars = [("name", transfer.peer.name.as_str()), ("what", &what)];
-            Some(plain(
-                About::Transfer(transfer.id),
-                t_with("asks_files", &vars),
-                t("accepted_alone").to_string(),
-            ))
+        Event::AcceptedAlone { transfer, goes_on } => {
+            let why = if *goes_on {
+                "accepted_rest"
+            } else {
+                "accepted_alone"
+            };
+            Some(started(transfer, t(why).to_string()))
         }
         Event::Finished(transfer) => finished(transfer),
         Event::Outdated(transfer) => Some(Notice {
@@ -210,9 +242,19 @@ fn notice(event: &Event) -> Option<Notice> {
             t_with("text_from", &[("name", &from.name)]),
             t("text_from_desc").to_string(),
         )),
-        Event::Missed(peer) => Some(plain(
+        Event::Missed(request) => Some(plain(
+            About::Transfer(request.id),
+            t_with("missed", &[("name", &request.from.name)]),
+            format!("{}. {}", wording::asked(request), t("missed_desc")),
+        )),
+        Event::Silenced(peer) => Some(plain(
             About::Trouble,
-            t_with("request_missed", &[("name", &peer.name)]),
+            t_with("silenced", &[("name", &peer.name)]),
+            String::new(),
+        )),
+        Event::NothingNew { peer, count } => Some(plain(
+            About::Trouble,
+            wording::nothing_new(&peer.name, *count as u64),
             String::new(),
         )),
         Event::TurnedAway { peer, why } => Some(plain(
@@ -231,6 +273,21 @@ fn notice(event: &Event) -> Option<Notice> {
         | Event::Added { .. }
         | Event::NotFound { .. }
         | Event::Report(_) => None,
+    }
+}
+
+/// Files are on their way in.
+fn started(transfer: &Transfer, why: String) -> Notice {
+    let what = wording::what(transfer);
+    let vars = [("name", transfer.peer.name.as_str()), ("what", &what)];
+    let size = [("size", &*wording::size(transfer.bytes.total))];
+    let body = format!("{}\n{why}", t_with("receiving", &size));
+    Notice {
+        about: About::Transfer(transfer.id),
+        title: t_with("asks_files", &vars),
+        body: body.trim().to_string(),
+        choices: Vec::new(),
+        waits: false,
     }
 }
 
@@ -262,13 +319,16 @@ fn finished(transfer: &Transfer) -> Option<Notice> {
         }
         _ => return None,
     };
-    let has_files = !is_sending && transfer.folder.is_some() && transfer.phase == Phase::Done;
+    let has_files = !is_sending && !transfer.received.is_empty();
     Some(Notice {
         about: About::Transfer(transfer.id),
         title,
         body,
         choices: if has_files {
-            vec![(Choice::ShowFolder, t("show_folder").to_string())]
+            vec![
+                (Choice::ShowFiles, t("show_folder").to_string()),
+                (Choice::Copy, t("copy").to_string()),
+            ]
         } else {
             Vec::new()
         },

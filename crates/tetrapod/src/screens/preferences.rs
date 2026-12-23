@@ -1,16 +1,16 @@
 //! The Preferences page: the categories of the Colony kit, then what comes in,
 //! the known devices and the network.
 
-use super::cards::{forget_label, impostor_warning, no_rules, undo_desc};
+use super::cards::{forget_label, impostor_warning, no_rules, trust, undo_desc};
 use super::name;
-use crate::app::{App, Edit, Message, Panel};
+use crate::app::{App, Edit, Message, Panel, Trust};
 use crate::desktop::startup::{self, OwnFile};
 use crate::engine::state::{Device, Reception, Standing};
 use crate::engine::{Accept, Door};
 use crate::i18n::{t, t_with};
 use crate::preferences::{Language, OnClose};
 use crate::ui::Look;
-use crate::ui::controls::{choice, field, link, outline, sample, scroll, tick, words};
+use crate::ui::controls::{choice, cross, field, link, outline, sample, scroll, tick, words};
 use crate::ui::look::typography;
 use crate::ui::reach::Reach;
 use crate::{logging, wording};
@@ -20,6 +20,7 @@ use iced::alignment::Vertical;
 use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Element, Length, Padding};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// The margins of a field, which is then as high as the lists of the kit.
 const FIELD: [f32; 2] = [4.0, 10.0];
@@ -56,6 +57,17 @@ const LIMITS: [u64; 5] = [
     20 * GIGABYTE,
     u64::MAX,
 ];
+
+/// The same for a whole day.
+const DAY_LIMITS: [u64; 5] = [
+    GIGABYTE,
+    5 * GIGABYTE,
+    20 * GIGABYTE,
+    100 * GIGABYTE,
+    u64::MAX,
+];
+/// Each one is a line on the page.
+const MOST_RULES: usize = 8;
 
 pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     // The page has the sizes of the kit, whatever the window.
@@ -303,13 +315,36 @@ impl<'a> Page<'a> {
             limit => wording::size(limit),
         };
         // One written by hand in the file is shown too.
-        let mut limits = LIMITS.to_vec();
-        if !limits.contains(&settings.limit) {
-            limits.insert(0, settings.limit);
-        }
-        let limits = limits.into_iter().map(|limit| (limit, label(limit)));
+        let options = |all: [u64; 5], chosen: u64| {
+            let mut all = all.to_vec();
+            if !all.contains(&chosen) {
+                all.insert(0, chosen);
+            }
+            all.into_iter().map(move |limit| (limit, label(limit)))
+        };
+        let limits = options(LIMITS, settings.limit);
         let limit = widgets::dropdown(&self.typo, limits, &settings.limit, |limit| {
             Message::Edit(Edit::Limit(limit))
+        });
+        let limits = options(DAY_LIMITS, settings.day_limit);
+        let day = widgets::dropdown(&self.typo, limits, &settings.day_limit, |limit| {
+            Message::Edit(Edit::DayLimit(limit))
+        });
+        let left = app.open_for();
+        // Already open for good.
+        let moment = (left.is_some() || settings.door != Door::Everyone).then(|| {
+            let (label, message) = match left {
+                Some(left) => {
+                    let left = [("time", &*wording::lasting(left))];
+                    (t_with("door_close_now", &left), Message::Moment(false))
+                }
+                None => (t("door_moment").to_string(), Message::Moment(true)),
+            };
+            self.setting(
+                "door_moment_title",
+                "door_moment_desc",
+                outline(look, &label, Some(message)),
+            )
         });
 
         let change = Some(Message::Edit(Edit::PickFolder));
@@ -333,9 +368,45 @@ impl<'a> Page<'a> {
             .spacing(16)
             .push(self.setting("reception_name", "reception_name_desc", name))
             .push(self.setting("reception_door", "reception_door_desc", door))
+            .push(moment)
             .push(self.setting("reception_limit", "reception_limit_desc", limit))
+            .push(self.setting("reception_day", "reception_day_desc", day))
             .push(folder)
+            .push(self.rules())
             .into()
+    }
+
+    /// The folders of some kinds of files.
+    fn rules(&self) -> Element<'a, Message> {
+        let look = &self.look;
+        let rules = self.app.prefs.transfers.rules.iter().enumerate();
+        let rules = rules.map(|(at, rule)| {
+            let kinds = field(look, t("rule_kinds"), &rule.extensions, move |kinds| {
+                Message::Edit(Edit::RuleKinds(at, kinds))
+            })
+            .padding(FIELD)
+            .width(190.0 * self.typo.scale);
+            let folder = rule.folder.display().to_string();
+            row![
+                kinds,
+                words(look, folder, 13.0, look.text).width(Length::Fill),
+                link(look, t("change"), Message::Edit(Edit::PickRule(Some(at)))),
+                cross(look, Message::Edit(Edit::RemoveRule(at))),
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center)
+            .into()
+        });
+        let is_full = self.app.prefs.transfers.rules.len() >= MOST_RULES;
+        let add = (!is_full).then_some(Message::Edit(Edit::PickRule(None)));
+        column![self.setting(
+            "rules_title",
+            "rules_desc",
+            outline(look, t("rule_add"), add)
+        )]
+        .extend(rules)
+        .spacing(8)
+        .into()
     }
 
     /// The known devices, and what they may do.
@@ -343,12 +414,7 @@ impl<'a> Page<'a> {
         let known = self.app.state.devices.iter();
         let known = known.filter_map(|device| match &device.standing {
             Standing::Known(accept) => {
-                let id = device.fingerprint.clone();
-                let always = *accept == Accept::Always;
-                let next = if always { Accept::Ask } else { Accept::Always };
-                let accept = Message::Accept(id, next);
-                let tick = tick(&self.look, t("always_accept"), always, accept);
-                Some(self.device(device, &device.name, tick))
+                Some(self.device(device, &device.name, self.coming_in(device, *accept)))
             }
             // Known too, under the name it had.
             Standing::Impostor {
@@ -396,6 +462,38 @@ impl<'a> Page<'a> {
         ]
         .spacing(2)
         .into()
+    }
+
+    /// How it comes in, and where its files go.
+    fn coming_in(&self, device: &'a Device, accept: Accept) -> Element<'a, Message> {
+        let look = &self.look;
+        let id = &device.fingerprint;
+        let now = self.app.now.unwrap_or_else(SystemTime::now);
+        let choose = |trust: Trust| Message::Accept(id.clone(), trust.accept(now));
+        let left = wording::trusted_for(accept, self.app.now).map(|left| self.say(left));
+        let folder = match &device.folder {
+            Some(folder) => folder.display().to_string(),
+            None => t("own_folder_usual").to_string(),
+        };
+        let usual = device.folder.is_some().then(|| {
+            let usual = Message::UsualFolder(id.clone());
+            link(look, t("usual_folder_short"), usual)
+        });
+        column![trust::choices(look, Trust::of(accept, now), choose)]
+            .push(left)
+            .push(
+                row![
+                    self.say(t_with("own_folder", &[("folder", &folder)])),
+                    link(look, t("change"), Message::PickOwnFolder(id.clone())),
+                ]
+                .push(usual)
+                .spacing(12)
+                .align_y(Vertical::Center)
+                .wrap(),
+            )
+            .spacing(3)
+            .padding(Padding::ZERO.top(5))
+            .into()
     }
 
     fn network(&self) -> Element<'a, Message> {

@@ -25,7 +25,7 @@ use tetrapod::engine::network::{Card, CardKind};
 use tetrapod::engine::outbox::Rhythm;
 use tetrapod::engine::state::{Offer, Peer, Phase, Reception, Request, Standing, Transfer, Wait};
 use tetrapod::engine::{
-    Accept, Engine, Event, Fingerprint, Places, Settings, Setup, State, Update, Updates,
+    Accept, Engine, Event, Fingerprint, Places, Settings, Setup, State, Update, Updates, Yes,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -45,6 +45,8 @@ pub struct Place {
     /// Those who keep it awake now, and how many times it was asked.
     pub awake: Arc<AtomicUsize>,
     pub asked_awake: AtomicUsize,
+    /// What is free on every disk. The truth when it is not said.
+    pub room: Mutex<Option<u64>>,
 }
 
 /// Lets go of the computer when it is dropped.
@@ -104,6 +106,11 @@ impl Computer for Place {
 
     fn downloads(&self) -> PathBuf {
         unreachable!("the settings of the tests have a folder")
+    }
+
+    fn room(&self, folder: &Path) -> Option<u64> {
+        let said = *self.room.lock().unwrap();
+        said.or_else(|| fs4::available_space(folder).ok())
     }
 }
 
@@ -260,6 +267,19 @@ impl Desk {
         .await
     }
 
+    /// A transfer that goes on with what the user had accepted.
+    pub async fn goes_on(&mut self) -> Transfer {
+        self.event(|event| match event {
+            Event::AcceptedAlone { transfer, goes_on } => {
+                assert!(goes_on);
+                Some(transfer.clone())
+            }
+            Event::Asked(request) => panic!("asked: {request:?}"),
+            _ => None,
+        })
+        .await
+    }
+
     pub async fn finished(&mut self) -> Transfer {
         self.event(|event| match event {
             Event::Finished(transfer) => Some(transfer.clone()),
@@ -380,6 +400,14 @@ pub struct Phone {
     name: String,
     client: LsHttpClientV2,
     port: u16,
+}
+
+/// Yes, and no question the next time.
+pub fn trusting() -> Yes {
+    Yes {
+        trust: Some(Accept::Always),
+        ..Yes::default()
+    }
 }
 
 pub fn file(id: &str, name: &str, size: u64) -> FileDto {

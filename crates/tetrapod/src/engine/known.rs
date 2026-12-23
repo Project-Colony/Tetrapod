@@ -16,6 +16,9 @@ use unicode_security::confusable_detection::skeleton;
 /// device that is around is seen all the time.
 const FRESH: Duration = Duration::from_secs(60);
 
+const HOUR: Duration = Duration::from_secs(3_600);
+const DAY: Duration = Duration::from_secs(24 * 3_600);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownDevice {
     pub fingerprint: Fingerprint,
@@ -36,6 +39,19 @@ pub struct KnownDevice {
     /// Its place on the radar, so that the hand finds it again.
     #[serde(default)]
     pub seat: Option<u8>,
+    /// Where its files go. `None`: the usual folder.
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+    /// What it has sent without a question in the last 24 hours.
+    #[serde(default)]
+    pub taken: Vec<Taken>,
+}
+
+/// What came without a question in about one hour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    since: SystemTime,
+    bytes: u64,
 }
 
 /// What happens when a known device sends files.
@@ -45,8 +61,20 @@ pub enum Accept {
     /// The user is asked each time.
     #[default]
     Ask,
-    /// Received at once, up to the size limit of the settings.
+    /// Received at once until then, up to the limits of the settings.
+    Until(SystemTime),
+    /// The same for good.
     Always,
+}
+
+impl Accept {
+    /// What it means `now`: a trust that has ended is a question again.
+    pub fn at(self, now: SystemTime) -> Self {
+        match self {
+            Self::Until(end) if end <= now => Self::Ask,
+            accept => accept,
+        }
+    }
 }
 
 /// The list, and the file that holds it.
@@ -112,7 +140,9 @@ impl Known {
                 known_as: known.map(|device| device.name.clone()),
             };
         }
-        known.map_or(Standing::Unknown, |device| Standing::Known(device.accept))
+        known.map_or(Standing::Unknown, |device| {
+            Standing::Known(device.accept.at(SystemTime::now()))
+        })
     }
 
     /// Whether `name` belongs to a known device and this is another one: a
@@ -151,6 +181,55 @@ impl Known {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Changes where the files of a device go.
+    pub fn put_in(
+        &mut self,
+        fingerprint: &Fingerprint,
+        folder: Option<PathBuf>,
+    ) -> Result<(), Failure> {
+        match self.position(fingerprint) {
+            Some(at) if self.devices[at].folder != folder => {
+                self.devices[at].folder = folder;
+                self.save()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What a device has sent without a question in the 24 hours before `now`.
+    pub fn taken(&self, fingerprint: &Fingerprint, now: SystemTime) -> u64 {
+        let taken = self.get(fingerprint).map(|device| &device.taken);
+        let recent = taken
+            .into_iter()
+            .flatten()
+            .filter(|one| is_recent(one, now));
+        recent.fold(0, |sum, one| sum.saturating_add(one.bytes))
+    }
+
+    /// Adds to it.
+    pub fn take(
+        &mut self,
+        fingerprint: &Fingerprint,
+        bytes: u64,
+        now: SystemTime,
+    ) -> Result<(), Failure> {
+        let Some(at) = self.position(fingerprint) else {
+            return Ok(());
+        };
+        let taken = &mut self.devices[at].taken;
+        taken.retain(|one| is_recent(one, now));
+        // A phone that sends its photos one by one is one line for each hour.
+        let last = taken.last_mut().filter(|last| {
+            let age = now.duration_since(last.since);
+            age.is_ok_and(|age| age < HOUR)
+        });
+        match last {
+            Some(last) => last.bytes = last.bytes.saturating_add(bytes),
+            None => taken.push(Taken { since: now, bytes }),
+        }
+        self.save()
     }
 
     pub fn forget(&mut self, fingerprint: &Fingerprint) -> Result<(), Failure> {
@@ -202,6 +281,12 @@ impl Known {
     fn save(&self) -> Result<(), Failure> {
         files::save(&self.path, &self.devices).map_err(|error| Failure::storage(&self.path, &error))
     }
+}
+
+/// A date after `now` counts too: setting the clock back frees nothing.
+fn is_recent(taken: &Taken, now: SystemTime) -> bool {
+    let age = now.duration_since(taken.since).unwrap_or_default();
+    age < DAY
 }
 
 /// Whether the change is worth a write. The dates of a device that is around
@@ -265,7 +350,57 @@ mod tests {
             accept: Accept::Always,
             typed: false,
             seat: None,
+            folder: None,
+            taken: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_trust_ends_and_goes_back_to_asking() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("known.json");
+        let (mut known, _) = Known::open(path.clone());
+        let now = SystemTime::now();
+        for (digit, end) in [('A', now + DAY), ('B', now - HOUR)] {
+            let device = KnownDevice {
+                accept: Accept::Until(end),
+                ..device(digit, &digit.to_string())
+            };
+            known.remember(device).unwrap();
+        }
+        let (known, failure) = Known::open(path);
+        assert_eq!(failure, None);
+        let standing = |digit: char| known.standing(&fingerprint(digit), &digit.to_string());
+        let trusted = Standing::Known(Accept::Until(now + DAY));
+        assert_eq!(standing('A'), trusted);
+        assert_eq!(standing('B'), Standing::Known(Accept::Ask));
+        // The name of the other one takes the trust away.
+        let known_as = Some("A".to_string());
+        let impostor = Standing::Impostor { known_as };
+        assert_eq!(known.standing(&fingerprint('A'), "B"), impostor);
+    }
+
+    #[test]
+    fn what_comes_without_a_question_is_counted_over_a_day() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("known.json");
+        let (mut known, _) = Known::open(path.clone());
+        known.remember(device('A', "Phone")).unwrap();
+        let start = SystemTime::now();
+        let phone = fingerprint('A');
+        for (hours, bytes) in [(0, 5), (0, 6), (2, 7), (20, 8)] {
+            known.take(&phone, bytes, start + HOUR * hours).unwrap();
+        }
+        let (mut known, _) = Known::open(path);
+        assert_eq!(known.get(&phone).unwrap().taken.len(), 3);
+        let taken = |known: &Known, hours| known.taken(&phone, start + HOUR * hours);
+        assert_eq!(taken(&known, 20), 26);
+        assert_eq!(taken(&known, 24), 15);
+        assert_eq!(taken(&known, 26), 8);
+        assert_eq!(known.taken(&phone, start - HOUR), 26, "the clock went back");
+        known.take(&phone, 1, start + HOUR * 45).unwrap();
+        assert_eq!(known.get(&phone).unwrap().taken.len(), 1);
+        assert_eq!(known.taken(&fingerprint('B'), start), 0);
     }
 
     #[test]

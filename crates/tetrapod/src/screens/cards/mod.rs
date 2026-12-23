@@ -5,6 +5,7 @@ mod device;
 mod parcel;
 mod reach;
 mod request;
+pub mod trust;
 mod waiting;
 mod write;
 
@@ -17,6 +18,7 @@ use crate::engine::state::{Direction, Transfer};
 use crate::i18n::{t, t_with};
 use crate::ui::arrive::Arrive;
 use crate::ui::controls::{self, bold, cross, plain, scroll, title, words};
+use crate::ui::fit::measure;
 use crate::ui::press::Press;
 use crate::ui::{Look, Plan};
 use crate::wording;
@@ -30,6 +32,8 @@ const SIDE: f32 = 20.0;
 /// What a card shows, and how it wants to be shown.
 struct Sheet<'a> {
     content: Column<'a, Message>,
+    /// Buttons that stay in sight while the content scrolls, and their height.
+    foot: Option<(Element<'a, Message>, f32)>,
     /// What it says is a warning.
     warns: bool,
 }
@@ -50,9 +54,9 @@ struct Desk<'a> {
 /// Whether the card has a list or a long text.
 fn is_wide(app: &App, card: Card<'_>) -> bool {
     match card {
-        Card::Request(_) => app.answer.details || is_long(app),
+        Card::Request(request) => app.answer.details || request::is_long(request),
         Card::Result(transfer) => !transfer.failures.is_empty(),
-        Card::Panel(Panel::Quit) | Card::Pin(_) | Card::Outdated(_) => false,
+        Card::Panel(Panel::Quit) | Card::Pin(_) | Card::Outdated(_) | Card::Missed(_) => false,
         Card::Panel(_) | Card::Letter(_) => true,
     }
 }
@@ -73,7 +77,7 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
     // A list takes what the rest of the card, the longest one, leaves in the
     // window.
     let rest = match first {
-        Card::Request(_) => 300.0,
+        Card::Request(_) => 420.0,
         Card::Result(transfer) if !transfer.renewed.is_empty() => 310.0,
         Card::Result(_) => 260.0,
         _ => 220.0,
@@ -92,6 +96,7 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         Card::Pin(transfer) => write::pin(&desk, transfer),
         Card::Outdated(transfer) => waiting::outdated(&desk, transfer),
         Card::Letter(letter) => arrived::letter(&desk, letter),
+        Card::Missed(missed) => request::missed(&desk, missed),
         Card::Result(transfer) => arrived::result(&desk, transfer),
         Card::Panel(panel) => match panel {
             Panel::Parcel => parcel::view(&desk),
@@ -114,10 +119,18 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         bottom: look.px(14.0),
         left: look.px(SIDE),
     };
+    let (foot, below) = match sheet.foot {
+        Some((foot, height)) => (Some(foot), height),
+        None => (None, 0.0),
+    };
+    let above = padding.bottom(if foot.is_some() { 0.0 } else { padding.bottom });
     // The whole card scrolls in a window too low for it.
-    let content = scroll(&desk.look, container(sheet.content).padding(padding))
+    let content = scroll(&desk.look, container(sheet.content).padding(above))
         .width(width)
         .height(Length::Shrink);
+    let foot = foot.map(|foot| container(foot).padding(padding.top(0.0)));
+    let room = (most - below - foot.as_ref().map_or(0.0, |_| padding.bottom)).max(0.0);
+    let content = column![container(content).max_height(room)].push(foot);
     let card = controls::card(look, content, sheet.warns)
         .width(width)
         .max_height(most);
@@ -141,14 +154,6 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
             .align_bottom(Length::Fill)
             .into(),
     )
-}
-
-/// The question does not fit on the small card of the design.
-fn is_long(app: &App) -> bool {
-    app.state
-        .request
-        .as_ref()
-        .is_some_and(|request| is_warned(request) || request.problem.is_some())
 }
 
 impl<'a> Desk<'a> {
@@ -205,6 +210,32 @@ impl<'a> Desk<'a> {
         container(row)
             .padding(Padding::ZERO.top(self.look.px(7.0)))
             .into()
+    }
+
+    /// The same, to stay in sight: with their height, for buttons that have these
+    /// words on them.
+    fn foot<const N: usize>(
+        &self,
+        labels: [&str; N],
+        actions: [Press<'a, Message>; N],
+    ) -> (Element<'a, Message>, f32) {
+        let look = &self.look;
+        let gap = look.px(12.0);
+        let mut rows = 1.0;
+        let mut taken = 0.0;
+        for label in labels {
+            let size = look.px(13.0).round();
+            let words = measure(label, look.typo.bold, size, f32::INFINITY).width;
+            // The wider of the margins of `pill` and `plain`.
+            let button = words + 2.0 * look.px(19.0);
+            if taken > 0.0 && taken + gap + button > self.width {
+                rows += 1.0;
+                taken = 0.0;
+            }
+            taken += button + if taken > 0.0 { gap } else { 0.0 };
+        }
+        let height = look.px(7.0) + rows * look.px(32.0) + (rows - 1.0) * look.px(6.0);
+        (self.actions(actions), height)
     }
 
     /// Lines with the spacing of the design.
@@ -288,6 +319,7 @@ fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             plain(look, t("quit_now"), Some(Message::QuitNow)),
         ]));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }

@@ -73,6 +73,7 @@ pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
         .push(doubt)
         .push(send.map(|send| desk.actions([send])));
     Sheet {
+        foot: None,
         content: content.spacing(look.px(7.0)),
         warns: to.is_some_and(|to| matches!(to.standing, Standing::Impostor { .. })),
     }
@@ -130,6 +131,7 @@ pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
             ),
         ]));
     Sheet {
+        foot: None,
         content: content.spacing(look.px(7.0)),
         warns: false,
     }

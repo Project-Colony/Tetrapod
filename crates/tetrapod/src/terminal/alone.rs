@@ -93,6 +93,7 @@ impl Host {
         let places = places::engine()?;
         let mut settings = self.prefs.transfers.clone();
         settings.door = Door::Nobody;
+        settings.open_until = None;
         let mut setup = Setup::new(places.clone(), settings, Arc::new(ThisComputer));
         // The others are for the window, which can tell what became of them.
         setup.takes_up = TakeUp::Only(self.errands.parcels());

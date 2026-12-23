@@ -38,6 +38,7 @@ pub fn address<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             can_add.then_some(Message::AddAddress),
         )]));
     Sheet {
+        foot: None,
         content: content.spacing(look.px(7.0)),
         warns: false,
     }
@@ -58,6 +59,7 @@ pub fn firewall<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             desk.below(t(no_rules(app)))
         };
         return Sheet {
+            foot: None,
             content: content.push(said),
             warns: false,
         };
@@ -93,6 +95,7 @@ pub fn firewall<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             ]))
     };
     Sheet {
+        foot: None,
         content,
         warns: false,
     }
@@ -135,6 +138,7 @@ pub fn report<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .push(shown)
         .push(desk.actions([pill(look, t("report_copy"), copy).id(CARD)]));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }
@@ -148,6 +152,7 @@ pub fn guide<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .push(desk.head(&header::nobody(desk.app), Message::ClosePanel))
         .push(header::guide(desk.app, look, &desk.plan, desk.width));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }
@@ -171,6 +176,7 @@ pub fn identity<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         content.push(desk.below(t("identity_fine")))
     };
     Sheet {
+        foot: None,
         warns: false,
         content,
     }

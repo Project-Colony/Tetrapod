@@ -51,7 +51,7 @@ pub fn write(facts: &Facts) -> String {
     line(format!("Receiving: {}", reception(&state.reception)));
     line(format!(
         "Who can send: {}",
-        match settings.door {
+        match settings.door_at(facts.now) {
             Door::Everyone => "everyone, with an agreement",
             Door::Known => "known devices",
             Door::Nobody => "nobody",

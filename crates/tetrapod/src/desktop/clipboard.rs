@@ -10,6 +10,22 @@ pub enum Copied {
     Nothing,
 }
 
+/// Puts files in the clipboard, as a file manager does. Says whether it worked.
+pub async fn put_files(paths: Vec<PathBuf>) -> bool {
+    let put = tokio::task::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new()?;
+        clipboard.set().file_list(&paths)
+    });
+    match put.await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            tracing::warn!("cannot copy files: {error}");
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 pub async fn read() -> Copied {
     // The program that made the copy gives it, and may be slow.
     let reading = tokio::task::spawn_blocking(|| {

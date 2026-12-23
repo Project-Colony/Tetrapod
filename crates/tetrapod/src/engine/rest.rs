@@ -11,6 +11,8 @@ use super::state::{Count, Device, State, Transfer, Wait};
 pub fn at_rest(places: &Places) -> State {
     let known = Known::look(places.known());
     let devices = known.all().iter().map(|device| Device {
+        folder: device.folder.clone(),
+        is_silenced: false,
         fingerprint: device.fingerprint.clone(),
         name: device.name.clone(),
         kind: device.kind,

@@ -19,9 +19,12 @@ use super::identity::Identity;
 use super::journal::{Journal, Step};
 use super::known::{Accept, Known, KnownDevice};
 use super::link::{self, Link};
+use super::made::{self, Folders};
 use super::network::{self, Card, CardKind};
+use super::offer::Look;
 use super::outbox::Outbox;
 use super::parcel::{Listed, Preparing};
+use super::quiet::Quiet;
 use super::report::{self, Facts};
 use super::send::News;
 use super::shelf::Shelf;
@@ -31,7 +34,7 @@ use super::state::{
 };
 use super::{
     Command, Fingerprint, Patience, Places, Settings, Setup, USUAL_PORT, clean, files, landing,
-    sleep,
+    ledger, sleep,
 };
 use awake::Lock;
 use closing::Goodbye;
@@ -94,6 +97,11 @@ pub enum Note {
     Goodbye {
         session: String,
         was_heard: bool,
+    },
+    /// The files of a request were compared with what is here.
+    Looked {
+        request: u64,
+        look: Look,
     },
     Arrived {
         transfer: u64,
@@ -161,6 +169,10 @@ struct Hub {
     parcel: Preparing,
     request: Option<Pending>,
     receiving: Vec<Receiving>,
+    /// The folders that came from each device.
+    made: Folders,
+    /// Those who are not heard for a while.
+    quiet: Quiet,
     transfers: Vec<Transfer>,
     /// The other half of each transfer of the list that goes out.
     trips: Vec<Trip>,
@@ -263,6 +275,7 @@ pub async fn run(
         tracing::warn!("cannot read the rules that were copied: {error}");
         None
     });
+    let made = Folders::open(places.folders());
     let mut hub = Hub {
         shelf: Shelf::new(places.outbox()),
         outbox: Outbox::new(patience.outbox),
@@ -285,6 +298,8 @@ pub async fn run(
         parcel,
         request: None,
         receiving: Vec::new(),
+        made,
+        quiet: Quiet::default(),
         transfers: Vec::new(),
         trips: Vec::new(),
         unclosed: Vec::new(),
@@ -405,11 +420,13 @@ impl Hub {
                 self.stop_receiving(id, Failure::Cancelled);
             }
             Command::Dismiss(id) => self.dismiss(id),
-            Command::Accept {
-                request,
-                always,
-                folder,
-            } => self.accept(request, always, folder).await,
+            Command::Accept(request, yes) => self.accept(request, yes),
+            Command::PutRequestIn(request, folder) => self.put_request_in(request, folder),
+            Command::PutIn(device, folder) => {
+                let put = self.known.put_in(&device, folder);
+                self.report(put);
+            }
+            Command::ListenAgain(device) => self.listen_again(&device),
             Command::Refuse(request) => self.refuse(request),
             Command::SetAccept(device, accept) => self.set_accept(&device, accept),
             Command::Forget(device) => {
@@ -417,6 +434,7 @@ impl Hub {
                 self.all_closed_at(&device);
                 let forgotten = self.known.forget(&device);
                 self.report(forgotten);
+                self.forget_received(&device);
             }
         }
     }
@@ -436,6 +454,7 @@ impl Hub {
             Note::Listed { id, files } => self.listed(id, files),
             Note::Awake(lock) => self.awake(lock),
             Note::Goodbye { session, was_heard } => self.goodbye_said(&session, was_heard),
+            Note::Looked { request, look } => self.looked(request, look),
             Note::Arrived {
                 transfer,
                 file,
@@ -773,6 +792,8 @@ impl Hub {
             accept,
             typed,
             seat: None,
+            folder: None,
+            taken: Vec::new(),
         });
         self.report(kept);
     }
@@ -781,6 +802,16 @@ impl Hub {
         if let Some(peer) = self.peer(device) {
             self.remember(&peer, Some(accept), None);
         }
+    }
+
+    /// Forgets which files and folders came from a device. They stay where they
+    /// are.
+    fn forget_received(&mut self, device: &Fingerprint) {
+        let lists = self.places.received();
+        let forgotten = files::remove(&ledger::path(&lists, device))
+            .and(files::remove(&made::rest_path(&lists, device)))
+            .and(self.made.forget(device));
+        self.report(forgotten.map_err(|error| Failure::storage(&lists, &error)));
     }
 
     /// What is known of a device now: from the radar, else from the list.
@@ -827,7 +858,7 @@ impl Hub {
             devices: self.devices(),
             unencrypted: self.radar.unencrypted(),
             parcel: self.shown_parcel(),
-            request: self.request.as_ref().map(Pending::shown),
+            request: self.request.as_ref().and_then(Pending::shown),
             transfers: self.transfers.clone(),
             firewall: self.firewall_help(),
             reached: self.is_reached(),

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+use tetrapod::engine::Yes;
 use tetrapod::engine::state::Wait;
 use tetrapod::engine::{Places, at_rest};
 use tetrapod::instance::{self, Claim, Order};
@@ -122,7 +123,7 @@ async fn each_end_of_a_send_has_its_code() {
     let sending = home.start(&["send", "--to", "bob"], &[&a, &b]);
     let request = bob.request().await;
     assert_eq!(names_of(&request), ["a.txt", "b.txt"]);
-    bob.engine.accept(request.id, false, None);
+    bob.engine.accept(request.id, Yes::default());
     let (code, said) = end_of(sending).await;
     assert_eq!(code, 0, "{said}");
     assert_eq!(said, "2 files sent to Bob\n");

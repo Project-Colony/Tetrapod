@@ -138,6 +138,7 @@ pub fn outdated<'a>(desk: &Desk<'a>, parcel: &'a Transfer) -> Sheet<'a> {
             ),
         ]));
     Sheet {
+        foot: None,
         content,
         warns: false,
     }

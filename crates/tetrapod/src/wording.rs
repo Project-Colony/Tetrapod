@@ -1,7 +1,10 @@
 //! Sentences made from the values of the engine.
 
-use crate::engine::state::{OfferedFile, Phase, Transfer};
-use crate::engine::{Failure, MOST_FILES, RESERVE};
+use crate::app::{Answer, Taken};
+use crate::engine::state::{
+    Because, Here, Offer, OfferedFile, OldFolder, Phase, Request, Transfer,
+};
+use crate::engine::{Accept, Completes, Failure, MOST_FILES, RESERVE};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -41,6 +44,7 @@ pub fn explain(failure: &Failure) -> String {
             &[("most", &number(MOST_FILES as u64))],
         ),
         Failure::ImpossibleSize => plain("failure_impossible_size"),
+        Failure::OnlyRepository => plain("failure_only_repository"),
         Failure::NoRoom { needed, free } => t_with(
             "failure_no_room",
             &[
@@ -224,9 +228,10 @@ pub fn left_out(count: u64) -> String {
 
 /// What is offered and how much of it there is: "photos.zip" and "84 Mo", or
 /// "Camera" and "312 fichiers, 967 Mo".
-pub fn offer(files: &[OfferedFile], bytes: u64) -> (String, String) {
+pub fn offer(taken: &Taken<'_>) -> (String, String) {
+    let files = taken.files.as_slice();
     let what = cargo(files);
-    let size = size(bytes);
+    let size = size(taken.bytes);
     let count = self::files(files.len() as u64);
     if files.len() < 2 || what == count {
         return (what, size);
@@ -237,12 +242,12 @@ pub fn offer(files: &[OfferedFile], bytes: u64) -> (String, String) {
 
 /// What is offered: the name of the only file or of the folder that holds
 /// everything, else how many files.
-fn cargo(offered: &[OfferedFile]) -> String {
+fn cargo(offered: &[&OfferedFile]) -> String {
     match offered {
         [only] => only.name.clone(),
         [first, others @ ..] => {
             let top = first.name.split_once('/').map(|(top, _)| top);
-            let same = |file: &OfferedFile| file.name.split_once('/').map(|(top, _)| top) == top;
+            let same = |file: &&OfferedFile| file.name.split_once('/').map(|(top, _)| top) == top;
             match top {
                 Some(top) if others.iter().all(same) => top.to_string(),
                 _ => files(offered.len() as u64),
@@ -250,6 +255,105 @@ fn cargo(offered: &[OfferedFile]) -> String {
         }
         [] => files(0),
     }
+}
+
+/// What a request is about, for someone who missed it.
+pub fn asked(request: &Request) -> String {
+    match &request.offer {
+        Offer::Text(_) => t("text_title").to_string(),
+        Offer::Files { files, .. } => {
+            let (what, size) = offer(&Answer::default().taken(files));
+            t_with("parcel_total", &[("files", &what), ("size", &size)])
+        }
+    }
+}
+
+/// The folders that the files go to, by their last names.
+pub fn destination(
+    taken: &Taken<'_>,
+    folder: &Path,
+    old: &[OldFolder],
+    completes: Completes,
+) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for file in &taken.files {
+        let top = file.name.split_once('/').map(|(top, _)| top);
+        let old = old.iter().filter(|_| completes != Completes::No);
+        let old = old.into_iter().find(|old| Some(old.sent.as_str()) == top);
+        let name = match (&file.elsewhere, old) {
+            (Some(elsewhere), _) => folder_name(elsewhere),
+            (None, Some(old)) => old.name.clone(),
+            (None, None) => folder_name(folder),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return folder_name(folder);
+    }
+    some_of(&names)
+}
+
+/// How many of the files are here from an earlier transfer.
+pub fn already(files: &[OfferedFile]) -> Option<String> {
+    let here = files.iter().filter(|file| file.here == Here::Already);
+    let count = here.count() as u64;
+    (count > 0).then(|| counted("already_one", "already_many", count))
+}
+
+/// How many of them never come in.
+pub fn refused_files(files: &[OfferedFile]) -> Option<String> {
+    let refused = files.iter().filter(|file| file.here == Here::Refused);
+    let count = refused.count() as u64;
+    (count > 0).then(|| counted("repository_one", "repository_many", count))
+}
+
+/// The names of the files that deserve a second look.
+pub fn odd(files: &[OfferedFile]) -> Option<String> {
+    let odd = files.iter().filter(|file| file.here != Here::Refused);
+    let odd: Vec<String> = odd
+        .filter(|file| file.odd.is_some())
+        .map(|file| file.name.clone())
+        .collect();
+    let names = [("names", &*some_of(&odd))];
+    (!odd.is_empty()).then(|| t_with("odd_names", &names))
+}
+
+/// Why a device that comes in without a question is asked about.
+pub fn because(why: Because) -> String {
+    t(match why {
+        Because::Large => "because_large",
+        Because::Day => "because_day",
+    })
+    .to_string()
+}
+
+pub fn nothing_new(name: &str, count: u64) -> String {
+    let files = files(count);
+    t_with("nothing_new", &[("name", name), ("files", &files)])
+}
+
+pub fn copy_paths(count: usize) -> String {
+    t(if count == 1 {
+        "copy_path"
+    } else {
+        "copy_paths"
+    })
+    .to_string()
+}
+
+pub fn take(count: u64) -> String {
+    counted("take_one", "take_many", count)
+}
+
+/// How long a device still comes in without a question.
+pub fn trusted_for(accept: Accept, now: Option<SystemTime>) -> Option<String> {
+    let Accept::Until(end) = accept else {
+        return None;
+    };
+    let left = end.duration_since(now?).ok()?;
+    Some(t_with("trust_left", &[("time", &lasting(left))]))
 }
 
 /// What a transfer holds, in a few words. When it is over, only what went
@@ -359,8 +463,12 @@ mod tests {
             let file = |name: &&str| OfferedFile {
                 name: name.to_string(),
                 bytes: 1,
+                here: Here::New,
+                odd: None,
+                elsewhere: None,
             };
-            cargo(&names.iter().map(file).collect::<Vec<_>>())
+            let files: Vec<_> = names.iter().map(file).collect();
+            cargo(&files.iter().collect::<Vec<_>>())
         };
         assert_eq!(offered(&["photos.zip"]), "photos.zip");
         assert_eq!(offered(&["Camera/1.jpg", "Camera/b/2.jpg"]), "Camera");

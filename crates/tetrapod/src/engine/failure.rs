@@ -69,6 +69,8 @@ pub enum Failure {
     TooManyFiles,
     /// The announced sizes make no sense.
     ImpossibleSize,
+    /// Nothing but the inside of a repository.
+    OnlyRepository,
     /// The disk would be full.
     NoRoom { needed: u64, free: u64 },
     /// The folder for received files is not there: a disk that was unplugged.

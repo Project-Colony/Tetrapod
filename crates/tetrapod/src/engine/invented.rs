@@ -5,8 +5,8 @@ use super::address::Address;
 use super::firewall::{FirewallHelp, Opening, help, rules};
 use super::link::Link;
 use super::state::{
-    Count, Device, Direction, Fate, Item, Kind, Me, Offer, OfferedFile, Parcel, Peer, Phase,
-    Reception, Request, Search, Standing, State, Transfer,
+    Count, Device, Direction, Fate, Here, Item, Kind, Me, Offer, OfferedFile, OldFolder, Parcel,
+    Peer, Phase, Reception, Request, Search, Standing, State, Transfer,
 };
 use super::{Accept, Fingerprint};
 use std::time::{Duration, SystemTime};
@@ -73,6 +73,8 @@ pub fn device(number: u8) -> Device {
         near: true,
         kept,
         seat: kept.then(|| number - 1),
+        folder: None,
+        is_silenced: false,
     }
 }
 
@@ -172,13 +174,42 @@ pub fn offered(names: &[(&str, u64)]) -> Offer {
         .map(|(name, bytes)| OfferedFile {
             name: name.to_string(),
             bytes: *bytes,
+            here: Here::New,
+            odd: None,
+            elsewhere: None,
         })
         .collect();
     Offer::Files {
-        bytes: files.iter().map(|file| file.bytes).sum(),
         files: files.into(),
         folder: "/home/ada/Téléchargements".into(),
         free: Some(212_000_000_000),
+        old: [].into(),
+    }
+}
+
+/// The folder of a phone, of which most of the photos came another day, with a
+/// file that hides and one that never comes in.
+pub fn camera() -> Offer {
+    let photo = |number: u16, here| OfferedFile {
+        name: format!("Camera/IMG_{number:04}.jpg"),
+        bytes: 3_200_000,
+        here,
+        odd: None,
+        elsewhere: None,
+    };
+    let new = (313..=326).map(|number| photo(number, Here::New));
+    let old = (1..=312).map(|number| photo(number, Here::Already));
+    Offer::Files {
+        files: new.chain(old).collect(),
+        folder: "/home/ada/Téléchargements".into(),
+        free: Some(212_000_000_000),
+        old: [OldFolder {
+            sent: "Camera".to_string(),
+            name: "Camera".to_string(),
+            is_usual: false,
+            always: false,
+        }]
+        .into(),
     }
 }
 
@@ -189,6 +220,7 @@ pub fn request() -> Request {
         standing: Standing::Known(Accept::Ask),
         offer: offered(&[("photos.zip", 84_000_000)]),
         since: now(),
+        because: None,
         problem: None,
     }
 }

@@ -150,12 +150,12 @@ mod tests {
             "a/.g\u{200C}it/x",
             "a/.g\u{200B}it/x",
             "a/GIT~1/x",
-            "a/.git./hooks/x",
-            "a/.git. ./x",
-            "a/.git.\u{200C}./x",
-            "git~1./x",
         ] {
             assert!(is_in_repository(&parts(sent)), "{sent:?}");
+        }
+        // Under Windows, `parts` has written them in another way already.
+        for name in [".git.", ".git. .", ".git.\u{200C}.", "GIT~1 "] {
+            assert!(is_in_repository(&[name.to_string()]), "{name:?}");
         }
         for sent in [".gitignore", "git/a", "a.git", ".github/x"] {
             assert!(!is_in_repository(&parts(sent)), "{sent:?}");

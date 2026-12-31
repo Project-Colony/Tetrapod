@@ -7,7 +7,7 @@
 - Drop them elsewhere in the window: they wait in the middle, for the device you click
   next. Several drops add up.
 - The four arms of the middle are files, a folder, paste and a text. `Ctrl+O`,
-  `Ctrl+Shift+O`, `Ctrl+V` and `Ctrl+T` do the same.
+  `Ctrl+Shift+O`, `Ctrl+V` and `Ctrl+T` do the same. On macOS, Cmd takes the place of Ctrl.
 - A text or a link works too. On a device it leaves as a text, elsewhere it goes to the card
   where you write one.
 

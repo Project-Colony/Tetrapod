@@ -1409,9 +1409,9 @@ fn the_open_parcel_gives_back_what_was_taken_out() {
         let notice = bench.app().notice.clone().unwrap();
         assert_eq!(notice.undo, Some(Undo::Parcel));
         assert!(notice.text.starts_with("plan-du-quartier.png"));
-        bench.key("z", Code::KeyW, Modifiers::CTRL);
+        bench.key("z", Code::KeyW, Modifiers::COMMAND);
         assert_eq!(bench.asked(), [Command::PutBack]);
-        bench.key("z", Code::KeyW, Modifiers::CTRL);
+        bench.key("z", Code::KeyW, Modifiers::COMMAND);
         assert_eq!(bench.asked(), [], "once");
 
         // With the keyboard, one after the other. Then the centre closes it.
@@ -1535,7 +1535,7 @@ fn an_exchange_can_be_sent_again_as_it_was() {
         bench.update(Message::OpenExchanges(phone.clone()));
         bench.update(Message::ClearExchanges(phone.clone()));
         assert_eq!(bench.asked(), [Command::ClearExchanges(phone)]);
-        bench.key("z", Code::KeyW, Modifiers::CTRL);
+        bench.key("z", Code::KeyW, Modifiers::COMMAND);
         assert_eq!(bench.asked(), [Command::PutExchangesBack]);
     });
 }

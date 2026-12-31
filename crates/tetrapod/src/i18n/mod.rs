@@ -14,6 +14,9 @@ mod fr;
 
 pub use colony_ui::i18n::{Locale, locale, set_locale};
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
 /// The string for `key` in the active locale.
 pub fn t(key: &str) -> &'static str {
     t_in(locale(), key)
@@ -26,11 +29,29 @@ pub fn t_in(locale: Locale, key: &str) -> &'static str {
         Locale::En => en::STRINGS,
         Locale::Fr => fr::STRINGS,
     };
-    table
+    let found = table
         .iter()
         .find(|(candidate, _)| *candidate == key)
         .map(|(_, value)| *value)
-        .unwrap_or_else(|| colony_ui::i18n::t_in(locale, key))
+        .unwrap_or_else(|| colony_ui::i18n::t_in(locale, key));
+    if cfg!(target_os = "macos") {
+        for_a_mac(found)
+    } else {
+        found
+    }
+}
+
+/// A Mac has Cmd where the tables say Ctrl. Each string is written once.
+fn for_a_mac(text: &'static str) -> &'static str {
+    static WRITTEN: LazyLock<Mutex<HashMap<&'static str, &'static str>>> =
+        LazyLock::new(Mutex::default);
+    if !text.contains("Ctrl+") {
+        return text;
+    }
+    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    written
+        .entry(text)
+        .or_insert_with(|| text.replace("Ctrl+", "Cmd+").leak())
 }
 
 /// The string for `key` in the active locale, its `{name}` placeholders filled.
@@ -129,6 +150,14 @@ mod tests {
 
     /// The shared labels are not copied into these tables, yet they must
     /// still resolve through `t_in`, in the requested locale.
+    #[test]
+    fn a_mac_has_its_own_keys() {
+        assert_eq!(for_a_mac("Ctrl+W, Ctrl+Q"), "Cmd+W, Cmd+Q");
+        let first = for_a_mac("Ctrl+V");
+        assert!(std::ptr::eq(first, for_a_mac("Ctrl+V")), "written once");
+        assert_eq!(for_a_mac("Tab"), "Tab");
+    }
+
     #[test]
     fn shared_labels_come_from_colony_ui() {
         assert_eq!(t_in(Locale::En, "settings_title"), "Preferences");

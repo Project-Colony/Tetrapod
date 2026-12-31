@@ -70,7 +70,7 @@ replaces the computer's side only. It differs on these points:
 A click on the program's name opens Preferences: who can send, folders, limits,
 known devices, the port, the Colony themes, text size, high contrast, a
 dyslexia-friendly font, reduced motion, English or French. Everything can be done with
-the keyboard; Preferences lists the keys.
+the keyboard; Preferences lists the keys. On macOS, Cmd takes the place of Ctrl.
 
 ### Limits
 

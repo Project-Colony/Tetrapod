@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tetrapod", "crates/tetrapod-localsend"]
+members = ["crates/tetrapod", "crates/tetrapod-localsend", "crates/tetrapod-scene"]
 # Linux only, so not built with the others on every system.
 exclude = ["crates/smithay-clipboard"]
 
@@ -21,6 +21,13 @@ smithay-clipboard = { path = "crates/smithay-clipboard" }
 opt-level = 3
 
 [profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+# Nor the pictures of the ship, decoded in the tests of tetrapod-scene.
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.tetrapod-scene]
 opt-level = 3
 
 [profile.release]

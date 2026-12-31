@@ -1,0 +1,20 @@
+[package]
+name = "tetrapod-scene"
+description = "The pictures of Tetrapod's ship and its world, with where they go in a window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Decodes the pictures. The same decoder iced uses for WebP.
+image-webp = "0.2.5"
+serde = { version = "1.0.230", features = ["derive"] }
+# places.json: where each layer lies on its picture.
+serde_json = "1.0.157"
+
+[dev-dependencies]
+# Writes the stills of the tests, to be looked at.
+png = "0.18.1"

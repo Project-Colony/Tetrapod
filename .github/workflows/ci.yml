@@ -45,7 +45,7 @@ jobs:
 
       # Not the copy of LocalSend's core, which stays as upstream wrote it.
       - name: Format
-        run: cargo fmt --package tetrapod --check
+        run: cargo fmt --package tetrapod --package tetrapod-scene --check
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings

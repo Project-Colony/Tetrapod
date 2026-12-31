@@ -14,7 +14,7 @@ graphics drivers are loaded when the program starts.
 Before you open a pull request, run what CI runs:
 
 ```bash
-cargo fmt --package tetrapod --check
+cargo fmt --package tetrapod --package tetrapod-scene --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
@@ -36,6 +36,8 @@ The tests draw every screen without a display. To look at the pictures, name a f
 | `crates/tetrapod/src/screens`, `ui` | the drawing |
 | `crates/tetrapod/src/desktop`, `computer` | the notifications, the icon beside the clock, the clipboard, firewalld, logind |
 | `crates/tetrapod-localsend` | LocalSend's core, copied |
+| `crates/tetrapod-scene` | the pictures of the ship and its world: where each one lies, where it goes in a window |
+| `art` | the Blender files and scripts that render those pictures |
 | `crates/smithay-clipboard` | the Wayland clipboard that iced uses, changed so that it tells of files dragged over the window |
 
 The rest is in the

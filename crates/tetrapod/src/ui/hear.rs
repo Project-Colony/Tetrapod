@@ -10,7 +10,9 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
 use iced::widget::canvas::{Frame, Path};
-use iced::{Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, event};
+use iced::{
+    Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, event, window,
+};
 
 /// What an event means, once the content has seen it.
 type Tell<'a, Message> = Box<dyn Fn(&Event, event::Status) -> Option<Message> + 'a>;
@@ -18,6 +20,7 @@ type Tell<'a, Message> = Box<dyn Fn(&Event, event::Status) -> Option<Message> + 
 pub struct Hear<'a, Message> {
     content: Element<'a, Message>,
     tell: Tell<'a, Message>,
+    is_moving: bool,
 }
 
 impl<'a, Message> Hear<'a, Message> {
@@ -28,7 +31,14 @@ impl<'a, Message> Hear<'a, Message> {
         Self {
             content: content.into(),
             tell: Box::new(tell),
+            is_moving: false,
         }
+    }
+
+    /// Asks for one frame after the other as long as something moves.
+    pub fn moving(mut self, is_moving: bool) -> Self {
+        self.is_moving = is_moving;
+        self
     }
 }
 
@@ -68,6 +78,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Hear<'_, Message> {
         );
         if let Some(message) = (self.tell)(event, shell.event_status()) {
             shell.publish(message);
+        }
+        if self.is_moving && matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            shell.request_redraw();
         }
     }
 

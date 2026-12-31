@@ -1474,7 +1474,9 @@ impl App {
     /// There is one window at most.
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
         let heard = move |event: &_, status| self.heard(window, event, status);
-        Hear::new(screens::view(self), heard).into()
+        Hear::new(screens::view(self), heard)
+            .moving(self.is_moving())
+            .into()
     }
 }
 

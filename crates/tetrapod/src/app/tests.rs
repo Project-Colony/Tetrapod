@@ -630,7 +630,18 @@ fn the_radar_makes_room_for_a_wide_card() {
         bench.driver.wait(0.5);
         let after = bench.driver.bounds(&phone).unwrap();
         assert!(after.x + after.width < 804.0, "left of the card: {after:?}");
+
+        // iced gives a frame once more after each message that it brought.
         bench.update(Message::ClosePanel);
+        let start = std::time::Instant::now();
+        let mut frame = |milliseconds| {
+            let now = start + Duration::from_millis(milliseconds);
+            let frame = iced::window::Event::RedrawRequested(now);
+            bench.driver.act(&[iced::Event::Window(frame)]);
+            bench.driver.app.aside
+        };
+        let (first, second) = (frame(0), frame(20));
+        assert!(second < first && frame(20) == second, "one step for each");
         bench.driver.wait(0.5);
         assert_eq!(bench.driver.bounds(&phone), Some(before));
     });

@@ -25,7 +25,9 @@ impl App {
                 key @ (keyboard::Event::KeyPressed { .. } | keyboard::Event::ModifiersChanged(_)),
             ) if status == event::Status::Ignored => Some(Message::Key(key.clone())),
             Event::Window(window::Event::RedrawRequested(now)) => {
-                self.is_moving().then_some(Message::Frame(*now))
+                // iced gives the same one again after each message.
+                let is_new = self.last_frame != Some(*now);
+                (is_new && self.is_moving()).then_some(Message::Frame(*now))
             }
             Event::Window(window::Event::Moved(_)) => None,
             Event::Window(event) => Some(Message::Window(id, event.clone())),

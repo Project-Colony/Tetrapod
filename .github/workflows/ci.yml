@@ -43,14 +43,21 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Not the copy of LocalSend's core, which stays as upstream wrote it.
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --package tetrapod --check
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
         run: cargo test --locked
+
+      # Not part of a plain cargo test: the program calls the devices of the
+      # network it runs on, which is nobody's business on a developer's desk.
+      - name: Test the program from a terminal
+        run: |
+          cargo test --locked --package tetrapod --test engine program:: -- --ignored --test-threads 1
 
       # The release workflow runs --version on the finished binary. These
       # flags must answer without a display and before any file is written, so
@@ -62,13 +69,13 @@ jobs:
           home=$(mktemp -d)
           run() { env -i HOME="$home" "target/debug/tetrapod" "$@"; }
 
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
           [ "$(run --version)" = "tetrapod $version" ]
           run --help
 
           code=0
           run --no-such-argument || code=$?
-          [ "$code" -eq 2 ] || { echo "::error::an unknown argument exited $code, expected 2"; exit 1; }
+          [ "$code" -eq 64 ] || { echo "::error::an unknown argument exited $code, expected 64"; exit 1; }
 
           [ -z "$(ls -A "$home")" ] || { echo "::error::a flag wrote to the home folder"; exit 1; }
 
@@ -90,8 +97,10 @@ jobs:
       - name: Build
         run: cargo build --locked
 
+      # One test of the copied core expects dates finer than the 100 ns of
+      # Windows.
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked -- --skip formats_nanosecond_timestamp
 
   # Not a required check, and not run on pull requests: macOS runners are
   # scarce and a pull request would wait hours for one. To test a branch by
@@ -115,8 +124,10 @@ jobs:
       - name: Build
         run: cargo build --locked
 
+      # One test of the copied core needs every 127.0.0.x address, and macOS has
+      # only the first.
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked -- --skip subnet_scan_finishes_when_events_are_not_consumed
 
   # rust-version in Cargo.toml is a promise about who can build Tetrapod.
   # RUSTUP_TOOLCHAIN pins every cargo call to it, and the rustc check fails if

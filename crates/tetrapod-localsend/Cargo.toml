@@ -1,0 +1,72 @@
+# LocalSend's own Rust core, copied. UPSTREAM.md says from where and what was
+# changed; keep the two in step.
+[package]
+name = "tetrapod-localsend"
+description = "The Rust core of LocalSend (protocol v2), copied for Tetrapod"
+# The LocalSend release this is a copy of: .github/workflows/upstream.yml
+# compares it with the latest one.
+rust-version.workspace = true
+version = "1.19.1"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/localsend/localsend"
+publish = false
+
+[lib]
+# The name upstream gives it, so its sources and tests stay as they are.
+name = "localsend"
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+bytes = "1.12.2"
+form_urlencoded = { version = "1.2.3", optional = true }
+futures-util = { version = "0.3.34", features = ["sink"] }
+http-body-util = { version = "0.1.5", optional = true }
+hyper = { version = "1.13.1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1.22", features = ["server"], optional = true }
+if-addrs = { version = "0.16.0", optional = true }
+lru = "0.19.2"
+pem = { version = "4.0.1", optional = true }
+percent-encoding = { version = "2.3.2", optional = true }
+rand = "0.10.5"
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+reqwest = { version = "0.13.5", features = ["json", "rustls-no-provider", "stream"], default-features = false, optional = true }
+rsa = { version = "0.10.0", optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "tls12", "std"], optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", optional = true }
+socket2 = { version = "0.6.7", optional = true }
+thiserror = "2.0.21"
+time = { version = "0.3.55", features = ["formatting", "parsing"], optional = true }
+tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"], optional = true }
+tokio-stream = "0.1.19"
+tokio-util = { version = "0.7.20", features = ["rt"], optional = true }
+tracing = "0.1.45"
+unicode-normalization = "0.1.26"
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+x509-parser = { version = "0.18.1", features = ["verify"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# Errno constants for classifying accept errors. Already in the tree as a
+# transitive dependency, so it costs no extra compilation. Also used by the
+# `accept_resilience` test to lower this process' descriptor limit.
+libc = "0.2.191"
+
+[dev-dependencies]
+tracing-subscriber = "0.3.24"
+
+[features]
+default = ["discovery"]
+crypto = ["rcgen", "rsa", "sha2", "tokio-util"]
+discovery = ["http", "multicast"]
+http = ["crypto", "form_urlencoded", "http-body-util", "hyper", "hyper-util", "if-addrs", "pem", "percent-encoding", "reqwest", "rustls", "socket2", "time", "tokio-rustls", "tokio-util", "x509-parser"]
+multicast = ["if-addrs", "socket2", "tokio-util"]
+
+# Style and deprecations in copied code are upstream's to fix.
+[lints.rust]
+deprecated = "allow"
+[lints.clippy]
+all = "allow"

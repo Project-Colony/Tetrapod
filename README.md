@@ -9,31 +9,88 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Tetrapod will send and receive files between the computers and phones on
-your network, without an account or a server in between. It will speak the
-LocalSend protocol, so a phone that has the LocalSend app will need nothing
-else. Tetrapod is a separate project from LocalSend.
+Tetrapod sends and receives files between the computers and phones on your
+network, without an account or a server in between. It speaks the LocalSend
+protocol (v2), so a phone that has the LocalSend app, 1.18 or newer, needs
+nothing else. Tetrapod is a separate project from LocalSend.
 
-> **Status:** an empty base. Nothing described above works yet, and there is no
-> release. The program opens a window that says so; the only working part is
-> Preferences.
+![The radar: this computer in the middle, files on their way to a phone, a laptop that asks to send photos.zip](assets/screenshots/radar.png)
+
+> **Status:** the tests send, refuse, cut and forge transfers between two copies
+> of the engine on one machine. They also draw every screen without a display. They
+> run on Linux and Windows for each pull request, then on macOS once it is merged. On
+> Linux the program was also used whole in a sandbox. There it exchanged files with
+> LocalSend's own command line (1.19.1) in both directions. On a Hyprland without a
+> screen, files were dragged to it from Nautilus, a link and a text from Chromium.
+> The notifications and the icon beside the clock were played by scripts. Not tried
+> yet: a phone, a real firewall, the file picker, the notifications of a desktop,
+> KDE Plasma. An [issue](https://github.com/Project-Colony/Tetrapod/issues) with
+> what you see there helps.
+
+## Why Tetrapod
+
+A phone and a computer that both have the
+[LocalSend](https://localsend.org) app can already exchange files. Tetrapod
+replaces the computer's side only. It differs on these points:
+
+- Devices, files and progress are on one screen. You drop files on a device or
+  click it. Its ring fills as they leave.
+- When a device is not found or cannot send, one sentence says why and what to
+  do: no network, the port taken by another program, firewalld, a VPN, or a phone
+  with its encryption off. LocalSend 1.19 does not mention the firewall
+  ([open request](https://github.com/localsend/localsend/issues/3172)).
+- Files for a device that is away wait for it. A transfer that was cut goes on
+  with the files that had not arrived. LocalSend 1.19 has neither
+  ([sending later](https://github.com/localsend/localsend/issues/2201),
+  [resuming](https://github.com/localsend/localsend/issues/1191)).
+- A stranger that takes the name of a device you know is shown in red, because
+  devices are told apart by their certificate.
 
 ## What it does
 
-For now, only this:
+![Files held over the phone, which has grown, while the other devices are faded](assets/screenshots/drop.png)
 
-- A window with the program's name in the top-left corner. Click the name to
-  open or close Preferences; `Esc` closes it too.
-- Preferences: the Colony themes and accent colours, text size, high contrast,
-  a dyslexia-friendly font, reduced motion, and the interface language
-  (English, French or the system's). A change applies and is saved at once.
-- `tetrapod --version` and `tetrapod --help`, which print and exit without
-  opening a window. Any other argument is an error and exits with code 2.
+- Sends files, folders, texts and pasted pictures, with speed, time left and
+  cancel. Drop them on a device, choose them, press `Ctrl+V` after a copy, or type
+  `tetrapod send FILE...`. An entry in the menu of Nautilus is there if you want it.
+- Shows what is about to leave. You can leave `node_modules`, `.git` or a Rust
+  `target` here. Keys and passwords are named and need a second answer.
+- Receives after you accept, in the window or with the buttons of the notification.
+  You can accept a device without a question for a day, a month or always, within
+  limits of size.
+- Takes only the new files when a device sends the same folder again. A file never
+  replaces another one.
+- Finds devices behind a firewall that lets nothing in, by calling the addresses of
+  your network itself.
+- Remembers the last 50 exchanges with each known device, to send one again. This can
+  be switched off.
+- On Linux, keeps receiving when the window is closed, with an icon beside the
+  clock. It can start with the session.
+
+A click on the program's name opens Preferences: who can send, folders, limits,
+known devices, the port, the Colony themes, text size, high contrast, a
+dyslexia-friendly font, reduced motion, English or French. Everything can be done with
+the keyboard; Preferences lists the keys. On macOS, Cmd takes the place of Ctrl.
+
+### Limits
+
+- Dropping on a device needs Wayland. On X11, Windows and macOS the files go to the
+  middle of the radar, then you click a device. On X11 a file was dragged from
+  Nautilus, through Xwayland. On Windows and macOS it was tested only with simulated
+  events.
+- The icon beside the clock, the notifications and the start with the session exist
+  on Linux only. Without the icon, closing the window quits.
+- Hyprland, Sway and niri do not read the autostart folder by themselves.
+  Preferences then shows the line to add to their configuration.
+- The window needs Vulkan, Metal or DirectX 12. Without them it is drawn by the
+  processor, because iced leaves shapes out with OpenGL. `WGPU_BACKEND` overrides
+  this.
 
 ## Installation
 
 There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page.
+[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
+the first release, build it from source.
 
 ### Build from source
 
@@ -43,28 +100,22 @@ cd Tetrapod
 cargo build --release
 ```
 
-Requires Rust 1.100 or newer. The binary is `target/release/tetrapod`
-(`tetrapod.exe` on Windows).
+Requires Rust 1.100 or newer. Linux also needs a C compiler. The binary is
+`target/release/tetrapod` (`tetrapod.exe` on Windows). What the tests need is in
+[docs/internals/building.md](docs/internals/building.md).
 
-On Linux you also need a C compiler (gcc or clang), and no development package:
-Wayland, X11 and the graphics drivers are loaded when the program starts.
+## Documentation
 
-Before you open a pull request, run what CI runs:
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-```
-
-The rest is in the
-[contributing guide](https://github.com/Project-Colony/.github/blob/main/CONTRIBUTING.md)
-that every Project Colony repository shares.
+- [Finding devices](docs/guide/finding-devices.md), with the firewall
+- [Sending](docs/guide/sending.md), a device that is away and a transfer that is cut
+- [Receiving](docs/guide/receiving.md), who can send and where files go
+- [Command line](docs/guide/command-line.md) and its exit codes
+- [Every page](docs/README.md)
 
 ## Code signing policy
 
 No release exists yet. When one does, every asset on its page is signed by the
-Project Colony organisation in CI, never on a developer machine, and comes with
+Project Colony organisation in CI, never on a developer machine. It comes with
 three more files:
 
 | File | What it is |
@@ -76,7 +127,7 @@ three more files:
 The private key is an organisation secret, used only by the shared
 [sign-and-publish workflow](https://github.com/Project-Colony/Project-Colony-Resources/blob/main/.github/workflows/sign-and-publish.yml)
 in a job that builds nothing; the jobs that compile Tetrapod never see it.
-Colony checks all three files before it installs or updates Tetrapod, and
+Colony checks all three files before it installs or updates Tetrapod. It
 refuses a release older than the one installed. To check a download yourself
 with OpenSSL 3 (the same commands work for every asset):
 
@@ -98,22 +149,19 @@ How releases are built, signed and published:
 
 ## Privacy
 
-Tetrapod sends no telemetry, no analytics and no crash reports. It has no
-network code and connects to no server.
+Tetrapod sends no telemetry, no analytics and no crash reports. It connects to
+no server. It talks to the devices of your local network, encrypted (TLS). It
+refuses a device that has encryption switched off.
 
-| Data | Stored or sent | Where, and why |
-|---|---|---|
-| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| Log | stored on this computer | `tetrapod.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
+Each device it finds learns the name of this computer, its system ("Linux",
+"Windows" or "macOS") and the fingerprint of its certificate, as the protocol asks.
+Files and texts go to the device you chose, after its certificate was checked and its
+user accepted.
 
-| Platform | Config folder | Data folder |
-|---|---|---|
-| Linux | `~/.config/Colony/Tetrapod/` | `~/.local/share/Colony/Tetrapod/` |
-| Windows | `%LOCALAPPDATA%\Colony\Tetrapod\` | the same |
-| macOS | `~/Library/Application Support/Colony/Tetrapod/` | the same |
-
-The About category of Preferences shows both paths. Delete the preferences file
-to go back to the defaults.
+The rest stays on this computer: the certificate and its key, the known devices, the
+names of the files exchanged with them, what waits to leave, your preferences and a log.
+Texts and PINs are never written on the disk. Every item and its place is in
+[docs/guide/privacy.md](docs/guide/privacy.md).
 
 This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or operating
@@ -122,3 +170,13 @@ it.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+[crates/tetrapod-localsend](crates/tetrapod-localsend) is a copy of the Rust
+core of [LocalSend](https://github.com/localsend/localsend), under the Apache
+License 2.0. [UPSTREAM.md](crates/tetrapod-localsend/UPSTREAM.md) says which
+version it is and what was changed.
+
+[crates/smithay-clipboard](crates/smithay-clipboard) is a copy of
+[smithay-clipboard](https://github.com/Smithay/smithay-clipboard), under the MIT
+license, with a change that lets files be dropped under Wayland. See its
+[UPSTREAM.md](crates/smithay-clipboard/UPSTREAM.md).

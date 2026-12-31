@@ -16,6 +16,9 @@
 Dropping on a device needs Wayland. On X11, Windows and macOS, Tetrapod is told of the files
 and not of the place: they go to the middle, then you click a device.
 
+A drop of about 15,000 files or more is refused with a message, and so is a text above 1 MB.
+Drop the folder that holds the files instead, or save the text in a file.
+
 `Ctrl+V` takes files copied in the file manager, a picture or a text. A picture becomes a
 PNG named after the date. A text that is the path of a file adds this file, with a link to
 send the text instead.

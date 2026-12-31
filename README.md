@@ -75,7 +75,8 @@ the keyboard; Preferences lists the keys. On macOS, Cmd takes the place of Ctrl.
 ### Limits
 
 - Dropping on a device needs Wayland. On X11, Windows and macOS the files go to the
-  middle of the radar, then you click a device. That was tested only with simulated
+  middle of the radar, then you click a device. On X11 a file was dragged from
+  Nautilus, through Xwayland. On Windows and macOS it was tested only with simulated
   events.
 - The icon beside the clock, the notifications and the start with the session exist
   on Linux only. Without the icon, closing the window quits.

@@ -191,9 +191,11 @@ impl State {
             return;
         };
         current.is_dropped = true;
-        let is_read = current.is_read;
-        tell(Drag::Drop(current.number));
-        if is_read {
+        let number = current.number;
+        tell(Drag::Drop(number));
+        // Also when it could not be read: as long as the other program is not told,
+        // its drag goes on and holds the pointer of the whole desktop.
+        if !self.drags.readings.iter().any(|one| one.number == number) {
             self.finish_drag();
         }
     }

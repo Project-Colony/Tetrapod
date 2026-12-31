@@ -78,6 +78,10 @@ const TOO_SOON: Duration = Duration::from_millis(800);
 /// How often the card of a request looks at the time that is left.
 const COUNTS: Duration = Duration::from_secs(5);
 
+/// The most that the field for a text holds, in bytes: what is read of a drag. iced
+/// lays all of it out, which takes hundreds of times its size in memory.
+const LONGEST_DRAFT: usize = 1024 * 1024;
+
 /// The texts and the missed requests kept for the user. A device can send many.
 const MOST_LETTERS: usize = 50;
 const MOST_MISSED: usize = 5;
@@ -697,7 +701,15 @@ impl App {
                     self.tell(|engine| engine.pin(id, pin));
                 }
             }
-            Message::Write(action) => self.draft.perform(action),
+            Message::Write(action) => {
+                let fits = match &action {
+                    text_editor::Action::Edit(text_editor::Edit::Paste(text)) => self.fits(text),
+                    _ => true,
+                };
+                if fits {
+                    self.draft.perform(action);
+                }
+            }
             Message::SendDraft(device) => return self.send_draft(device),
 
             Message::Ready(id) => {

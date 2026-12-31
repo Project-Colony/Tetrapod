@@ -1212,6 +1212,32 @@ impl Bench {
     }
 }
 
+/// A log copied by mistake would take gigabytes of memory once laid out.
+#[test]
+fn a_text_too_long_for_the_field_stays_out_of_it() {
+    with_globals(|| {
+        let half = "x".repeat(600 * 1024);
+        let given = || Given::Text(half.clone());
+        let edit = text_editor::Edit::Paste(half.clone().into());
+        let mut bench = Bench::new(demo::calm());
+        bench.update(Message::Pasted(Copied::Given(given())));
+        let written = bench.app().draft.text();
+        assert!(written.starts_with(&half) && bench.app().notice.is_none());
+        let centre = bench.middle("here");
+        for again in 0..3 {
+            match again {
+                0 => bench.update(Message::Pasted(Copied::Given(given()))),
+                1 => bench.drop(given(), centre),
+                // Ctrl+V in the field itself.
+                _ => bench.update(Message::Write(text_editor::Action::Edit(edit.clone()))),
+            }
+            let notice = bench.driver.app.notice.take().expect("a message");
+            assert!(notice.is_error && notice.text == t("given_too_long"));
+            assert!(bench.app().draft.text() == written, "way {again}");
+        }
+    });
+}
+
 #[test]
 fn a_drop_goes_where_the_user_let_go() {
     with_globals(|| {

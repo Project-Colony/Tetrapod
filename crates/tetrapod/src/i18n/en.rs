@@ -214,7 +214,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "given_too_long",
-        "Too many files at once. Drop the folder that holds them.",
+        "This is too much at once. Drop the folder that holds the files. Save a long text as a file.",
     ),
     (
         "given_too_slow",

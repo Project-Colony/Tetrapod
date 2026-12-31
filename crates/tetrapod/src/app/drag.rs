@@ -1,7 +1,7 @@
 //! What is dragged over the window, as a machine without a window: from what the
 //! compositor says to one thing that landed at one place.
 
-use super::{App, Message, OnPress, Panel, Spot};
+use super::{App, LONGEST_DRAFT, Message, OnPress, Panel, Spot};
 use crate::desktop::given::{Given, Why};
 use crate::engine::{Engine, Fingerprint, Post};
 use crate::i18n::t;
@@ -219,8 +219,20 @@ impl App {
         }
     }
 
+    /// Whether `text` can join what is written already. Says it when it cannot.
+    pub(super) fn fits(&mut self, text: &str) -> bool {
+        let fits = self.draft.text().len() + text.len() <= LONGEST_DRAFT;
+        if !fits {
+            self.fail(t("given_too_long").to_string());
+        }
+        fits
+    }
+
     /// Puts a text after what is written already.
     pub(super) fn write_down(&mut self, text: String) {
+        if !self.fits(&text) {
+            return;
+        }
         self.draft
             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         if self.has_draft() {

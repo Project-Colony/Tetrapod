@@ -228,7 +228,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "given_too_long",
-        "Trop de fichiers d’un coup. Déposez plutôt le dossier qui les contient.",
+        "C’est trop d’un coup. Déposez le dossier qui contient les fichiers. Enregistrez un long texte dans un fichier.",
     ),
     (
         "given_too_slow",

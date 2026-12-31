@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icons/icon.png" alt="" width="128">
+
 # Tetrapod
 
 **File transfer between devices on the same local network.**
@@ -7,6 +9,7 @@
 </div>
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Colony app](https://img.shields.io/badge/Colony-Network-purple)](https://github.com/Project-Colony/Colony)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
 Tetrapod sends and receives files between the computers and phones on your
@@ -99,9 +102,41 @@ high contrast, each scene is a still picture.
 
 ## Installation
 
-There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
-the first release, build it from source.
+### Via Colony (recommended)
+
+Install [Colony](https://github.com/Project-Colony/Colony), open the **Network**
+category and install Tetrapod. Colony checks the signature of the file before it
+installs it. It offers the updates later.
+
+### Direct binary download
+
+Each file of the [latest release](https://github.com/Project-Colony/Tetrapod/releases/latest)
+is the whole program. There is no installer.
+
+| Platform | File |
+|---|---|
+| Linux (x86_64) | `tetrapod-linux` |
+| Windows (x86_64) | `tetrapod-windows.exe` |
+| macOS (Apple Silicon) | `tetrapod-macos` |
+| macOS (Intel) | `tetrapod-macos-x86` |
+
+- On Linux, run `chmod +x tetrapod-linux && ./tetrapod-linux`. It needs glibc 2.39 or
+  newer, as in Ubuntu 24.04, Debian 13 and Fedora 40. Put it where it will stay before
+  you choose to start it with the session.
+- On macOS, make the file executable and take the download mark off before you
+  start it. On an Intel Mac, use `tetrapod-macos-x86`.
+
+  ```bash
+  chmod +x tetrapod-macos
+  xattr -d com.apple.quarantine tetrapod-macos
+  ./tetrapod-macos
+  ```
+
+- On Windows, start `tetrapod-windows.exe`. If SmartScreen shows "Windows protected
+  your PC", click **More info**, then **Run anyway**.
+
+The files have the signatures of Colony, described below. Apple and Microsoft have
+not signed them, which is why macOS and Windows warn at the first start.
 
 ### Build from source
 
@@ -125,9 +160,8 @@ Requires Rust 1.100 or newer. Linux also needs a C compiler. The binary is
 
 ## Code signing policy
 
-No release exists yet. When one does, every asset on its page is signed by the
-Project Colony organisation in CI, never on a developer machine. It comes with
-three more files:
+Every file of a release is signed by the Project Colony organisation in CI, never
+on a developer machine. It comes with three more files:
 
 | File | What it is |
 |---|---|

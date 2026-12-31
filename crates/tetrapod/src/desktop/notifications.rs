@@ -1,7 +1,7 @@
 //! Notifications with buttons, through the desktop's own service. All of them
 //! share one connection, which hears every answer.
 
-use super::{About, Choice, Notice, Order, Said};
+use super::{About, Choice, Notice, Order, Said, icon};
 use crate::NAME;
 use futures_util::StreamExt;
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 pub async fn run(mut orders: UnboundedReceiver<Order>, said: UnboundedSender<Said>) {
     let ready = async {
         let bus = Connection::session().await?;
-        serve(&bus, &mut orders, &said).await
+        serve(&bus, &icon(), &mut orders, &said).await
     };
     if let Err(error) = ready.await {
         tracing::warn!("no notifications: {error}");
@@ -28,6 +28,12 @@ pub async fn run(mut orders: UnboundedReceiver<Order>, said: UnboundedSender<Sai
         // The window goes on giving orders.
         while orders.recv().await.is_some() {}
     }
+}
+
+/// The icon, which the service reads from a file. Without one it shows its own.
+fn icon() -> String {
+    let file = icon::file().and_then(|file| file.into_os_string().into_string().ok());
+    file.unwrap_or_default()
 }
 
 /// Shows `text` and forgets it.
@@ -46,7 +52,7 @@ pub fn once(text: &str) {
             waits: false,
         };
         // Nobody would hear a click.
-        show(&service, &Shown::default(), &notice, false, false).await
+        show(&service, &icon(), &Shown::default(), &notice, false, false).await
     };
     let told = runtime.map(|runtime| runtime.block_on(async { timeout(PATIENCE, shown).await }));
     match told {
@@ -66,6 +72,7 @@ struct Shown {
 
 async fn serve(
     bus: &Connection,
+    icon: &str,
     orders: &mut UnboundedReceiver<Order>,
     said: &UnboundedSender<Said>,
 ) -> zbus::Result<()> {
@@ -87,7 +94,7 @@ async fn serve(
         tokio::select! {
             order = orders.recv() => match order {
                 Some(Order::Show(notice)) => {
-                    let sent = show(&service, &shown, &notice, has_buttons, has_markup);
+                    let sent = show(&service, icon, &shown, &notice, has_buttons, has_markup);
                     match timeout(PATIENCE, sent).await {
                         Ok(Ok(number)) => shown.remember(number, &notice),
                         Ok(Err(error)) => tracing::warn!("a notification was not shown: {error}"),
@@ -149,6 +156,7 @@ impl Shown {
 
 async fn show(
     service: &Proxy<'_>,
+    icon: &str,
     shown: &Shown,
     notice: &Notice,
     has_buttons: bool,
@@ -168,7 +176,7 @@ async fn show(
         notice.body.clone()
     };
     let hints: HashMap<&str, Variant<'_>> = HashMap::from([
-        ("desktop-entry", Variant::from(env!("CARGO_PKG_NAME"))),
+        ("desktop-entry", Variant::from(icon::DESKTOP_ENTRY)),
         ("category", Variant::from("transfer")),
         ("urgency", Variant::from(1u8)),
     ]);
@@ -178,7 +186,7 @@ async fn show(
     let call = (
         NAME,
         replaces,
-        env!("CARGO_PKG_NAME"),
+        icon,
         plain_title(&notice.title),
         body,
         actions,
@@ -210,7 +218,7 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
     use zbus::object_server::SignalEmitter;
 
-    type Call = (u32, String, String, Vec<String>, i32);
+    type Call = (u32, String, String, String, Vec<String>, i32);
 
     /// A notification service that writes down what it is asked.
     #[derive(Clone, Default)]
@@ -230,7 +238,7 @@ mod tests {
             &self,
             _name: String,
             replaces: u32,
-            _icon: String,
+            icon: String,
             title: String,
             body: String,
             actions: Vec<String>,
@@ -238,7 +246,7 @@ mod tests {
             lasts: i32,
         ) -> u32 {
             let mut calls = self.calls.lock().unwrap();
-            calls.push((replaces, title, body, actions, lasts));
+            calls.push((replaces, icon, title, body, actions, lasts));
             if replaces == 0 {
                 calls.len() as u32
             } else {
@@ -284,7 +292,8 @@ mod tests {
 
         let (orders, mut received) = unbounded_channel();
         let (said, mut heard) = unbounded_channel();
-        let serving = tokio::spawn(async move { serve(&client, &mut received, &said).await });
+        let serving =
+            tokio::spawn(async move { serve(&client, "/icon.png", &mut received, &said).await });
         let notice = Notice {
             about: About::Transfer(7),
             title: "<b>Phone</b>".into(),
@@ -297,8 +306,9 @@ mod tests {
         };
         orders.send(Order::Show(notice.clone())).unwrap();
         until(|| service.calls.lock().unwrap().len() == 1).await;
-        let (replaces, title, body, actions, lasts) = service.calls.lock().unwrap()[0].clone();
-        assert_eq!((replaces, lasts), (0, 0));
+        let first = service.calls.lock().unwrap()[0].clone();
+        let (replaces, icon, title, body, actions, lasts) = first;
+        assert_eq!((replaces, icon.as_str(), lasts), (0, "/icon.png", 0));
         assert_eq!(title, "‹b›Phone‹/b›");
         assert_eq!(body, "a &amp; &lt;a href='x'&gt;b&lt;/a&gt;");
         assert_eq!(

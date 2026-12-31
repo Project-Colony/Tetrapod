@@ -20,6 +20,7 @@ encryption switched off.
 | The firewall commands you copied: zone, local network and port | stored on this computer | `firewall.json` in the data folder, readable by you only, to show how to undo them. The last 8 rules |
 | What is in the clipboard | read on this computer | only when you press Ctrl+V or Paste |
 | What is dragged over the window | read on this computer | when it comes over the window, before you let go of it. Forgotten when it leaves |
+| The icon of the program | stored on this computer | `icon.png` in the data folder: a notification and the entry below read it from a file |
 | An entry to start with the session | stored on this computer | `~/.config/autostart/tetrapod.desktop`, only while you ask for it in Preferences |
 | An entry in the menu of Nautilus | stored on this computer | `~/.local/share/nautilus/scripts/`, only while you ask for it in Preferences |
 | The report for a request for help | copied when you press its button | nothing is sent. The clipboard has the only copy |

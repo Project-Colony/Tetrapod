@@ -30,11 +30,12 @@ pub fn program() -> io::Result<PathBuf> {
     Ok(unmarked.unwrap_or(path))
 }
 
-pub fn add(entry: &Path, program: &Path) -> io::Result<()> {
+/// `icon` is a file: no theme of the desktop has it.
+pub fn add(entry: &Path, program: &Path, icon: Option<&Path>) -> io::Result<()> {
     if let Some(folder) = entry.parent() {
         fs::create_dir_all(folder)?;
     }
-    fs::write(entry, content(program))
+    fs::write(entry, content(program, icon))
 }
 
 pub fn remove(entry: &Path) -> io::Result<()> {
@@ -45,15 +46,15 @@ pub fn remove(entry: &Path) -> io::Result<()> {
 }
 
 /// Writes the entry again when the program has moved.
-pub fn repair(entry: &Path, program: &Path) -> io::Result<()> {
+pub fn repair(entry: &Path, program: &Path, icon: Option<&Path>) -> io::Result<()> {
     match fs::read_to_string(entry) {
-        Ok(text) if text != content(program) => add(entry, program),
+        Ok(text) if text != content(program, icon) => add(entry, program, icon),
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
 }
 
-fn content(program: &Path) -> String {
+fn content(program: &Path, icon: Option<&Path>) -> String {
     // The rules of the Exec key: a quoted word, where these four are escaped,
     // in a file that has escapes of its own, and a percent sign written twice.
     let mut quoted = String::new();
@@ -65,9 +66,12 @@ fn content(program: &Path) -> String {
             _ => quoted.push(letter),
         }
     }
+    let icon = icon.map_or(String::new(), |icon| {
+        format!("Icon={}\n", icon.to_string_lossy().replace('\\', r"\\"))
+    });
     format!(
         "[Desktop Entry]\nType=Application\nName={NAME}\nExec=\"{quoted}\" --background\n\
-         Icon=tetrapod\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+         {icon}Terminal=false\nX-GNOME-Autostart-enabled=true\n"
     )
 }
 
@@ -158,14 +162,16 @@ mod tests {
         let entry = folder.path().join("autostart/tetrapod.desktop");
         let (old, new) = (Path::new("/apps/tetrapod"), Path::new("/apps/2/tetrapod"));
 
-        repair(&entry, new).unwrap();
+        let icon = Some(Path::new("/data/a b/icon.png"));
+        repair(&entry, new, icon).unwrap();
         assert!(!entry.exists(), "nothing is added that was not asked for");
-        add(&entry, old).unwrap();
+        add(&entry, old, None).unwrap();
         let text = fs::read_to_string(&entry).unwrap();
-        assert!(text.contains("\nExec=\"/apps/tetrapod\" --background\n"));
-        repair(&entry, new).unwrap();
+        assert!(text.contains("\nExec=\"/apps/tetrapod\" --background\nTerminal"));
+        repair(&entry, new, icon).unwrap();
         let text = fs::read_to_string(&entry).unwrap();
         assert!(text.contains("Exec=\"/apps/2/tetrapod\""));
+        assert!(text.contains("\nIcon=/data/a b/icon.png\n"));
         remove(&entry).unwrap();
         remove(&entry).unwrap();
         assert!(!entry.exists());
@@ -173,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_strange_folder_stays_one_word() {
-        let text = content(Path::new(r#"/a b/100%/$x "y"\z"#));
+        let text = content(Path::new(r#"/a b/100%/$x "y"\z"#), None);
         assert!(text.contains(r#"Exec="/a b/100%%/\\$x \\"y\\"\\\\z" --background"#));
         let line = OwnFile::HyprlandLua.line(Path::new("/L'app/tetrapod"));
         assert!(line.contains(r#"hl.exec_cmd("'/L'\\''app/tetrapod' --background")"#));

@@ -3,7 +3,7 @@
 
 use super::{App, Message, after};
 use crate::desktop::files::{self, Picked};
-use crate::desktop::{script, startup};
+use crate::desktop::{icon, script, startup};
 use crate::engine::{Door, Engine, Rule, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language, OnClose};
@@ -246,7 +246,8 @@ impl App {
             return;
         };
         let done = if on {
-            startup::program().and_then(|program| startup::add(&entry, &program))
+            startup::program()
+                .and_then(|program| startup::add(&entry, &program, icon::file().as_deref()))
         } else {
             startup::remove(&entry)
         };
@@ -311,7 +312,8 @@ pub(super) fn repair_startup() -> bool {
     let Some(entry) = startup::entry().filter(|entry| entry.exists()) else {
         return false;
     };
-    let repaired = startup::program().and_then(|program| startup::repair(&entry, &program));
+    let repaired = startup::program()
+        .and_then(|program| startup::repair(&entry, &program, icon::file().as_deref()));
     if let Err(error) = repaired {
         tracing::warn!("cannot repair the start with the session: {error}");
     }

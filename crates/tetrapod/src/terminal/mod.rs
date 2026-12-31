@@ -335,6 +335,11 @@ fn outcome(transfer: &Transfer) -> (End, String) {
     let what = wording::what(transfer);
     let vars = [("name", transfer.peer.name.as_str()), ("what", &what)];
     let mut lines = match &transfer.phase {
+        // The window quit. What is on the disk leaves the next time: sent again, it
+        // would arrive twice.
+        Phase::Stopped(Failure::Closed) if transfer.unkept.is_none() => {
+            vec![t("terminal_closed").to_string()]
+        }
         Phase::Stopped(why) => vec![t_with("not_sent", &vars), wording::explain(why)],
         _ if !has_part => vec![
             t_with("result_nothing", &vars),
@@ -419,6 +424,12 @@ mod tests {
             ] {
                 assert_eq!(outcome(&transfer).0, end, "{:?}", transfer.phase);
             }
+            // The window quit in the middle of it.
+            let mut closed = finished(Phase::Stopped(Failure::Closed), 5);
+            let kept = t("terminal_closed").to_string();
+            assert_eq!(outcome(&closed), (End::Partly, kept.clone()));
+            closed.unkept = Some(Failure::Unreadable);
+            assert_ne!(outcome(&closed).1, kept);
             let hostile = FailedFile {
                 name: "a\u{1b}[2J\n.txt".to_string(),
                 why: Failure::Vanished,

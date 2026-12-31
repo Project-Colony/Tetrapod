@@ -12,8 +12,9 @@ use crate::engine::address::Address;
 use crate::engine::bulk::{Bulk, Weight};
 use crate::engine::link::Link;
 use crate::engine::state::{
-    Because, Count, Direction, Fate, Here, Kind, LeftOut, Odd, Offer, OfferedFile, Peer, Phase,
-    Reception, Request, Search, Standing, State, Transfer, Tunnel, Unencrypted, Wait, WhyLeftOut,
+    Because, Count, Direction, Fate, Here, Item, Kind, LeftOut, Odd, Offer, OfferedFile, Peer,
+    Phase, Reception, Request, Search, Standing, State, Transfer, Tunnel, Unencrypted, Wait,
+    WhyLeftOut,
 };
 use crate::engine::{Accept, Door, Event, Failure, Rule, Update, firewall};
 use crate::i18n::{Locale, set_locale};
@@ -1443,9 +1444,33 @@ fn shots_of_preferences_and_english() {
 
         set_locale(Locale::En);
         let state = || english(behind_a_firewall(demo::calm()));
-        // The first three are in assets/screenshots.
+        // The first five are in assets/screenshots.
         shot(app(english(demo::busy())), "english");
-        shot(app(behind_a_firewall(demo::alone())), "english-nobody");
+        let files = Given::Files {
+            paths: vec!["/home/ada/Holidays".into()],
+            left: 0,
+        };
+        let phone = Point::new(846.0, 154.0);
+        let calm = app(english(demo::calm()));
+        save(&mut holding(calm, files, phone), "english-drop");
+        let mut heavy = demo::calm();
+        heavy.parcel.items = vec![
+            demo::item(1, "plan.pdf", 1, 2_100_000),
+            demo::item(2, "Holidays", 9, 38_000_000),
+            Item {
+                bulk: Arc::new([Weight {
+                    bulk: Bulk::NodeModules,
+                    files: 9_403,
+                    bytes: 210_000_000,
+                }]),
+                ..demo::item(3, "site", 9_441, 214_000_000)
+            },
+            demo::item(4, "tickets.pdf", 1, 400_000),
+        ];
+        shot(opened(english(heavy), Panel::Parcel), "english-parcel");
+        let mut alone = behind_a_firewall(demo::alone());
+        alone.me.name = "desk".to_string();
+        shot(app(alone), "english-nobody");
         let mut parked = english(waiting(Wait::Cut, 5, true));
         let phone = Panel::Device(demo::fingerprint(PHONE));
         parked.me.name = "desk".to_string();

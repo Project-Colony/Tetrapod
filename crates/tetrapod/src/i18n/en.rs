@@ -8,7 +8,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          With no argument, {name} opens its window. show brings it forward.\n\n\
          send alone puts the files and folders in the window: choose a device\n\
          there. With --to, they leave at once for the known device that has this\n\
-         name or this four-character code, and the command ends with the\n\
+         name or this four-character code. The command ends with the\n\
          transfer. With --later, it ends at once and the files wait for the\n\
          device. It works without a window and without a desktop. Keys and\n\
          passwords (.ssh, .env, vaults) stop it, unless --yes-secrets is there.\n\n\
@@ -137,7 +137,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "guide_firewall",
-        "To receive: a firewall runs on this computer, and probably needs an open port.",
+        "To receive: a firewall runs on this computer. It probably needs an open port.",
     ),
     ("search_again", "Search again"),
     ("search_others", "Search further"),
@@ -265,7 +265,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_has_secrets",
-        "It holds keys or passwords, and nobody confirmed that they may leave.",
+        "It holds keys or passwords. Nobody confirmed that they may leave.",
     ),
     (
         "terminal_secrets",
@@ -274,7 +274,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("send_question", "Send to {name}?"),
     (
         "stranger_desc",
-        "You have never exchanged anything with it, and nothing proves who it is.",
+        "You have never exchanged anything with it. Nothing proves who it is.",
     ),
     ("compare", "Compare"),
     ("compare_title", "Is it really {name}?"),
@@ -293,7 +293,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("compare_is_same", "{name} is the right device."),
     (
         "compare_is_kept",
-        "{name} is the right device, and is known from now on.",
+        "{name} is the right device. It is known from now on.",
     ),
     (
         "compare_is_other",
@@ -555,7 +555,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("caption_nothing", "took nothing"),
     (
         "wait_turn_desc",
-        "Two transfers run at once, and one for each device. This one leaves next.",
+        "Two transfers run at once, one for each device. This one leaves next.",
     ),
     (
         "wait_away_desc",
@@ -571,7 +571,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "wait_stuck_desc",
-        "{name} still waits for the rest of something that was cut, and takes nothing else. Close the receiving screen there and this leaves.",
+        "{name} still waits for the rest of something that was cut. It takes nothing else meanwhile. Close the receiving screen there and this leaves.",
     ),
     (
         "wait_blocked_desc",
@@ -724,10 +724,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Tetrapod was closed before the end. What had not left is kept for the next time.",
     ),
     ("status_open", "Tetrapod is running, port {port}."),
-    (
-        "status_closed",
-        "Tetrapod is running, and nothing can come in.",
-    ),
+    ("status_closed", "Tetrapod is running. Nothing can come in."),
     ("status_not_running", "{name} is not running."),
     ("status_known", "known"),
     ("status_away", "away"),
@@ -843,7 +840,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("door_moment_title", "Someone else, just now"),
     (
         "door_moment_desc",
-        "For the device of a guest. You are still asked, it stays unknown unless you keep it, and the choice above comes back by itself.",
+        "For the device of a guest. You are still asked. The device stays unknown unless you keep it. The choice above comes back by itself.",
     ),
     ("reception_day", "Accepted without a question in 24 hours"),
     (
@@ -937,7 +934,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("preferences_cat_reception", "Receiving"),
     (
         "reception_desc",
-        "Who can send you files, and where they go.",
+        "Who can send you files and where they go.",
     ),
     ("reception_name", "Name of this computer"),
     ("reception_name_desc", "The one other devices see."),
@@ -958,7 +955,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("reception_folder", "Folder for received files"),
     (
         "reception_folder_desc",
-        "A file never replaces another one, and received files are never opened.",
+        "A file never replaces another one. Received files are never opened.",
     ),
     ("usual_folder", "Use the download folder"),
     ("preferences_cat_devices", "Devices"),
@@ -1089,7 +1086,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_no_room",
-        "Not enough room: {needed} to receive, {free} free, and {reserve} must stay free. Choose another folder or make room.",
+        "Not enough room: {needed} to receive, {free} free. {reserve} must stay free. Choose another folder or make room.",
     ),
     (
         "failure_folder_missing",
@@ -1105,7 +1102,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "failure_known_damaged",
-        "The list of known devices cannot be read. It was kept as {path}, and a new one starts empty: accept your devices again.",
+        "The list of known devices cannot be read. It was kept as {path}. A new one starts empty: accept your devices again.",
     ),
     (
         "failure_storage",

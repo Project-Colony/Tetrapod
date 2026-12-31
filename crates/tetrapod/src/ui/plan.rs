@@ -455,6 +455,17 @@ impl Plan {
                 is_inside && !taken.iter().any(|other| other.intersects(&box_))
             })
             .map(|at| Point::new(at.x - self.shift, at.y))
+            // With large texts, the radar moves it under the first lines.
+            .filter(|at| {
+                let circle = Rectangle::new(*at, Size::new(0.0, 0.0)).expand(radius);
+                !circle.intersects(&self.first_lines())
+            })
+    }
+
+    /// The room of the texts at the top left.
+    fn first_lines(&self) -> Rectangle {
+        let size = Size::new(self.margin + self.words.width, self.words.height);
+        Rectangle::new(Point::ORIGIN, size)
     }
 
     /// The places that no device can take: the texts, the centre, the links and
@@ -462,10 +473,7 @@ impl Plan {
     fn reserved(&self) -> Vec<Rectangle> {
         let centre = self.px(RINGS[0] + 6.0);
         let mut taken = vec![
-            Rectangle::new(
-                Point::ORIGIN,
-                Size::new(self.margin + self.words.width, self.words.height),
-            ),
+            self.first_lines(),
             Rectangle::new(
                 Point::new(self.centre.x - centre, self.centre.y - centre),
                 Size::new(2.0 * centre, 2.0 * centre),
@@ -688,6 +696,11 @@ mod tests {
                 let aside = plan.making_room(1.0).plus().unwrap();
                 assert_eq!(aside.y, at.y, "it moves with the radar");
             }
+            set_font_size(FontSize::Large);
+            set_text_size(TextSize::XLarge);
+            let plan = plan(1160.0, 560.0);
+            assert!(plan.plus().is_some());
+            assert_eq!(plan.making_room(1.0).plus(), None, "under the first lines");
         });
     }
 

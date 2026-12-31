@@ -64,7 +64,7 @@ ksni = "0.3.9"
 smithay-clipboard = "0.7.3"
 # What kinds of content are in the clipboard. The version of arboard.
 wl-clipboard-rs = "0.9.5"
-zbus = { version = "6.6.0", default-features = false, features = ["proxy", "tokio"] }
+zbus = { version = "6.11.1", default-features = false, features = ["proxy", "tokio"] }
 
 [dev-dependencies]
 # Draws the window without a display, and clicks in it.
@@ -75,4 +75,4 @@ tempfile = "3.27.0"
 # Runs the program itself in the tests of the command line.
 tokio = { version = "1.54.2", features = ["process"] }
 # The tests answer in the place of firewalld.
-zbus = { version = "6.6.0", default-features = false, features = ["p2p", "service", "tokio"] }
+zbus = { version = "6.11.1", default-features = false, features = ["p2p", "service", "tokio"] }

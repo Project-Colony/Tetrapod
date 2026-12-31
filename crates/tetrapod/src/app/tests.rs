@@ -1945,3 +1945,28 @@ fn many_texts_leave_the_last_ones() {
         assert_eq!(&*letters[0].text, "5");
     });
 }
+
+/// A fast mouse moves a thousand times a second, and all of it comes at once after a
+/// moment without an answer. iced drops what does not fit in its queue of 100 events.
+#[test]
+fn what_comes_behind_thousands_of_moves_is_heard() {
+    use iced::{Event, mouse, window};
+    with_globals(|| {
+        let mut bench = Bench::new(demo::calm());
+        let moved = |step: u16| {
+            let position = Point::new(f32::from(step % 600), 200.0);
+            Event::Mouse(mouse::Event::CursorMoved { position })
+        };
+        let mut events: Vec<Event> = (0..3000).map(moved).collect();
+        events.push(iced_test::simulator::press_key(Named::Escape, None));
+        bench.driver.app.panel = Some(Panel::Address);
+        bench.driver.act(&events);
+        assert_eq!(bench.driver.app.panel, None, "the key was lost");
+
+        let id = window::Id::unique();
+        let close = Event::Window(window::Event::CloseRequested);
+        let status = iced::event::Status::Ignored;
+        let told = bench.driver.app.heard(id, &close, status);
+        assert!(matches!(told, Some(Message::Window(window, _)) if window == id));
+    });
+}

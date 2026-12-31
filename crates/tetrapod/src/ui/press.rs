@@ -443,7 +443,7 @@ impl<'a, Message: Clone + 'a> From<Press<'a, Message>> for Element<'a, Message> 
 }
 
 /// Draws paths inside `bounds`.
-fn paint(renderer: &mut Renderer, bounds: Rectangle, draw: impl FnOnce(&mut Frame)) {
+pub(super) fn paint(renderer: &mut Renderer, bounds: Rectangle, draw: impl FnOnce(&mut Frame)) {
     let mut frame = Frame::new(renderer, bounds.size());
     draw(&mut frame);
     renderer.with_translation(bounds.position() - Point::ORIGIN, |renderer| {

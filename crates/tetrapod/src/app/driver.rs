@@ -6,7 +6,6 @@ use iced::advanced::clipboard;
 use iced::advanced::renderer::{Headless, Style};
 use iced::advanced::widget::operation::{Focusable, Operation, Outcome, focusable};
 use iced::advanced::widget::{Id, operation};
-use iced::event::Status;
 use iced::futures::executor::block_on;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::time::{Duration, Instant};
@@ -57,15 +56,14 @@ impl Driver {
         driver
     }
 
-    /// Sends events to the controls and gives their messages, and whether one
-    /// of the controls took the last event.
-    fn send(&mut self, events: &[Event]) -> (Vec<Message>, bool) {
+    /// Sends events to the window and gives its messages.
+    fn send(&mut self, events: &[Event]) -> Vec<Message> {
         with_renderer(|renderer| {
             let cache = self.cache.take().unwrap_or_default();
             let view = self.app.view(window::Id::unique());
             let mut interface = UserInterface::build(view, self.app.size, cache, renderer);
             let mut messages = Vec::new();
-            let (_, statuses) = interface.update(
+            interface.update(
                 events,
                 self.cursor,
                 renderer,
@@ -73,19 +71,16 @@ impl Driver {
                 &mut messages,
             );
             self.cache = Some(interface.into_cache());
-            let taken = statuses.last() == Some(&Status::Captured);
-            (messages, taken)
+            messages
         })
     }
 
-    /// Sends events, then does what the controls ask for. The tasks are left
-    /// out: they would touch the computer.
-    fn act(&mut self, events: &[Event]) -> bool {
-        let (messages, taken) = self.send(events);
-        for message in messages {
+    /// Sends events that came together, then does what the window asks for. The
+    /// tasks are left out: they would touch the computer.
+    pub fn act(&mut self, events: &[Event]) {
+        for message in self.send(events) {
             let _ = self.app.update(message);
         }
-        taken
     }
 
     /// Lets time go by, frame after frame.
@@ -94,7 +89,6 @@ impl Driver {
         for _ in 0..=frames {
             let frame = window::Event::RedrawRequested(self.clock);
             self.act(&[Event::Window(frame)]);
-            let _ = self.app.update(Message::Frame(self.clock));
             self.clock += Duration::from_millis(50);
         }
     }
@@ -123,7 +117,7 @@ impl Driver {
         self.click(bounds.center_x(), bounds.center_y());
     }
 
-    /// Presses a key: the controls first, then the window.
+    /// Presses a key.
     pub fn press(&mut self, key: Key, code: key::Code, modifiers: Modifiers) {
         let event = keyboard::Event::KeyPressed {
             key: key.clone(),
@@ -134,9 +128,7 @@ impl Driver {
             text: None,
             repeat: false,
         };
-        if !self.act(&[Event::Keyboard(event.clone())]) {
-            let _ = self.app.update(Message::Key(event));
-        }
+        self.act(&[Event::Keyboard(event)]);
     }
 
     /// Goes to the next control, as Tab does.
@@ -194,6 +186,29 @@ impl Driver {
             .into_iter()
             .find(|(id, _)| *id == Some(wanted.clone()));
         found.map(|(_, bounds)| bounds)
+    }
+
+    /// The list of what to draw, for the processor.
+    pub fn layers(&mut self) -> Vec<iced_tiny_skia::Layer> {
+        self.draw(|renderer| renderer.layers().to_vec())
+    }
+
+    /// Draws the window for the processor, then lets `then` do with it.
+    pub fn draw<T>(&mut self, then: impl FnOnce(&mut iced_tiny_skia::Renderer) -> T) -> T {
+        with_renderer(|renderer| {
+            let cache = self.cache.take().unwrap_or_default();
+            let view = self.app.view(window::Id::unique());
+            let mut interface = UserInterface::build(view, self.app.size, cache, renderer);
+            let style = Style {
+                text_color: Color::BLACK,
+            };
+            interface.draw(renderer, &self.app.theme(), &style, self.cursor);
+            self.cache = Some(interface.into_cache());
+            let Renderer::Secondary(renderer) = renderer else {
+                panic!("the tests draw with the processor")
+            };
+            then(renderer)
+        })
     }
 
     /// The window as pixels, `scale` of them for one.

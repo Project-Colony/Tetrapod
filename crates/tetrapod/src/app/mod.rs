@@ -12,6 +12,8 @@ mod edit;
 mod keys;
 mod outside;
 mod past;
+#[cfg(test)]
+mod redraw_tests;
 mod seats;
 mod several;
 #[cfg(test)]
@@ -43,6 +45,7 @@ use crate::i18n::{t, t_with};
 use crate::instance::{Asked, Order, Orders};
 use crate::preferences::{self, Prefs};
 use crate::terminal::{self, Errands};
+use crate::ui::hear::Hear;
 use crate::ui::{Look, focus};
 use crate::{NAME, places, screens, wording};
 use colony_ui::theme::{active_palette, effective_accent};
@@ -1394,6 +1397,11 @@ impl App {
         f32::from(u8::from(has_room))
     }
 
+    /// The radar makes room for something, or takes it back.
+    fn is_moving(&self) -> bool {
+        self.aside != self.aside_goal() || self.bloom != self.bloom_goal()
+    }
+
     /// Moves the radar a little more, `now`.
     fn move_aside(&mut self, now: Instant) {
         let (goal, open) = (self.aside_goal(), self.bloom_goal());
@@ -1420,10 +1428,7 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut all = vec![
-            iced::event::listen_raw(windows::event),
-            keyboard::listen().map(Message::Key),
-        ];
+        let mut all = Vec::new();
         if self.window.is_some() {
             all.push(iced::time::every(self.looks_every()).map(|_| Message::LookAround));
         }
@@ -1435,9 +1440,6 @@ impl App {
         }
         if self.state.request.is_some() {
             all.push(iced::time::every(COUNTS).map(|_| Message::Passed));
-        }
-        if self.aside != self.aside_goal() || self.bloom != self.bloom_goal() {
-            all.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(all)
     }
@@ -1460,8 +1462,9 @@ impl App {
     }
 
     /// There is one window at most.
-    pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
-        screens::view(self)
+    pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        let heard = move |event: &_, status| self.heard(window, event, status);
+        Hear::new(screens::view(self), heard).into()
     }
 }
 

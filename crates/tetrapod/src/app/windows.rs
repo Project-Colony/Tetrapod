@@ -6,24 +6,33 @@ use crate::desktop::{About, Choice, Notice, icon};
 use crate::i18n::{t, t_with};
 use crate::preferences::OnClose;
 use crate::ui::look::DRAWN_FOR;
-use iced::{Size, Task, event, window};
-
-/// The events of the window that matter here. The others come with every frame.
-pub(super) fn event(event: iced::Event, _status: event::Status, id: window::Id) -> Option<Message> {
-    let iced::Event::Window(event) = event else {
-        return None;
-    };
-    match event {
-        window::Event::RedrawRequested(_) | window::Event::Moved(_) => None,
-        event => Some(Message::Window(id, event)),
-    }
-}
+use iced::{Event, Size, Task, event, keyboard, window};
 
 pub(super) fn is_wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
 impl App {
+    /// What an event of the window means, which a control may have taken.
+    pub(super) fn heard(
+        &self,
+        id: window::Id,
+        event: &Event,
+        status: event::Status,
+    ) -> Option<Message> {
+        match event {
+            Event::Keyboard(
+                key @ (keyboard::Event::KeyPressed { .. } | keyboard::Event::ModifiersChanged(_)),
+            ) if status == event::Status::Ignored => Some(Message::Key(key.clone())),
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                self.is_moving().then_some(Message::Frame(*now))
+            }
+            Event::Window(window::Event::Moved(_)) => None,
+            Event::Window(event) => Some(Message::Window(id, event.clone())),
+            _ => None,
+        }
+    }
+
     pub(super) fn window_said(&mut self, id: window::Id, event: window::Event) -> Task<Message> {
         // One that is being closed can still talk.
         if self.window != Some(id) {
@@ -38,11 +47,6 @@ impl App {
                 self.shift = false;
             }
             window::Event::CloseRequested => return self.leave(),
-            window::Event::Closed => {
-                self.window = None;
-                self.focused = false;
-                self.tell(|engine| engine.watched(false));
-            }
             window::Event::FileHovered(_) => self.dragging = true,
             window::Event::FilesHoveredLeft => self.dragging = false,
             window::Event::FileDropped(path) => {

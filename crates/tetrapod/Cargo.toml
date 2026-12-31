@@ -69,7 +69,10 @@ zbus = { version = "6.11.1", default-features = false, features = ["proxy", "tok
 [dev-dependencies]
 # Draws the window without a display, and clicks in it.
 iced_test = "0.14.0"
+# What the processor draws again between two views. The versions iced uses.
+iced_tiny_skia = "0.14.1"
 tempfile = "3.27.0"
+tiny-skia = { version = "0.11.4", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Runs the program itself in the tests of the command line.

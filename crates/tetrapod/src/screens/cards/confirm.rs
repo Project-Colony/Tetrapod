@@ -126,12 +126,15 @@ pub fn compare<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         .spacing(look.px(1.0))
     };
     let answer = |is_same| Some(Message::Compared(fingerprint.clone(), is_same));
+    // To the card it was opened from.
+    let back = if app.held.is_empty() {
+        Panel::Device(fingerprint.clone())
+    } else {
+        Panel::Confirm(fingerprint.clone())
+    };
     let content = desk
         .column()
-        .push(desk.head(
-            &t_with("compare_title", &vars),
-            Message::Open(Panel::Device(fingerprint.clone())),
-        ))
+        .push(desk.head(&t_with("compare_title", &vars), Message::Open(back)))
         .push(desk.below(t_with("compare_how", &vars)))
         .push(signs("compare_start", start))
         .push(signs("compare_end", end))

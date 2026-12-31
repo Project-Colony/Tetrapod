@@ -1548,6 +1548,35 @@ fn a_device_is_kept_once_its_signs_were_compared() {
     });
 }
 
+#[test]
+fn files_that_were_dropped_wait_for_the_end_of_the_comparison() {
+    with_globals(|| {
+        let tablet = fingerprint(TABLET);
+        let mut bench = Bench::new(demo::calm());
+        let at = bench.device_at(TABLET);
+        let compare = Message::Open(Panel::Compare(tablet.clone()));
+
+        bench.drop(files(&["/a"]), at);
+        bench.update(compare.clone());
+        bench.driver.click_on(super::CARD);
+        let kept = || Command::SetAccept(tablet.clone(), Accept::Ask);
+        let sent = Command::Post(tablet.clone(), post(&["/a"]));
+        assert_eq!(bench.asked(), [kept(), sent]);
+
+        // It is another device.
+        bench.drop(files(&["/b"]), at);
+        bench.update(compare.clone());
+        bench.update(Message::Compared(tablet.clone(), false));
+        assert_eq!(bench.asked(), []);
+        // The first question was closed long ago.
+        bench.drop(files(&["/c"]), at);
+        bench.update(Message::ClosePanel);
+        bench.update(compare);
+        bench.driver.click_on(super::CARD);
+        assert_eq!(bench.asked(), [kept()]);
+    });
+}
+
 /// Something that waits for the phone.
 fn waits(wait: Wait) -> Transfer {
     Transfer {

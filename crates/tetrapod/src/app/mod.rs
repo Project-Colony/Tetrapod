@@ -482,6 +482,10 @@ impl App {
         }
         let before = self.request_in_front();
         let mut task = self.act(message);
+        // The question about them is no longer there.
+        if !matches!(self.panel, Some(Panel::Confirm(_) | Panel::Compare(_))) {
+            self.held.clear();
+        }
         let request = self.request_in_front();
         if request.is_some() && request != before {
             task = Task::batch([task, self.arm()]);
@@ -911,11 +915,17 @@ impl App {
             self.fail(t_with("compare_is_other", &name));
             return Task::none();
         }
-        if is_known {
-            return self.say(t_with("compare_is_same", &name));
+        let told = if is_known {
+            "compare_is_same"
+        } else {
+            self.tell(|engine| engine.set_accept(device.clone(), Accept::Ask));
+            "compare_is_kept"
+        };
+        // The files that were dropped on it waited for this answer.
+        if !self.held.is_empty() {
+            self.send_held(device);
         }
-        self.tell(|engine| engine.set_accept(device, Accept::Ask));
-        self.say(t_with("compare_is_kept", &name))
+        self.say(t_with(told, &name))
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {

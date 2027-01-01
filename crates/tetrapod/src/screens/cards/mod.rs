@@ -1,6 +1,7 @@
-//! The card in the corner of the radar, one file per family of cards.
+//! What each card says, one file per family of cards. `super::panel` puts the
+//! first one in the side panel of the window.
 
-mod arrived;
+pub mod arrived;
 mod confirm;
 mod device;
 mod exchanges;
@@ -8,204 +9,137 @@ mod parcel;
 mod reach;
 mod request;
 pub mod trust;
-mod waiting;
+pub mod waiting;
 mod write;
 
+#[cfg(test)]
+pub use confirm::TAKE_AS_KNOWN;
 pub use device::forget_label;
+#[cfg(test)]
+pub use parcel::item_control;
 pub use reach::{no_rules, undo_desc};
 pub use request::{impostor_warning, is_warned};
 
 use crate::app::{App, CARD, Card, Message, Panel};
 use crate::engine::state::{Direction, Transfer};
 use crate::i18n::{t, t_with};
-use crate::ui::arrive::Arrive;
-use crate::ui::controls::{self, bold, cross, plain, scroll, title, words};
-use crate::ui::fit::measure;
+use crate::ui::Look;
+use crate::ui::controls::{self, bold, cross, plain, scroll, words};
+use crate::ui::deck::{HEAD, TITLE};
+use crate::ui::fit::{fit, measure};
+use crate::ui::look::PANEL_TEXT;
+use crate::ui::plate::MARGIN;
 use crate::ui::press::Press;
-use crate::ui::{Look, Plan};
 use crate::wording;
 use iced::alignment::Vertical;
-use iced::widget::{Column, Row, column, container, opaque, row, sensor, space};
-use iced::{Element, Length, Padding, Point, Rectangle, border};
+use iced::widget::{Column, Row, column, container, row, text};
+use iced::{Element, Length, Padding};
 
-/// The margin inside a card, in the size of the text.
-const SIDE: f32 = 20.0;
+/// The cross that closes a card, for the keyboard.
+pub const CLOSE: &str = "close";
 
 /// What a card shows, and how it wants to be shown.
-struct Sheet<'a> {
-    content: Column<'a, Message>,
+pub struct Sheet<'a> {
+    pub content: Column<'a, Message>,
     /// Buttons that stay in sight while the content scrolls, and their height.
-    foot: Option<(Element<'a, Message>, f32)>,
+    pub foot: Option<(Element<'a, Message>, f32)>,
+    /// A line under those buttons, as the time left of a request.
+    pub last: Option<Element<'a, Message>>,
     /// What it says is a warning.
-    warns: bool,
+    pub warns: bool,
+}
+
+impl<'a> Sheet<'a> {
+    fn new(content: Column<'a, Message>, warns: bool) -> Self {
+        Self {
+            content,
+            foot: None,
+            last: None,
+            warns,
+        }
+    }
 }
 
 /// What the builders of cards need.
 #[derive(Clone, Copy)]
-struct Desk<'a> {
+pub struct Desk<'a> {
     app: &'a App,
-    /// The colours of the card.
+    /// The colours and the sizes of the panel.
     look: Look,
     /// The room for the words.
     width: f32,
     /// The most a list can take.
     list: f32,
-    plan: Plan,
 }
 
-/// Whether the card has a list or a long text.
-fn is_wide(app: &App, plan: &Plan, card: Card<'_>) -> bool {
-    match card {
-        Card::Request(request) => app.answer.details || request::is_long(request),
-        Card::Result(transfer) => !transfer.failures.is_empty(),
-        // Beside its items, which move away from no one.
-        Card::Panel(Panel::Parcel) => parcel::has_list(app, plan),
-        Card::Panel(Panel::Quit | Panel::Confirm(_))
-        | Card::Pin(_)
-        | Card::Outdated(_)
-        | Card::Missed(_) => false,
-        Card::Panel(_) | Card::Letter(_) | Card::Secrets(_) => true,
+impl<'a> Desk<'a> {
+    /// `look` is the one of the panel, `width` its room for words, `list` the
+    /// most that a list can take of its height.
+    pub fn new(app: &'a App, look: Look, width: f32, list: f32) -> Self {
+        Self {
+            app,
+            look,
+            width,
+            list,
+        }
     }
-}
 
-/// Whether the card would cover devices.
-pub fn needs_room(app: &App) -> bool {
-    let has_devices = !app.state.devices.is_empty() || !app.state.unencrypted.is_empty();
-    let cards = app.cards();
-    let plan = Plan::new(app.size, &Look::current(app.size));
-    let is_wide = |first: &Card<'_>| is_wide(app, &plan, *first);
-    has_devices && cards.first().is_some_and(is_wide)
-}
-
-/// Where the card is, once it was drawn.
-pub fn place(app: &App, plan: &Plan) -> Option<Rectangle> {
-    app.cards().first()?;
-    let size = app.card_size?;
-    let (right, bottom) = plan.card_margins();
-    let corner = Point::new(
-        app.size.width - right - size.width,
-        app.size.height - bottom - size.height,
-    );
-    Some(Rectangle::new(corner, size))
-}
-
-pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
-    let cards = app.cards();
-    let first = *cards.first()?;
-    let is_wide = is_wide(app, plan, first);
-    let width = plan.card_width(is_wide);
-    let (right, bottom) = plan.card_margins();
-    // A list takes what the rest of the card, the longest one, leaves in the
-    // window.
-    let rest = match first {
-        Card::Result(transfer) if !transfer.renewed.is_empty() => 310.0,
-        Card::Result(_) => 260.0,
-        _ => 220.0,
-    };
-    let above = if plan.narrow {
-        plan.name_height(look)
-    } else {
-        14.0
-    };
-    let most = app.size.height - bottom - above;
-    let room = most - look.px(rest);
-    let desk = Desk {
-        app,
-        look: look.over(look.body),
-        width: width - 2.0 * look.px(SIDE),
-        list: room.min(app.size.height * 0.45).max(look.px(60.0)),
-        plan: *plan,
-    };
-    let sheet = match first {
-        Card::Request(request) => request::view(&desk, request),
-        Card::Pin(transfer) => write::pin(&desk, transfer),
-        Card::Outdated(transfer) => waiting::outdated(&desk, transfer),
-        Card::Secrets(transfer) => confirm::secrets(&desk, transfer),
-        Card::Letter(letter) => arrived::letter(&desk, letter),
-        Card::Missed(missed) => request::missed(&desk, missed),
-        Card::Result(transfer) => arrived::result(&desk, transfer),
-        Card::Panel(panel) => match panel {
-            Panel::Parcel => parcel::view(&desk),
-            Panel::Device(fingerprint) => device::view(&desk, fingerprint),
-            Panel::Confirm(fingerprint) => confirm::stranger(&desk, fingerprint),
-            Panel::Compare(fingerprint) => confirm::compare(&desk, fingerprint),
-            Panel::Unencrypted(address) => device::unencrypted(&desk, address),
-            Panel::Others => device::list(&desk),
-            Panel::Write(to) => write::text(&desk, to.as_ref()),
-            Panel::Address => reach::address(&desk),
-            Panel::Firewall => reach::firewall(&desk),
-            Panel::Guide => reach::guide(&desk),
-            Panel::Report => reach::report(&desk),
-            Panel::Identity => reach::identity(&desk),
-            Panel::Quit => quit(&desk),
-        },
-    };
-
-    let padding = Padding {
-        top: look.px(19.0),
-        right: look.px(SIDE),
-        bottom: look.px(14.0),
-        left: look.px(SIDE),
-    };
-    let (foot, below) = match sheet.foot {
-        Some((foot, height)) => (Some(foot), height),
-        None => (None, 0.0),
-    };
-    let above = match foot {
-        Some(_) => padding.bottom(look.px(4.0)),
-        None => padding,
-    };
-    // The whole card scrolls in a window too low for it.
-    // Its mark begins under the round corner.
-    let corner = look.px(10.0);
-    let above = above.top(above.top - corner);
-    let content = scroll(&desk.look, container(sheet.content).padding(above))
-        .width(width)
-        .height(Length::Shrink);
-    let foot = foot.map(|foot| container(foot).padding(padding.top(0.0)));
-    let room = (most - below - foot.as_ref().map_or(0.0, |_| padding.bottom)).max(0.0);
-    let content = container(content)
-        .padding(Padding::ZERO.top(corner))
-        .max_height(room);
-    let content = column![content].push(foot);
-    let card = controls::card(look, content, sheet.warns)
-        .width(width)
-        .max_height(most);
-    // The edge of the next card.
-    let behind = (cards.len() > 1).then(|| {
-        let fill = crate::ui::look::mix(look.ground, look.body, 0.55);
-        let radius = look.px(12.0).min(18.0);
-        container(space().height(look.px(8.0)))
-            .width(width - look.px(32.0))
-            .style(move |_theme| container::Style {
-                background: Some(fill.into()),
-                border: border::rounded(border::top(radius)),
-                ..container::Style::default()
-            })
-    });
-    let stacked = column![].push(behind).push(card).align_x(iced::Center);
-    // Files can be held over it.
-    let stacked = sensor(opaque(stacked))
-        .on_show(Message::CardSize)
-        .on_resize(Message::CardSize);
-    Some(
-        container(Arrive::new(first.key(), stacked))
-            .padding(Padding::ZERO.right(right).bottom(bottom))
-            .align_right(Length::Fill)
-            .align_bottom(Length::Fill)
-            .into(),
-    )
+    /// What `card` says. Results are told by the journey, the waiting parcels
+    /// by their own view: they have no sheet.
+    pub fn sheet(&self, card: Card<'a>) -> Option<Sheet<'a>> {
+        Some(match card {
+            Card::Request(request) => request::view(self, request),
+            Card::Pin(transfer) => write::pin(self, transfer),
+            Card::Outdated(transfer) => waiting::outdated(self, transfer),
+            Card::Secrets(transfer) => confirm::secrets(self, transfer),
+            Card::Letter(letter) => arrived::letter(self, letter),
+            Card::Missed(missed) => request::missed(self, missed),
+            Card::Result(_) | Card::Panel(Panel::Waiting) => return None,
+            Card::Panel(panel) => match panel {
+                Panel::Parcel => parcel::view(self),
+                Panel::Device(fingerprint) => device::view(self, fingerprint),
+                Panel::Confirm(fingerprint) => confirm::stranger(self, fingerprint),
+                Panel::Compare(fingerprint) => confirm::compare(self, fingerprint),
+                Panel::Unencrypted(address) => device::unencrypted(self, address),
+                Panel::Others => device::list(self),
+                Panel::Write(to) => write::text(self, to.as_ref()),
+                Panel::Address => reach::address(self),
+                Panel::Firewall => reach::firewall(self),
+                Panel::Guide => reach::guide(self),
+                Panel::Report => reach::report(self),
+                Panel::Identity => reach::identity(self),
+                Panel::Quit => quit(self),
+                Panel::Waiting => return None,
+            },
+        })
+    }
 }
 
 impl<'a> Desk<'a> {
     /// The small line at the top of a card.
     fn above(&self, text: impl Into<String>) -> Element<'a, Message> {
-        words(&self.look, text, 13.0, self.look.muted).into()
+        words(&self.look, text, 12.0, self.look.muted).into()
     }
 
-    /// The name of what the card is about.
+    /// The name of what the card is about, in the thin letters of the design:
+    /// large on one line, smaller on two when it is long.
     fn title(&self, text: &str, width: f32) -> Element<'a, Message> {
-        title(&self.look, text, 18.0, self.look.heading, width, 2).into()
+        let look = &self.look;
+        let font = look.light(false);
+        let large = look.px(HEAD / PANEL_TEXT).round();
+        let fits = measure(text, font, large, f32::INFINITY).width <= width;
+        let size = if fits {
+            large
+        } else {
+            look.px(TITLE / PANEL_TEXT).round()
+        };
+        let shown = fit(text, font, size, width, 2);
+        iced::widget::text(shown)
+            .size(size)
+            .font(font)
+            .color(look.heading)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into()
     }
 
     fn below(&self, text: impl Into<String>) -> Element<'a, Message> {
@@ -232,7 +166,7 @@ impl<'a> Desk<'a> {
     fn head(&self, text: &str, close: Message) -> Element<'a, Message> {
         let room = self.width - self.look.px(24.0 + 8.0);
         let title = container(self.title(text, room)).width(Length::Fill);
-        row![title, cross(&self.look, close)]
+        row![title, cross(&self.look, close).id(CLOSE)]
             .spacing(self.look.px(8.0))
             .into()
     }
@@ -253,34 +187,105 @@ impl<'a> Desk<'a> {
             .into()
     }
 
-    /// The same, to stay in sight: with their height, for a pill and then plain
-    /// buttons that have these words on them.
+    /// The same, to stay in sight: with their height, for the main button and
+    /// then the others, which have these words on them. As in the design, the
+    /// others come first and the main one takes the rest of the row.
     fn foot<const N: usize>(
         &self,
         labels: [&str; N],
         actions: [Press<'a, Message>; N],
     ) -> (Element<'a, Message>, f32) {
+        self.foot_of(&labels, actions.into_iter().collect())
+    }
+
+    /// The same for buttons that the card counts itself.
+    fn foot_of(
+        &self,
+        labels: &[&str],
+        actions: Vec<Press<'a, Message>>,
+    ) -> (Element<'a, Message>, f32) {
+        let count = labels.len();
         let look = &self.look;
         let gap = look.px(12.0);
-        let mut rows = 1.0;
-        let mut taken = 0.0;
-        for (index, label) in labels.into_iter().enumerate() {
-            // As `pill` and `plain` draw them.
-            let (font, side) = match index {
-                0 => (look.typo.bold, 19.0),
-                _ => (look.typo.regular, 16.0),
+        // The buttons of "Demande", 56 points high.
+        let height = look.px(56.0 / PANEL_TEXT) + 2.0 * MARGIN;
+        let wide = labels.iter().enumerate().map(|(index, label)| {
+            let font = if index == 0 {
+                look.typo.bold
+            } else {
+                look.typo.medium
             };
-            let size = look.px(13.0).round();
-            let words = measure(label, font, size, f32::INFINITY).width;
-            let button = words + 2.0 * look.px(side);
-            if taken > 0.0 && taken + gap + button > self.width {
-                rows += 1.0;
-                taken = 0.0;
-            }
-            taken += button + if taken > 0.0 { gap } else { 0.0 };
+            let size = look.px(12.0).round();
+            measure(label, font, size, f32::INFINITY).width + 2.0 * (look.px(18.0) + MARGIN)
+        });
+        let all: f32 = wide.sum::<f32>() + gap * count.saturating_sub(1) as f32;
+        let mut actions = actions.into_iter();
+        let Some(main) = actions.next() else {
+            return (column![].into(), 0.0);
+        };
+        if all <= self.width {
+            let row = Row::with_children(actions.map(|button| button.height(height).into()))
+                .push(main.width(Length::Fill).height(height))
+                .spacing(gap)
+                .align_y(Vertical::Center);
+            return (row.into(), height);
         }
-        let height = look.px(7.0) + rows * look.px(32.0) + (rows - 1.0) * look.px(6.0);
-        (self.actions(actions), height)
+        // One under the other, the main one first.
+        let buttons = std::iter::once(main)
+            .chain(actions)
+            .map(|button| button.width(Length::Fill).height(height).into());
+        let column = Column::with_children(buttons).spacing(look.px(6.0));
+        let height = count as f32 * height + count.saturating_sub(1) as f32 * look.px(6.0);
+        (column.into(), height)
+    }
+
+    /// Words on a plate of metal with a lamp on its left edge, as the blocks of
+    /// the fingerprint and of the comparison in the design.
+    fn metal_block(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+        lamp: iced::Color,
+    ) -> Element<'a, Message> {
+        let look = &self.look;
+        let bar = container(iced::widget::space().width(3.0).height(look.px(22.0))).style(
+            move |_theme| container::Style {
+                background: Some(lamp.into()),
+                border: iced::border::rounded(1.5),
+                ..container::Style::default()
+            },
+        );
+        let inside = row![bar, content.into()].spacing(look.px(12.0));
+        let [top, bottom, lit, _] = crate::ui::plate::metal(look);
+        let (strong, heading) = (look.strong, look.heading);
+        container(inside)
+            .padding(Padding::from([look.px(14.0), look.px(16.0)]))
+            .width(Length::Fill)
+            .style(move |_theme| {
+                let metal = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI * 0.9))
+                    .add_stop(0.0, top)
+                    .add_stop(1.0, bottom);
+                let (edge, width) = if strong {
+                    (heading, 1.5)
+                } else {
+                    (iced::Color { a: 0.22, ..lit }, 1.0)
+                };
+                container::Style {
+                    background: Some(iced::Background::Gradient(metal.into())),
+                    border: iced::border::rounded(20).color(edge).width(width),
+                    shadow: iced::Shadow {
+                        color: iced::Color::from_rgba(
+                            0.0,
+                            0.0,
+                            0.0,
+                            if strong { 0.0 } else { 0.45 },
+                        ),
+                        offset: iced::Vector::new(0.0, 8.0),
+                        blur_radius: 20.0,
+                    },
+                    ..container::Style::default()
+                }
+            })
+            .into()
     }
 
     /// Lines with the spacing of the design.
@@ -363,9 +368,5 @@ fn quit<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             controls::pill(look, t("quit_continue"), Some(Message::ClosePanel)).id(CARD),
             plain(look, t("quit_now"), Some(Message::QuitNow)),
         ]));
-    Sheet {
-        foot: None,
-        content,
-        warns: false,
-    }
+    Sheet::new(content, false)
 }

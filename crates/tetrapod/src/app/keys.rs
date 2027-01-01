@@ -118,16 +118,25 @@ impl App {
     /// A digit puts the keyboard on a device, without sending anything. By
     /// place: a French keyboard needs Shift for its digits.
     fn go_to_device(&self, physical: Physical) -> Task<Message> {
-        let digit = DIGITS
-            .iter()
-            .position(|digit| Physical::Code(*digit) == physical);
-        let Some(digit) = digit.filter(|_| !self.page.open) else {
-            return Task::none();
-        };
-        match screens::devices::seated(self).get(digit) {
-            Some((_, spot)) => focus::on(control(spot)),
+        match self.reached_by(physical) {
+            Some(spot) => focus::on(control(&spot)),
             None => Task::none(),
         }
+    }
+
+    /// The device of a digit, in the order of the plates.
+    pub(super) fn reached_by(&self, physical: Physical) -> Option<Spot> {
+        let digit = DIGITS
+            .iter()
+            .position(|digit| Physical::Code(*digit) == physical)?;
+        if self.page.open {
+            return None;
+        }
+        let look = crate::ui::Look::current(self.size);
+        screens::plates::layout(self, &look)
+            .spots
+            .get(digit)
+            .cloned()
     }
 }
 

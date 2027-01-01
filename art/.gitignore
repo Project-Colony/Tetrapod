@@ -1,0 +1,4 @@
+blender/out/
+blender/cache/
+blender/img/
+__pycache__/

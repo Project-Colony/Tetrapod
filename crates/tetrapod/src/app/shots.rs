@@ -3,7 +3,7 @@
 //!
 //! `TETRAPOD_SHOTS=/some/folder cargo test shots`
 
-use super::demo::{self, LAPTOP, PHONE, TABLET, app, with_globals};
+use super::demo::{self, LAPTOP, PHONE, TABLET, app, show, with_globals};
 use super::driver::Driver;
 use super::{App, Dragged, Edit, Knock, Message, Panel};
 use crate::desktop::clipboard::Copied;
@@ -27,9 +27,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Draws a window and saves it when the pictures were asked for.
+/// The middles of the plates and of the ring in a window of the design.
+const PHONE_AT: Point = Point::new(200.0, 572.0);
+const LAPTOP_AT: Point = Point::new(504.0, 572.0);
+const TABLET_AT: Point = Point::new(760.0, 572.0);
+const RING_AT: Point = Point::new(874.0, 465.0);
+
+/// Draws a window and saves it when the pictures were asked for, at the
+/// pixels of the design's pictures.
 fn save(driver: &mut Driver, name: &str) -> Vec<u8> {
+    driver.app.scale = Some(1.5);
     driver.wait(0.4);
+    if on_the_card() {
+        // iced sends a picture larger than 2 MB to the card on another thread:
+        // it is there for the next frame.
+        let _ = driver.picture(1.5);
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let (size, pixels) = driver.picture(1.5);
     if let Some(folder) = std::env::var_os("TETRAPOD_SHOTS") {
         let file = File::create(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
@@ -82,6 +96,499 @@ fn shots_of_the_design() {
         ] {
             theme(family, variant);
             shot(main_screen(), name);
+        }
+    });
+}
+
+/// Made-up photos for the ground of the ramp: a sea at sunset, a path, a
+/// house front, a field. Nothing of the user's.
+fn photo(kind: u8) -> iced::widget::image::Handle {
+    let (width, height) = (96u32, 128u32);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+            let [r, g, b] = match kind {
+                0 if v < 0.55 => {
+                    let sun = ((u - 0.6).powi(2) + (v - 0.38).powi(2)).sqrt() < 0.07;
+                    if sun {
+                        [1.0, 0.93, 0.78]
+                    } else {
+                        [0.98, 0.62 + 0.2 * v, 0.42 + 0.3 * v]
+                    }
+                }
+                0 => [0.25 + 0.3 * (1.0 - v), 0.3 + 0.2 * (1.0 - v), 0.45],
+                1 if v < 0.4 => [0.55, 0.72, 0.9],
+                1 => {
+                    let path = (u - 0.5).abs() < 0.08 + 0.3 * (v - 0.4);
+                    if path {
+                        [0.78, 0.66, 0.5]
+                    } else {
+                        [0.35, 0.55, 0.25]
+                    }
+                }
+                2 => {
+                    let window = ((u * 4.0).fract() - 0.5).abs() < 0.2
+                        && ((v * 5.0).fract() - 0.5).abs() < 0.25;
+                    if window {
+                        [0.2, 0.25, 0.35]
+                    } else {
+                        [0.86, 0.62, 0.46]
+                    }
+                }
+                _ if v < 0.45 => [0.93, 0.78, 0.55],
+                _ => [0.62 + 0.2 * u, 0.55, 0.2],
+            };
+            pixels.extend([r, g, b, 1.0].map(|c: f32| (c.clamp(0.0, 1.0) * 255.0) as u8));
+        }
+    }
+    iced::widget::image::Handle::from_rgba(width, height, pixels)
+}
+
+/// Five files, 96 Mo, four of them photos, as in the approved picture.
+fn five_files() -> crate::engine::state::Parcel {
+    let mut parcel = demo::parcel();
+    parcel.items = vec![
+        demo::item(1, "Mer.jpg", 1, 4_200_000),
+        demo::item(2, "Rapport.pdf", 1, 2_400_000),
+        demo::item(3, "Facade.jpg", 1, 3_600_000),
+        demo::item(4, "Chemin.jpg", 1, 3_800_000),
+        demo::item(5, "Vacances.mp4", 1, 82_000_000),
+    ];
+    parcel
+}
+
+fn with_photos(mut app: App) -> App {
+    for (index, item) in app.state.parcel.items.iter().enumerate() {
+        if super::thumbs::is_photo(item) {
+            let kind = [0, 0, 2, 1, 3][index.min(4)];
+            app.thumbs.put(item, photo(kind));
+        }
+    }
+    app
+}
+
+/// The window of the approved pictures, one for each of their states.
+fn accueil() -> App {
+    app(demo::calm())
+}
+
+fn glisse() -> Driver {
+    let mut state = demo::calm();
+    state.parcel = five_files();
+    let files = Given::Files {
+        paths: vec!["/home/ada/IMG_2044.jpg".into()],
+        left: 0,
+    };
+    holding(with_photos(app(state)), files, PHONE_AT)
+}
+
+fn wayland() -> App {
+    let mut state = waiting(Wait::Cut, 5, false);
+    state.parcel = Default::default();
+    state.transfers[0].bytes.done = 39_700_000;
+    state.devices[1].standing = Standing::Impostor { known_as: None };
+    state.devices.extend([4, 5, 6].map(demo::device));
+    let second = Transfer {
+        id: 12,
+        peer: demo::peer(4),
+        phase: Phase::Waiting(Wait::Away),
+        bytes: Count {
+            done: 0,
+            total: 12_000_000,
+        },
+        ..state.transfers[0].clone()
+    };
+    state.transfers.push(second);
+    let mut app = app(state);
+    app.drops_on = super::DropsOn::Nothing;
+    app
+}
+
+fn petite() -> App {
+    sized(app(demo::calm()), 480.0, 640.0)
+}
+
+fn personne() -> App {
+    sized(app(behind_a_firewall(demo::alone())), 480.0, 640.0)
+}
+
+/// "Demande": the laptop offers 18 files, of which one is not ticked.
+fn demande() -> App {
+    let mut names: Vec<(String, u64)> = [
+        ("Vacances.zip", 412_000_000),
+        ("Marché de Noël.mp4", 171_000_000),
+        ("Rapport.pdf", 2_400_000),
+        ("IMG_2041.jpg", 3_400_000),
+        ("IMG_2042.jpg", 3_100_000),
+        ("Essai.mov", 42_000_000),
+        ("IMG_2043.jpg", 3_600_000),
+    ]
+    .map(|(name, bytes)| (name.to_string(), bytes))
+    .to_vec();
+    names.extend((2044..2055).map(|number| (format!("IMG_{number}.jpg"), 3_300_000)));
+    let names: Vec<(&str, u64)> = names
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), *bytes))
+        .collect();
+    let mut offer = demo::offered(&names);
+    if let Offer::Files { folder, free, .. } = &mut offer {
+        *folder = "/home/ada/Téléchargements/Tetrapod".into();
+        *free = Some(212_000_000_000 + 631_000_000);
+    }
+    let request = Request {
+        offer,
+        until: demo::now() + Duration::from_secs(160),
+        ..demo::request()
+    };
+    let state = asked(request);
+    with(app(state), [Message::Tick(5)])
+}
+
+/// The transfers of "En route": 62 % to the phone, 24 % to the laptop, one
+/// file for the tablet after them.
+fn en_route(two: bool) -> App {
+    let phone = Transfer {
+        id: 30,
+        title: "Plage".into(),
+        files: Count {
+            done: 15,
+            total: 25,
+        },
+        bytes: Count {
+            done: 59_520_000,
+            total: 96_000_000,
+        },
+        speed: Some(12_000_000),
+        ..demo::sending()
+    };
+    let laptop = Transfer {
+        id: 31,
+        peer: demo::peer(LAPTOP),
+        title: "Vacances".into(),
+        files: Count {
+            done: 82,
+            total: 340,
+        },
+        bytes: Count {
+            done: 288_000_000,
+            total: 1_200_000_000,
+        },
+        speed: Some(9_000_000),
+        ..demo::sending()
+    };
+    let tablet = Transfer {
+        id: 32,
+        peer: demo::peer(TABLET),
+        title: "Rapport.pdf".into(),
+        phase: Phase::Waiting(Wait::Turn),
+        files: Count { done: 0, total: 1 },
+        bytes: Count {
+            done: 0,
+            total: 2_400_000,
+        },
+        speed: None,
+        ..demo::sending()
+    };
+    // The engine lists them in the order they began.
+    let transfers = if two {
+        vec![laptop, phone, tablet]
+    } else {
+        vec![phone, tablet]
+    };
+    app(State {
+        transfers,
+        ..demo::calm()
+    })
+}
+
+/// "C'est arrivé": 24 photos of 25, one changed on its way.
+fn arrive() -> App {
+    let done = Transfer {
+        id: 30,
+        title: "Plage".into(),
+        phase: Phase::Done,
+        files: Count {
+            done: 24,
+            total: 25,
+        },
+        bytes: Count {
+            done: 96_000_000,
+            total: 99_800_000,
+        },
+        failures: vec![crate::engine::state::FailedFile {
+            name: "IMG_2044.jpg".into(),
+            why: Failure::Changed,
+        }],
+        ..demo::sending()
+    };
+    app(State {
+        transfers: vec![done],
+        ..demo::calm()
+    })
+}
+
+/// "Coupé": 143 files of 150 arrived before the phone stopped answering.
+fn coupe() -> App {
+    let cut = Transfer {
+        id: 30,
+        title: "Photos".into(),
+        phase: Phase::Stopped(Failure::Cut),
+        files: Count {
+            done: 143,
+            total: 150,
+        },
+        bytes: Count {
+            done: 590_000_000,
+            total: 620_000_000,
+        },
+        ..demo::sending()
+    };
+    app(State {
+        transfers: vec![cut],
+        ..demo::calm()
+    })
+}
+
+/// "Ce qui attend": the phone cut at 62 %, the laptop away since yesterday.
+fn attente() -> App {
+    let mut state = waiting(Wait::Cut, 7, false);
+    state.transfers[0].bytes.done = 39_680_000;
+    state.devices[1].here = false;
+    state.devices[1].last_seen = demo::now() - Duration::from_secs(20 * 3_600);
+    state.transfers.push(Transfer {
+        id: 12,
+        peer: demo::peer(LAPTOP),
+        title: "Vacances".into(),
+        phase: Phase::Waiting(Wait::Away),
+        files: Count {
+            done: 0,
+            total: 340,
+        },
+        bytes: Count {
+            done: 0,
+            total: 1_200_000_000,
+        },
+        speed: None,
+        kept_until: Some(demo::now() + Duration::from_secs(7 * 86_400 - 60)),
+        ..demo::sending()
+    });
+    opened(state, Panel::Waiting)
+}
+
+/// "Nom connu, autre certificat": a device named as the laptop, which is away.
+fn imposteur() -> App {
+    let mut state = demo::calm();
+    state.devices[1].here = false;
+    let mut other = demo::device(5);
+    other.name = "PC portable".into();
+    other.kind = crate::engine::state::Kind::Computer;
+    other.standing = Standing::Impostor { known_as: None };
+    let fingerprint = other.fingerprint.clone();
+    state.devices.push(other);
+    opened(state, Panel::Device(fingerprint))
+}
+
+/// "Code demandé": the phone asks for its PIN.
+fn code() -> App {
+    let asks = Transfer {
+        phase: Phase::Pin {
+            wrong: false,
+            left: 3,
+        },
+        ..demo::sending()
+    };
+    app(State {
+        transfers: vec![asks],
+        ..demo::calm()
+    })
+}
+
+/// "Carte d'un appareil": the laptop.
+fn carte() -> App {
+    opened(demo::calm(), Panel::Device(demo::fingerprint(LAPTOP)))
+}
+
+/// "Texte reçu": a short text with a link.
+fn texte() -> App {
+    let mut app = app(demo::calm());
+    let text = "On se retrouve ici demain à 10 heures\nhttps://carte.example/lac";
+    app.letters
+        .push_back(super::Letter::new(demo::peer(LAPTOP), text.into()));
+    app
+}
+
+fn pare_feu() -> App {
+    opened(behind_a_firewall(demo::calm()), Panel::Firewall)
+}
+
+fn design(name: &str) -> Driver {
+    match name {
+        "glisse" => glisse(),
+        "wayland" => Driver::new(wayland()),
+        "petite" => Driver::new(petite()),
+        "personne" => Driver::new(personne()),
+        "demande" => Driver::new(demande()),
+        "route-1" => Driver::new(en_route(false)),
+        "route-2" => Driver::new(en_route(true)),
+        "arrive" => Driver::new(arrive()),
+        "coupe" => Driver::new(coupe()),
+        "attente" => Driver::new(attente()),
+        "imposteur" => Driver::new(imposteur()),
+        "code" => Driver::new(code()),
+        "carte" => Driver::new(carte()),
+        "texte" => Driver::new(texte()),
+        "pare-feu" => Driver::new(pare_feu()),
+        "demande-petite" => Driver::new(sized(demande(), 480.0, 640.0)),
+        "route-petite" => Driver::new(sized(en_route(true), 480.0, 640.0)),
+        "petite-720" => Driver::new(sized(app(demo::calm()), 720.0, 960.0)),
+        _ => Driver::new(accueil()),
+    }
+}
+
+const DESIGN: [&str; 19] = [
+    "accueil",
+    "glisse",
+    "wayland",
+    "petite",
+    "personne",
+    "demande",
+    "route-1",
+    "route-2",
+    "arrive",
+    "coupe",
+    "attente",
+    "imposteur",
+    "code",
+    "carte",
+    "texte",
+    "pare-feu",
+    "demande-petite",
+    "route-petite",
+    "petite-720",
+];
+const LARGER: [Change; 2] = [
+    Change::FontSize(FontSize::Large),
+    Change::TextSize(TextSize::Large),
+];
+
+/// Each state of pc.png, with the light theme, high contrast, larger texts and
+/// in English, to set beside the approved pictures.
+#[test]
+fn shots_of_the_approved_pictures() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        for name in DESIGN {
+            save(&mut design(name), name);
+        }
+        theme("stellar_blade", "enya");
+        for name in DESIGN {
+            save(&mut design(name), &format!("{name}-light"));
+        }
+        theme("stellar_blade", "kaya");
+        for (changes, tag) in [
+            (&[Change::HighContrast(true)][..], "contrast"),
+            (&LARGER[..], "text-144"),
+            (&LARGE[..], "text-168"),
+        ] {
+            for name in DESIGN {
+                let mut driver = design(name);
+                for change in changes {
+                    let _ = driver.app.update(Message::Edit(Edit::Standard(*change)));
+                }
+                driver.app.notice = None;
+                save(&mut driver, &format!("{name}-{tag}"));
+            }
+            crate::preferences::Prefs::default().standard.apply();
+            set_reduced_motion(true);
+        }
+        set_locale(Locale::En);
+        for name in DESIGN {
+            let mut driver = design(name);
+            let state = english(driver.app.state.clone());
+            show(&mut driver.app, state);
+            save(&mut driver, &format!("{name}-english"));
+        }
+    });
+}
+
+/// What a redraw of the whole window costs the processor with the still under
+/// it, once the still is painted for the size of the window. Prints the times:
+/// `cargo test cpu_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measure to read, not a check"]
+fn cpu_cost_of_a_redraw_over_the_still() {
+    with_globals(|| {
+        set_reduced_motion(true);
+        for (width, height, scale) in [
+            (1100.0, 720.0, 1.0),
+            (1100.0, 720.0, 1.5),
+            (1920.0, 1080.0, 1.0),
+            (2560.0, 1440.0, 1.0),
+        ] {
+            let median = |mut each: Vec<f64>| {
+                each.sort_by(f64::total_cmp);
+                each[each.len() / 2]
+            };
+            let time = |work: &mut dyn FnMut()| {
+                work();
+                median(
+                    (0..7)
+                        .map(|_| {
+                            let start = std::time::Instant::now();
+                            work();
+                            start.elapsed().as_secs_f64() * 1000.0
+                        })
+                        .collect(),
+                )
+            };
+            let mut app = sized(accueil(), width, height);
+            app.scale = Some(scale);
+            let mut driver = Driver::new(app);
+            let redraw = time(&mut || {
+                let _ = driver.picture(scale);
+            });
+            // The still alone, as tiny-skia copies it at the size of the window.
+            let look = crate::ui::Look::current(Size::new(width, height));
+            let deck = crate::ui::deck::Deck::new(Size::new(width, height), &look);
+            let start = std::time::Instant::now();
+            let still = crate::ui::scene::painted(
+                &look,
+                &deck,
+                tetrapod_scene::Scene::Ramp,
+                scale,
+                crate::ui::scene::Shade::Plain,
+            );
+            let paint = start.elapsed().as_secs_f64() * 1000.0;
+            let Some(iced::widget::image::Handle::Rgba {
+                width: w,
+                height: h,
+                pixels,
+                ..
+            }) = still
+            else {
+                panic!("a still at this size");
+            };
+            let source = tiny_skia::Pixmap::from_vec(
+                pixels.to_vec(),
+                tiny_skia::IntSize::from_wh(w, h).unwrap(),
+            )
+            .unwrap();
+            let mut target = tiny_skia::Pixmap::new(w, h).unwrap();
+            let copy = time(&mut || {
+                target.draw_pixmap(
+                    0,
+                    0,
+                    source.as_ref(),
+                    &tiny_skia::PixmapPaint::default(),
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            });
+            println!(
+                "{width} x {height} at {scale} ({w} x {h} pixels): whole redraw {redraw:.1} ms, \
+                 of which the still {copy:.1} ms; painting the still once {paint:.0} ms"
+            );
         }
     });
 }
@@ -202,19 +709,19 @@ fn shots_of_the_controls() {
         let plain = shot(app(loaded()), "calm-with-files");
         let mut seen = vec![plain];
         for (name, x, y) in [
-            ("hover-device", 356.0, 178.0),
-            ("hover-unknown", 396.0, 440.0),
-            ("hover-centre", 580.0, 286.0),
-            ("hover-arm", 523.0, 229.0),
-            ("hover-name", 356.0, 236.0),
-            ("hover-title", 80.0, 40.0),
+            ("hover-device", LAPTOP_AT.x, LAPTOP_AT.y),
+            ("hover-unknown", TABLET_AT.x, TABLET_AT.y),
+            ("hover-ring", RING_AT.x, RING_AT.y),
+            ("hover-footer", 70.0, 672.0),
+            ("hover-drawing", 598.0, 548.0),
+            ("hover-title", 80.0, 52.0),
         ] {
             let mut driver = Driver::new(app(loaded()));
             driver.point_at(x, y);
             seen.push(save(&mut driver, name));
         }
         let mut driver = Driver::new(app(loaded()));
-        driver.point_at(356.0, 178.0);
+        driver.point_at(LAPTOP_AT.x, LAPTOP_AT.y);
         driver.hold();
         seen.push(save(&mut driver, "pressed-device"));
         for stops in 1..=8 {
@@ -276,7 +783,7 @@ fn shots_of_finding() {
         };
         shot(app(anywhere.clone()), "nobody-anywhere");
         let mut driver = Driver::new(app(anywhere.clone()));
-        driver.focus(crate::screens::devices::ADD);
+        driver.focus(crate::screens::plates::ADD);
         save(&mut driver, "nobody-focus-add");
         let tunnel = State {
             tunnel: Some(Tunnel::Other),
@@ -609,10 +1116,7 @@ fn shots_of_dropping() {
             paths: vec!["/home/ada/Vacances".into(), "/home/ada/a.pdf".into()],
             left: 0,
         };
-        let phone = Point::new(846.0, 154.0);
-        let laptop = Point::new(356.0, 178.0);
-        let tablet = Point::new(396.0, 440.0);
-        let centre = Point::new(580.0, 286.0);
+        let (phone, laptop, tablet, centre) = (PHONE_AT, LAPTOP_AT, TABLET_AT, RING_AT);
         let mut away = demo::calm();
         away.devices[1].here = false;
         away.devices[1].last_seen = demo::now() - Duration::from_secs(7_300);
@@ -624,7 +1128,7 @@ fn shots_of_dropping() {
             (demo::calm(), tablet, "drop-unknown"),
             (impostor.clone(), tablet, "drop-impostor"),
             (demo::calm(), centre, "drop-centre"),
-            (loaded(), Point::new(1080.0, 420.0), "drop-elsewhere"),
+            (loaded(), Point::new(560.0, 240.0), "drop-elsewhere"),
             (during(demo::sending()), phone, "drop-busy"),
         ] {
             save(&mut holding(app(state), files(), at), name);
@@ -637,10 +1141,11 @@ fn shots_of_dropping() {
         ));
         save(&mut ready, "drop-ready");
         let small = sized(app(demo::calm()), 640.0, 700.0);
-        let seat = {
-            let look = crate::ui::Look::current(small.size);
-            crate::ui::Plan::new(small.size, &look).seats()[0]
-        };
+        let spot = super::Spot::Device(demo::fingerprint(PHONE));
+        let seat = Driver::new(sized(app(demo::calm()), 640.0, 700.0))
+            .bounds(&super::control(&spot))
+            .unwrap()
+            .center();
         save(&mut holding(small, files(), seat), "drop-640x700");
         theme("parchment", "light");
         let light = app(demo::calm());
@@ -695,13 +1200,9 @@ fn shots_of_the_open_parcel() {
         let mut parcel = Driver::new(open(loaded()));
         parcel.wait(0.5);
         save(&mut parcel, "parcel-open");
-        let item = parcel.bounds(&crate::screens::devices::petal(3)).unwrap();
-        parcel.point_at(item.center_x(), item.center_y());
-        parcel.wait(0.2);
-        save(&mut parcel, "parcel-open-hover");
         let mut parcel = Driver::new(open(loaded()));
         parcel.wait(0.5);
-        parcel.focus(&crate::screens::devices::petal(2));
+        parcel.focus(&crate::screens::cards::item_control(2));
         parcel.wait(0.1);
         save(&mut parcel, "parcel-open-focus");
         let taken_out = with(open(loaded()), [Message::RemoveItem(3)]);
@@ -709,16 +1210,6 @@ fn shots_of_the_open_parcel() {
         for count in [1, 2, 8, 9, 40, 200] {
             shot(open(parcel_of(count)), &format!("parcel-{count}"));
         }
-        let mut hover = Driver::new(open(parcel_of(200)));
-        hover.wait(0.5);
-        let item = hover.bounds(&crate::screens::devices::petal(100)).unwrap();
-        hover.point_at(item.center_x(), item.center_y());
-        hover.wait(0.2);
-        save(&mut hover, "parcel-200-hover");
-        shot(
-            with(open(parcel_of(40)), [Message::ToggleList]),
-            "parcel-list",
-        );
 
         // A project with what it builds, and a key.
         let mut heavy = loaded();
@@ -949,8 +1440,8 @@ fn shots_of_what_waits() {
         ] {
             shot(opened(waiting(wait, 0, false), phone()), name);
         }
-        shot(app(waiting(Wait::Busy, 0, false)), "waiting-busy-radar");
-        shot(app(waiting(Wait::Turn, 0, false)), "waiting-turn-radar");
+        shot(app(waiting(Wait::Busy, 0, false)), "waiting-busy-home");
+        shot(app(waiting(Wait::Turn, 0, false)), "waiting-turn-home");
         for (wait, done, name) in [
             (Wait::Cut, 5, "waiting-cut-hover"),
             (Wait::Busy, 0, "waiting-busy-hover"),
@@ -976,8 +1467,7 @@ fn shots_of_what_waits() {
         shot(app(waiting(Wait::Outdated, 5, true)), "waiting-outdated");
 
         let mut driver = Driver::new(app(away.clone()));
-        let parked = crate::screens::devices::waiting(&demo::fingerprint(PHONE));
-        driver.focus(&parked);
+        driver.focus(crate::screens::header::WAITING);
         save(&mut driver, "waiting-focus");
         let forget = [
             Message::Open(phone()),
@@ -1015,7 +1505,7 @@ fn shots_of_several_devices() {
         };
         shot(picking(state.clone()), "picked");
         let mut driver = Driver::new(picking(state.clone()));
-        driver.point_at(356.0, 178.0);
+        driver.point_at(LAPTOP_AT.x, LAPTOP_AT.y);
         save(&mut driver, "picked-hover");
         let mut nothing = state.clone();
         nothing.parcel = Default::default();
@@ -1023,7 +1513,7 @@ fn shots_of_several_devices() {
         let mut away = state.clone();
         away.devices[1].here = false;
         let mut driver = Driver::new(app(away));
-        driver.point_at(356.0, 178.0);
+        driver.point_at(LAPTOP_AT.x, LAPTOP_AT.y);
         save(&mut driver, "hover-away");
         // Two leave, the third one waits for its turn.
         state.transfers = [(PHONE, Phase::Moving), (LAPTOP, Phase::Asking)]
@@ -1444,7 +1934,8 @@ fn shots_of_preferences_and_english() {
 
         set_locale(Locale::En);
         let state = || english(behind_a_firewall(demo::calm()));
-        // The first five are in assets/screenshots.
+        // english-parcel and english-nobody are in assets/screenshots, with the
+        // card pictures of the approved states in English.
         shot(app(english(demo::busy())), "english");
         let files = Given::Files {
             paths: vec!["/home/ada/Holidays".into()],
@@ -1480,4 +1971,526 @@ fn shots_of_preferences_and_english() {
         shot(preferences(app(state()), 3, &[]), "english-preferences");
         shot(app(english(demo::calm())), "english-calm");
     });
+}
+
+/// The window at `seconds` of the scene's clock, drawn and saved.
+fn at_time(driver: &mut Driver, seconds: f32, name: &str) -> Vec<u8> {
+    driver.app.scene_at = Some(Duration::from_secs_f32(seconds));
+    save(driver, name)
+}
+
+/// A window that rests at 100 s of the scene's clock, with every picture of
+/// the scene read.
+fn resting(mut app: App) -> App {
+    app.scene_at = Some(Duration::from_secs(100));
+    app.play = tetrapod_scene::Play::new(Duration::from_secs(90), crate::screens::story_of(&app));
+    app.read_scene_now();
+    app
+}
+
+/// Mean difference of two pictures of the same size, in levels of 255.
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let sum: u64 = a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .map(|(p, q)| (0..3).map(|c| u64::from(p[c].abs_diff(q[c]))).sum::<u64>())
+        .sum();
+    sum as f64 / (a.len() / 4 * 3) as f64
+}
+
+fn on_the_card() -> bool {
+    std::env::var("TETRAPOD_RENDERER").is_ok_and(|renderer| renderer == "wgpu")
+}
+
+/// At rest the graphics card draws each scene as its still: the window is the
+/// same as the one that shows the still itself, within 3 levels on average.
+/// With the processor both are the still.
+#[test]
+fn the_scene_at_rest_is_its_still() {
+    with_globals(|| {
+        type State = (&'static str, fn() -> App);
+        let states: [State; 6] = [
+            ("accueil", accueil),
+            ("rampe", || {
+                let mut state = demo::calm();
+                state.parcel = five_files();
+                app(state)
+            }),
+            ("attente", attente),
+            ("demande", demande),
+            // A flight rests when nothing has moved for a while.
+            ("route", || {
+                let mut app = en_route(true);
+                let mut state = app.state.clone();
+                for transfer in &mut state.transfers {
+                    transfer.silent = Some(Duration::from_secs(6));
+                }
+                show(&mut app, state);
+                app
+            }),
+            ("arrive", arrive),
+        ];
+        let mut worst = Vec::new();
+        for (family, variant) in [("stellar_blade", "kaya"), ("stellar_blade", "enya")] {
+            theme(family, variant);
+            for (name, state) in states {
+                let live = save(
+                    &mut Driver::new(resting(state())),
+                    &format!("rest-{name}-{variant}-card"),
+                );
+                let mut still = resting(state());
+                still.stills_only = true;
+                let still = save(
+                    &mut Driver::new(still),
+                    &format!("rest-{name}-{variant}-still"),
+                );
+                let levels = difference(&live, &still);
+                worst.push(format!("{name} {variant}: {levels:.2}"));
+                assert!(levels < 3.0, "{name} in {variant}: {levels:.2} levels");
+            }
+        }
+        println!("at rest, card against still: {}", worst.join(", "));
+        if !on_the_card() {
+            println!("(drawn by the processor: both are the still)");
+        }
+    });
+}
+
+/// The take-off, at the times of the approved film (decollage-planche.png):
+/// pressed at 1.0 s, the other device answers at 3.3 s, then the bytes go at
+/// 12 MB/s and everything has left at 8.4 s.
+#[test]
+fn shots_of_the_take_off_at_the_times_of_the_film() {
+    with_globals(|| {
+        let mut state = demo::calm();
+        state.parcel = five_files();
+        let mut driver = Driver::new(resting(with_photos(app(state))));
+        driver.app.sent_photos = driver.app.ramp_photos();
+        let at = |seconds: f32| Duration::from_secs_f32(seconds);
+        driver.app.play = tetrapod_scene::Play::new(at(0.0), crate::screens::story_of(&driver.app));
+        let sending = |phase: Phase, done: f32| Transfer {
+            phase,
+            files: Count {
+                done: (done * 5.0) as u64,
+                total: 5,
+            },
+            bytes: Count {
+                done: (done * 96_000_000.0) as u64,
+                total: 96_000_000,
+            },
+            speed: Some(12_000_000),
+            ..demo::sending()
+        };
+        let moment = |driver: &mut Driver, seconds: f32, transfer: Option<Transfer>| {
+            driver.app.scene_at = Some(at(seconds));
+            if let Some(transfer) = transfer {
+                let mut state = driver.app.state.clone();
+                state.parcel.items.clear();
+                state.transfers = vec![transfer];
+                show(&mut driver.app, state);
+            }
+        };
+        type Moment = (f32, &'static str, Option<(Phase, f32)>);
+        let film: [Moment; 12] = [
+            (0.3, "accueil", None),
+            (1.0, "vous-touchez", Some((Phase::Preparing, 0.0))),
+            (1.5, "les-photos-montent", None),
+            (2.4, "la-rampe-se-ferme", None),
+            (3.3, "les-moteurs-s-allument", Some((Phase::Moving, 0.0))),
+            (3.9, "decollage", None),
+            (4.7, "au-dessus-du-nuage", Some((Phase::Moving, 0.20))),
+            (5.5, "virage-vers-la-lumiere", Some((Phase::Moving, 0.39))),
+            (6.5, "la-lumiere-de-bureau", Some((Phase::Moving, 0.63))),
+            (7.4, "en-route", Some((Phase::Moving, 0.82))),
+            (8.4, "approche", Some((Phase::Moving, 1.0))),
+            (9.2, "arrive", Some((Phase::Done, 1.0))),
+        ];
+        let mut last: Option<Vec<u8>> = None;
+        for (index, (seconds, name, transfer)) in film.into_iter().enumerate() {
+            moment(
+                &mut driver,
+                seconds,
+                transfer.map(|(phase, done)| sending(phase, done)),
+            );
+            let picture = at_time(&mut driver, seconds, &format!("film-{index:02}-{name}"));
+            // The processor draws stills: only the texts change there.
+            if let Some(before) = last.as_ref().filter(|_| on_the_card()) {
+                assert!(difference(before, &picture) > 0.0, "{name} moved");
+            }
+            last = Some(picture);
+        }
+    });
+}
+
+/// The flight at 12 and 100 MB/s, half a second apart, and the arrival.
+#[test]
+fn shots_of_the_flight_and_the_arrival() {
+    with_globals(|| {
+        for (speed, tag) in [(12_000_000, "12"), (100_000_000, "100")] {
+            let mut app = en_route(false);
+            app.state.transfers[0].speed = Some(speed);
+            let mut driver = Driver::new(resting(app));
+            driver.app.play = tetrapod_scene::Play::new(
+                Duration::from_secs(90),
+                crate::screens::story_of(&driver.app),
+            );
+            let one = at_time(&mut driver, 100.0, &format!("vol-{tag}-a"));
+            let two = at_time(&mut driver, 100.5, &format!("vol-{tag}-b"));
+            if on_the_card() {
+                assert!(
+                    difference(&one, &two) > 0.5,
+                    "the ground goes by at {tag} MB/s"
+                );
+            }
+        }
+        let mut driver = Driver::new(resting(en_route(false)));
+        let story = crate::screens::story_of(&driver.app);
+        driver.app.play = tetrapod_scene::Play::new(Duration::from_secs(90), story);
+        let mut arrived = driver.app.state.clone();
+        arrived.transfers = arrive().state.transfers;
+        driver.app.scene_at = Some(Duration::from_secs(100));
+        show(&mut driver.app, arrived);
+        for (seconds, tag) in [(100.3, "a"), (100.9, "b"), (103.0, "c"), (106.0, "d")] {
+            at_time(&mut driver, seconds, &format!("arrivee-{tag}"));
+        }
+    });
+}
+
+/// The vapour of the home once the window is touched, a visitor coming down
+/// over the plates, then its files coming in: drawn from the layers, with the
+/// still of each beside it.
+#[test]
+fn shots_of_the_vapour_and_of_a_visitor() {
+    with_globals(|| {
+        let mut driver = Driver::new(resting(accueil()));
+        driver.app.play.touch(Duration::from_secs(100));
+        for (seconds, tag) in [(100.0, "a"), (103.0, "b"), (106.0, "c")] {
+            at_time(&mut driver, seconds, &format!("vapeur-{tag}"));
+        }
+        let mut driver = Driver::new(resting(accueil()));
+        let request = demande().state;
+        show(&mut driver.app, request);
+        for (seconds, tag) in [(100.2, "a"), (100.8, "b"), (103.0, "c"), (113.0, "d")] {
+            at_time(&mut driver, seconds, &format!("visiteur-{tag}"));
+        }
+        let coming = Transfer {
+            phase: Phase::Moving,
+            bytes: Count {
+                done: 60,
+                total: 100,
+            },
+            ..demo::received()
+        };
+        let mut state = driver.app.state.clone();
+        state.request = None;
+        state.transfers = vec![coming];
+        driver.app.scene_at = Some(Duration::from_secs(114));
+        show(&mut driver.app, state);
+        let story = driver.app.play.story();
+        let frame = driver.app.play.frame(Duration::from_secs(115));
+        assert_eq!(story.told, tetrapod_scene::Told::Settling, "{story:?}");
+        assert!(frame.visitor_jets > 0.99, "{story:?} {frame:?}");
+        at_time(&mut driver, 115.0, "visiteur-e");
+    });
+}
+
+/// Each state of the approved pictures drawn by the graphics card, two seconds
+/// after a touch of the window: the vapour drifts, a flight goes by, the rest
+/// lies still. `prepare` sets the variant. The processor draws the stills of
+/// `shots_of_the_approved_pictures` instead.
+fn on_the_card_in(tag: &str, prepare: impl Fn(&mut Driver)) {
+    if !on_the_card() {
+        println!("drawn by the processor: see shots_of_the_approved_pictures");
+        return;
+    }
+    for name in DESIGN {
+        let mut driver = design(name);
+        prepare(&mut driver);
+        driver.app.notice = None;
+        driver.app.scene_at = Some(Duration::from_secs(100));
+        driver.app.play = tetrapod_scene::Play::new(
+            Duration::from_secs(90),
+            crate::screens::story_of(&driver.app),
+        );
+        driver.app.read_scene_now();
+        driver.app.play.touch(Duration::from_secs(100));
+        at_time(&mut driver, 102.0, &format!("card-{name}{tag}"));
+    }
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card() {
+    with_globals(|| on_the_card_in("", |_| {}));
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card_in_a_light_theme() {
+    with_globals(|| {
+        theme("stellar_blade", "enya");
+        on_the_card_in("-light", |_| {});
+    });
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card_with_large_texts() {
+    with_globals(|| {
+        on_the_card_in("-text-168", |driver| {
+            for change in LARGE {
+                let _ = driver.app.update(Message::Edit(Edit::Standard(change)));
+            }
+        });
+    });
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card_in_english() {
+    with_globals(|| {
+        set_locale(Locale::En);
+        on_the_card_in("-english", |driver| {
+            let state = english(driver.app.state.clone());
+            show(&mut driver.app, state);
+        });
+    });
+}
+
+/// The take-off of the film up to `until` seconds: pressed at 1.0 s, the
+/// other device answers at 3.3 s.
+fn take_off(until: f32) -> Driver {
+    let at = Duration::from_secs_f32;
+    let mut state = demo::calm();
+    state.parcel = five_files();
+    let mut driver = Driver::new(resting(with_photos(app(state))));
+    driver.app.sent_photos = driver.app.ramp_photos();
+    driver.app.play = tetrapod_scene::Play::new(at(0.0), crate::screens::story_of(&driver.app));
+    for (seconds, phase) in [(1.0, Phase::Preparing), (3.3, Phase::Moving)] {
+        if seconds > until {
+            break;
+        }
+        driver.app.scene_at = Some(at(seconds));
+        let mut state = driver.app.state.clone();
+        state.parcel.items.clear();
+        state.transfers = vec![Transfer {
+            phase,
+            files: Count { done: 0, total: 5 },
+            bytes: Count {
+                done: 0,
+                total: 96_000_000,
+            },
+            speed: Some(12_000_000),
+            ..demo::sending()
+        }];
+        show(&mut driver.app, state);
+    }
+    driver.app.scene_at = Some(at(until));
+    driver
+}
+
+/// A visitor that came down at 100 s over the home, its request answered and
+/// its files coming in from 114 s.
+fn visitor(coming: bool) -> Driver {
+    let mut driver = Driver::new(resting(accueil()));
+    show(&mut driver.app, demande().state);
+    if coming {
+        let mut state = driver.app.state.clone();
+        state.request = None;
+        state.transfers = vec![Transfer {
+            phase: Phase::Moving,
+            bytes: Count {
+                done: 60,
+                total: 100,
+            },
+            ..demo::received()
+        }];
+        driver.app.scene_at = Some(Duration::from_secs(114));
+        show(&mut driver.app, state);
+    }
+    driver
+}
+
+/// What texts lie over a moment of the scene.
+#[derive(Clone, Copy)]
+enum Over {
+    Home(tetrapod_scene::Scene, crate::ui::deck::Head),
+    Panel,
+    Journey(usize),
+}
+
+type Moment = (&'static str, f32, fn() -> Driver, Over);
+
+/// The moments of the scene that move, with the texts over them.
+fn moving_moments() -> [Moment; 13] {
+    use crate::ui::deck::Head;
+    use tetrapod_scene::Scene;
+    [
+        (
+            "vapour",
+            103.0,
+            || vapour(accueil()),
+            Over::Home(Scene::Home, Head::Name),
+        ),
+        (
+            "vapour on the ramp",
+            103.0,
+            || {
+                let mut state = demo::calm();
+                state.parcel = five_files();
+                vapour(with_photos(app(state)))
+            },
+            Over::Home(Scene::Ramp, Head::News),
+        ),
+        ("engines", 3.3, || take_off(3.3), Over::Journey(1)),
+        ("lift", 3.9, || take_off(3.9), Over::Journey(1)),
+        ("dust rises", 4.3, || take_off(4.3), Over::Journey(1)),
+        ("dust closed", 4.7, || take_off(4.7), Over::Journey(1)),
+        ("dust opens", 5.5, || take_off(5.5), Over::Journey(1)),
+        (
+            "flight at 100 MB/s",
+            100.0,
+            || {
+                let mut app = en_route(false);
+                app.state.transfers[0].speed = Some(100_000_000);
+                flying(app)
+            },
+            Over::Journey(1),
+        ),
+        (
+            "two flights",
+            100.0,
+            || flying(en_route(true)),
+            Over::Journey(2),
+        ),
+        (
+            "arrival",
+            100.3,
+            || {
+                let mut driver = flying(en_route(false));
+                let mut arrived = driver.app.state.clone();
+                arrived.transfers = arrive().state.transfers;
+                show(&mut driver.app, arrived);
+                driver
+            },
+            Over::Journey(1),
+        ),
+        ("visitor comes down", 100.8, || visitor(false), Over::Panel),
+        ("visitor hovers", 103.0, || visitor(false), Over::Panel),
+        ("visitor settles", 115.0, || visitor(true), Over::Journey(1)),
+    ]
+}
+
+/// A window at rest, touched at 100 s.
+fn vapour(app: App) -> Driver {
+    let mut driver = Driver::new(resting(app));
+    driver.app.play.touch(Duration::from_secs(100));
+    driver
+}
+
+/// A window whose flight began at 90 s.
+fn flying(app: App) -> Driver {
+    let mut driver = Driver::new(resting(app));
+    driver.app.play = tetrapod_scene::Play::new(
+        Duration::from_secs(90),
+        crate::screens::story_of(&driver.app),
+    );
+    driver.app.scene_at = Some(Duration::from_secs(100));
+    driver
+}
+
+/// The texts over the scene while it moves, drawn by the graphics card: over
+/// the vapour, the take-off and its dust, the flights, the arrival and a
+/// visitor. Measured the way `ui::scene` measures them over the stills, in
+/// every theme of `light`, at 4.5:1. The processor draws only stills, which
+/// that test measures already.
+fn texts_over_the_moving_scene(light: bool) {
+    use crate::ui::deck::Deck;
+    use crate::ui::scene::measure::{self, Under};
+    if !on_the_card() {
+        println!("drawn by the processor: the stills are measured in ui::scene");
+        return;
+    }
+    // The renderer of the card is let go before a failure is told.
+    let worst = with_globals(|| {
+        let themes: Vec<(&str, &str)> = colony_ui::theme::THEME_FAMILIES
+            .iter()
+            .flat_map(|family| family.variants.iter().map(move |v| (family.key, v.key)))
+            .filter(|(family, variant)| {
+                colony_ui::set_active_theme(family, variant);
+                crate::ui::Look::current(DRAWN).mode.light()
+                    == if light {
+                        tetrapod_scene::Light::Matin
+                    } else {
+                        tetrapod_scene::Light::Soir
+                    }
+            })
+            .collect();
+        let half = 0.5;
+        let mut worst: Vec<(f32, String)> = Vec::new();
+        for (moment, seconds, make, over) in moving_moments() {
+            let mut driver = make();
+            driver.app.scene_at = Some(Duration::from_secs_f32(seconds));
+            driver.app.backdrop = true;
+            for (family, variant) in &themes {
+                theme(family, variant);
+                driver.app.read_scene_now();
+                assert!(
+                    driver.app.scene_alive(true),
+                    "{moment} in {variant}: the card draws the scene"
+                );
+                let look = crate::ui::Look::current(driver.app.size);
+                let deck = Deck::new(driver.app.size, &look);
+                let texts = match over {
+                    Over::Home(scene, head) => measure::home(&look, &deck, scene, head, false),
+                    Over::Panel => measure::panel(&look, &deck),
+                    Over::Journey(columns) => measure::journey(&look, &deck, columns),
+                };
+                let (size, pixels) = driver.picture(half);
+                let ground = Under::drawn(&pixels, size.width as usize, size.height as usize, half);
+                for (ratio, text) in measure::below(&ground, &texts, 4.5) {
+                    worst.push((
+                        ratio,
+                        format!("{family} {variant}, {moment}: {text} {ratio:.2}"),
+                    ));
+                }
+            }
+            // One picture of each moment, in the first theme, to look at.
+            if std::env::var_os("TETRAPOD_SHOTS").is_some() {
+                theme(themes[0].0, themes[0].1);
+                driver.app.read_scene_now();
+                driver.app.backdrop = false;
+                let moment: String = moment
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                    .collect();
+                let name = format!("moving-{}-{moment}", themes[0].1);
+                save(&mut driver, &name);
+            }
+        }
+        worst.sort_by(|a, b| a.0.total_cmp(&b.0));
+        worst
+    });
+    let shown: Vec<_> = worst
+        .iter()
+        .take(16)
+        .map(|(_, what)| what.as_str())
+        .collect();
+    assert!(
+        worst.is_empty(),
+        "{} texts under 4.5:1 over the moving scene, the worst:\n{}",
+        worst.len(),
+        shown.join("\n")
+    );
+}
+
+const DRAWN: Size = crate::ui::look::DRAWN_FOR;
+
+#[test]
+fn the_texts_are_read_over_the_moving_scene_in_dark_themes() {
+    texts_over_the_moving_scene(false);
+}
+
+#[test]
+fn the_texts_are_read_over_the_moving_scene_in_light_themes() {
+    texts_over_the_moving_scene(true);
 }

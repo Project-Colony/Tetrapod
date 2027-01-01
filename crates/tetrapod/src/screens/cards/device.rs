@@ -1,14 +1,17 @@
 //! One device: who it is, what it may do, and what can be sent to it. And the
-//! list of all of them, for windows without room for the radar.
+//! list of all of them, for windows without room for every plate.
 
 use super::{Desk, Sheet, exchanges, request::impostor_warning, trust, waiting};
 use crate::app::{CARD, Message, Panel, Spot, Trust};
 use crate::engine::state::{Device, Fate, Phase, Standing, Transfer};
 use crate::engine::{Accept, Fingerprint, USUAL_PORT};
 use crate::i18n::{t, t_with};
-use crate::screens::devices::{caption, color, portrait, progress};
+use crate::screens::plates::{caption, color, portrait, progress};
 use crate::ui::Look;
 use crate::ui::controls::{line, link, one_line, outline, pill, title, words};
+use crate::ui::deck::MID;
+use crate::ui::look::PANEL_TEXT;
+use crate::ui::press::Press;
 use crate::ui::shapes::Portrait;
 use crate::wording;
 use iced::alignment::Vertical;
@@ -25,6 +28,7 @@ pub fn gone<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .push(desk.below(t("device_gone_desc")));
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }
@@ -39,15 +43,21 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     if app.past.is_open {
         return exchanges::view(desk, device);
     }
+    if app.trip_with(fingerprint).is_none()
+        && let Some(sheet) = super::confirm::impostor(desk, device)
+    {
+        return sheet;
+    }
 
     let mut content = desk
         .column()
         .push(desk.head(&device.name, Message::ClosePanel))
-        .push(desk.below(about(device)));
+        .push(words(look, about(device), MID / PANEL_TEXT, look.heading));
     if let Some(transfer) = app.trip_with(fingerprint) {
         content = content.push(running(desk, transfer));
         return Sheet {
             foot: None,
+            last: None,
             content,
             warns: false,
         };
@@ -87,21 +97,23 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     // What waits comes first, and leaves no room for the rest.
     let is_whole = !is_waited || app.all_links;
     if is_whole {
+        // The fingerprint on its plate, as "Carte d'un appareil".
+        let name = [("name", device.name.as_str())];
+        let print = column![
+            words(look, t("fingerprint_title"), MID / PANEL_TEXT, look.heading),
+            desk.below(t_with("fingerprint_sub", &name)),
+            iced::widget::space().height(look.px(4.0)),
+            fingerprint_grid(desk, id),
+        ]
+        .spacing(look.px(2.0));
         content = content
             .push(ways(desk, device))
-            .push(
-                row![
-                    desk.below(t("whole_code")),
-                    link(
-                        look,
-                        t("compare"),
-                        Message::Open(Panel::Compare(id.clone()))
-                    ),
-                ]
-                .spacing(look.px(8.0))
-                .align_y(Vertical::Center),
-            )
-            .push(words(look, id.groups(), 11.0, look.text));
+            .push(desk.metal_block(print, look.lamp))
+            .push(link(
+                look,
+                t("compare"),
+                Message::Open(Panel::Compare(id.clone())),
+            ));
     }
 
     if let Standing::Known(accept) = &device.standing
@@ -148,6 +160,26 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         let text = outline(look, t("write_title"), Some(write)).id(CARD);
         (Some(text), None)
     };
+    // The labels of the buttons that stay in sight, for their width.
+    let files_label = app.has_files_for(id).then(|| {
+        if !device.here {
+            let is_known = matches!(device.standing, Standing::Known(_));
+            t(if is_known {
+                "send_later"
+            } else {
+                "send_anyway"
+            })
+            .to_string()
+        } else {
+            let count = wording::files(app.state.parcel.files_for(id));
+            let key = if app.state.parcel.fate == Fate::Sent {
+                "send_files_again"
+            } else {
+                "send_files"
+            };
+            t_with(key, &[("files", &count)])
+        }
+    });
     // The user says that it is the same one, reinstalled, or that the new name
     // is right.
     let trust = match &device.standing {
@@ -174,23 +206,59 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             Message::Forget(id.clone()),
         )
     });
+    // The way to send stays in sight under a long card.
+    let labels: Vec<&str> = files_label
+        .as_deref()
+        .into_iter()
+        .chain(text.as_ref().map(|_| t("write_title")))
+        .collect();
+    let buttons: Vec<Press<'a, Message>> = files.into_iter().chain(text).collect();
+    let foot = (!buttons.is_empty()).then(|| desk.foot_of(&labels, buttons));
     Sheet {
-        foot: None,
+        foot,
+        last: None,
         warns: matches!(device.standing, Standing::Impostor { .. }),
-        content: content
-            .push(desk.actions(files.into_iter().chain(text)))
-            .push(
-                row![]
-                    .push((!is_whole).then(|| link(look, t("details"), Message::AllLinks)))
-                    .push(quiet_text)
-                    .push(exchanges::way(desk, device))
-                    .push(trust)
-                    .push(forget)
-                    .spacing(look.px(14.0))
-                    .wrap()
-                    .vertical_spacing(0.0),
-            ),
+        content: content.push(
+            row![]
+                .push((!is_whole).then(|| link(look, t("details"), Message::AllLinks)))
+                .push(quiet_text)
+                .push(exchanges::way(desk, device))
+                .push(trust)
+                .push(forget)
+                .spacing(look.px(14.0))
+                .wrap()
+                .vertical_spacing(0.0),
+        ),
     }
+}
+
+/// The whole fingerprint in groups of four, four a line, the first group marked:
+/// the one that the plate shows.
+fn fingerprint_grid<'a>(desk: &Desk<'a>, id: &Fingerprint) -> Element<'a, Message> {
+    let look = &desk.look;
+    let groups = id.groups();
+    let groups: Vec<&str> = groups.split_whitespace().collect();
+    let lines = groups.chunks(4).enumerate().map(|(line, chunk)| {
+        let cells = chunk.iter().enumerate().map(|(index, group)| {
+            let first = line == 0 && index == 0;
+            let word = words(
+                look,
+                (*group).to_string(),
+                12.0,
+                if first { look.heading } else { look.text },
+            );
+            let word = if first {
+                word.font(look.typo.bold)
+            } else {
+                word
+            };
+            iced::widget::container(word)
+                .width(Length::FillPortion(1))
+                .into()
+        });
+        iced::widget::Row::with_children(cells).into()
+    });
+    Column::with_children(lines).spacing(look.px(2.0)).into()
 }
 
 /// How a known device comes in, and where its files go.
@@ -347,6 +415,7 @@ pub fn unencrypted<'a>(desk: &Desk<'a>, address: &str) -> Sheet<'a> {
         );
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }
@@ -402,6 +471,7 @@ pub fn list<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         ]));
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }

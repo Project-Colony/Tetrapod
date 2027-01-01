@@ -93,7 +93,7 @@ fn for_reader(state: &State, is_running: bool) -> String {
         format!("  {code}  {}, {}", device.name, t(key))
     }));
     lines.extend(state.transfers.iter().map(|transfer| {
-        let now = screens::devices::progress(transfer).map(|now| now.text);
+        let now = screens::plates::progress(transfer).map(|now| now.text);
         let what = wording::what(transfer);
         let now = now.unwrap_or_default();
         wording::about(&transfer.peer.name, &format!("{what}, {now}"))

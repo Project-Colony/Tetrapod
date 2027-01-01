@@ -1,18 +1,21 @@
 //! The cards with a field: a text to send, the PIN of another device.
 
 use super::{Desk, Sheet, request::impostor_warning};
-use crate::app::{DRAFT, Message, PIN, Panel};
+use crate::app::{DRAFT, Message, PIN, Panel, Spot, control};
 use crate::engine::state::{Device, Phase, Standing, Transfer};
 use crate::engine::{Fingerprint, LONGEST_MESSAGE};
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{field, field_edge, field_fill, link, pill, plain};
-use crate::ui::look::mix;
+use crate::ui::controls::words;
+use crate::ui::controls::{choice, field, field_edge, field_fill, link, pill, plain};
+use crate::ui::deck::{HEAD, MID};
+use crate::ui::look::{PANEL_TEXT, mix};
 use crate::wording;
 
 use iced::Element;
 use iced::border;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::{self, Binding, KeyPress};
+use iced::widget::{Row, column, space};
 
 pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
     let look = desk.look;
@@ -60,7 +63,33 @@ pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
         desk.below(t("write_choose"))
     };
     let doubt = to.and_then(|device| doubt(desk, device));
-    let send = to.map(|device| {
+    // The plates are under the panel: the devices are here instead, and a press
+    // on one does what a press on its plate does.
+    let here: Vec<&Device> = app.state.devices.iter().filter(|one| one.here).collect();
+    let choices = (here.len() > 1).then(|| {
+        let chosen = to.map(|device| &device.fingerprint);
+        let choices = here.iter().map(|device| {
+            let spot = Spot::Device(device.fingerprint.clone());
+            let is_chosen = chosen == Some(&device.fingerprint);
+            choice(
+                &look,
+                &short(&device.name),
+                is_chosen,
+                Message::Press(spot.clone()),
+            )
+            .id(control(&spot))
+            .into()
+        });
+        column![
+            desk.below(t("write_to")),
+            Row::with_children(choices)
+                .spacing(look.px(4.0))
+                .wrap()
+                .vertical_spacing(look.px(4.0)),
+        ]
+        .spacing(look.px(3.0))
+    });
+    let send = to.filter(|_| choices.is_none()).map(|device| {
         let message = Message::SendDraft(Some(device.fingerprint.clone()));
         let label = t_with("send_to", &[("name", &short(&device.name))]);
         pill(&look, &label, app.has_draft().then_some(message))
@@ -71,9 +100,11 @@ pub fn text<'a>(desk: &Desk<'a>, to: Option<&Fingerprint>) -> Sheet<'a> {
         .push(editor)
         .push(help)
         .push(doubt)
+        .push(choices)
         .push(send.map(|send| desk.actions([send])));
     Sheet {
         foot: None,
+        last: None,
         content: content.spacing(look.px(7.0)),
         warns: to.is_some_and(|to| matches!(to.standing, Standing::Impostor { .. })),
     }
@@ -110,29 +141,35 @@ pub fn pin<'a>(desk: &Desk<'a>, transfer: &'a Transfer) -> Sheet<'a> {
         _ => None,
     };
     let pin = &desk.app.pin;
-    let name = [("name", transfer.peer.name.as_str())];
     let send = Message::SendPin(transfer.id);
+    // The name of the device, what it asks, and the code in the large thin
+    // letters of the design.
     let content = desk
         .column()
-        .push(desk.above(t_with("pin_asked", &name)))
+        .push(desk.title(&transfer.peer.name, desk.width))
+        .push(words(look, t("pin_sub"), MID / PANEL_TEXT, look.heading))
+        .push(space().height(look.px(16.0)))
         .push(
             field(look, t("pin_placeholder"), pin, Message::Pin)
                 .id(PIN)
-                .on_submit(send.clone()),
+                .on_submit(send.clone())
+                .size(look.px(HEAD / PANEL_TEXT).round())
+                .font(look.light(false)),
         )
         .push(wrong.map(|wrong| desk.error(wrong)))
-        .push(desk.below(t("pin_desc")))
-        .push(desk.actions([
-            pill(look, t("send"), (!pin.trim().is_empty()).then_some(send)),
+        .push(desk.below(t("pin_desc")));
+    let can_send = (!pin.trim().is_empty()).then_some(send);
+    let mut sheet = Sheet::new(content.spacing(look.px(7.0)), false);
+    sheet.foot = Some(desk.foot(
+        [t("pin_send"), t("cancel")],
+        [
+            pill(look, t("pin_send"), can_send),
             plain(
                 look,
                 t("cancel"),
                 Some(Message::CancelTransfer(transfer.id)),
             ),
-        ]));
-    Sheet {
-        foot: None,
-        content: content.spacing(look.px(7.0)),
-        warns: false,
-    }
+        ],
+    ));
+    sheet
 }

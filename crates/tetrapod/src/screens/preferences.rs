@@ -476,7 +476,7 @@ impl<'a> Page<'a> {
         let waiting = self.app.waiting_for(id).len();
         let forget = forget_label(is_asked, waiting);
         let code = t_with("code", &[("code", id.code())]);
-        let seen = super::devices::seen(self.app, device);
+        let seen = super::plates::seen(self.app, device);
         column![
             row![
                 words(look, name, 14.0, look.heading)

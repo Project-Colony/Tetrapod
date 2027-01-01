@@ -131,6 +131,30 @@ impl Driver {
         self.act(&[Event::Keyboard(event)]);
     }
 
+    /// Types digits, each with the key of its place, as a keyboard does.
+    pub fn type_digits(&mut self, digits: &str) {
+        for digit in digits.chars() {
+            let code = match digit {
+                '1' => key::Code::Digit1,
+                '2' => key::Code::Digit2,
+                '3' => key::Code::Digit3,
+                '4' => key::Code::Digit4,
+                _ => key::Code::Digit0,
+            };
+            let key = Key::Character(digit.to_string().into());
+            let event = keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: key::Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: Some(digit.to_string().into()),
+                repeat: false,
+            };
+            self.act(&[Event::Keyboard(event)]);
+        }
+    }
+
     /// Goes to the next control, as Tab does.
     pub fn tab(&mut self) {
         self.operate(Box::new(focusable::focus_next()));
@@ -177,6 +201,45 @@ impl Driver {
             self.cache = Some(interface.into_cache());
         });
         stops.0
+    }
+
+    /// What the window does with an operation over all of it.
+    fn visit(&mut self, operation: &mut dyn Operation) {
+        with_renderer(|renderer| {
+            let cache = self.cache.take().unwrap_or_default();
+            let view = self.app.view(window::Id::unique());
+            let mut interface = UserInterface::build(view, self.app.size, cache, renderer);
+            interface.operate(renderer, operation);
+            self.cache = Some(interface.into_cache());
+        });
+    }
+
+    /// Every text of the window with its place, from the top.
+    pub fn texts(&mut self) -> Vec<(Rectangle, String)> {
+        struct Texts(Vec<(Rectangle, String)>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+                self.0.push((bounds, text.to_string()));
+            }
+        }
+        let mut texts = Texts(Vec::new());
+        self.visit(&mut texts);
+        texts.0.sort_by(|one, two| one.0.y.total_cmp(&two.0.y));
+        texts.0
+    }
+
+    /// The texts that lie inside a control, from the top.
+    pub fn texts_in(&mut self, control: &str) -> Vec<String> {
+        let Some(within) = self.bounds(control) else {
+            return Vec::new();
+        };
+        let texts = self.texts().into_iter();
+        let inside = texts.filter(|(bounds, _)| within.contains(bounds.center()));
+        inside.map(|(_, text)| text).collect()
     }
 
     pub fn bounds(&mut self, control: &str) -> Option<Rectangle> {

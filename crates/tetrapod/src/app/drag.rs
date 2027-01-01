@@ -5,7 +5,7 @@ use super::{App, LONGEST_DRAFT, Message, OnPress, Panel, Spot};
 use crate::desktop::given::{Given, Why};
 use crate::engine::{Engine, Fingerprint, Post};
 use crate::i18n::t;
-use crate::screens::devices::{self, Under};
+use crate::screens::plates::{self, Under};
 use crate::wording;
 use iced::widget::text_editor;
 use iced::{Point, Task};
@@ -139,7 +139,7 @@ impl App {
 
     /// What is under them.
     pub fn held_over(&self) -> Option<Under> {
-        self.drags.at().map(|at| devices::under(self, at))
+        self.drags.at().map(|at| plates::under(self, at))
     }
 
     /// Whether what is held is a text.
@@ -159,7 +159,7 @@ impl App {
         let Some(Landed { at, given }) = self.drags.hear(dragged) else {
             return Task::none();
         };
-        let under = at.map_or(Under::Nothing, |at| devices::under(self, at));
+        let under = at.map_or(Under::Nothing, |at| plates::under(self, at));
         match given {
             Given::Files { paths, left } => {
                 let landed = self.drop_files(paths, under);
@@ -177,7 +177,7 @@ impl App {
         let Under::Spot(spot) = under else {
             let count = paths.len() as u64;
             self.add(paths);
-            // The radar is out of sight.
+            // The plates are out of sight.
             return if self.page.open {
                 self.say(wording::added(count))
             } else {

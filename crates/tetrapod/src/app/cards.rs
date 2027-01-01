@@ -26,7 +26,7 @@ pub enum Panel {
     Write(Option<Fingerprint>),
     Address,
     Firewall,
-    /// Why nothing is found, in a window without room beside the radar.
+    /// Why nothing is found, in a window without room for the help.
     Guide,
     /// What to send to someone who helps.
     Report,
@@ -34,6 +34,8 @@ pub enum Panel {
     Identity,
     /// Quitting would stop a transfer.
     Quit,
+    /// The parcels that wait for their device.
+    Waiting,
 }
 
 /// A text that arrived. It lives in memory only.

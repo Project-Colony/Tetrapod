@@ -55,6 +55,7 @@ pub fn view<'a>(desk: &Desk<'a>, device: &'a Device) -> Sheet<'a> {
         .spacing(look.px(6.0));
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }

@@ -3,7 +3,7 @@
 On a phone, open LocalSend 1.18 or newer and leave it on screen, with its
 encryption on. The phone and the computer have to be on the same network.
 
-![No device found: what to do on the phone, a word about the firewall, links to search again, to add an address and to write a report](../../assets/screenshots/nobody.png)
+![No device found: the scene darker, what to do on the phone, a word about the firewall, Search again, Add an address and a link to write a report](../../assets/screenshots/nobody.jpg)
 
 ## How Tetrapod searches
 
@@ -21,22 +21,26 @@ network. While the window is open, it also runs every two and a half minutes.
 
 ## By address
 
-The circle marked + on the outer ring takes an IPv4 or IPv6 address, a host name, a
-Tailscale address, or `#24` as LocalSend writes it. The device stays on the radar,
-tied to the certificate it showed.
+The plate Add, at the end of the row, takes an IPv4 or IPv6 address, a host name, a
+Tailscale address, or `#24` as LocalSend writes it. The device keeps its plate, tied to
+the certificate it showed.
 
-## On the radar
+## The plates
 
-Each known device keeps its place. One that is away is faded, with the time it was
-last seen. When there are more devices than places (8 in the default window), the
-unknown ones share a circle with their number.
+Each device has a metal plate in the row under the ship, the first one larger. A known
+device keeps its place. One that is away is faded, with the time it was last seen. When
+there are more devices than plates (three in the default window, fewer with large
+texts), the last plate says "+3 see the others" and opens the list of all of them.
+With too many devices, all unknown ones go there.
 
-A known device has a full outline. An unknown one has a dashed outline and the first
-four characters of its certificate. A device that takes the name of a known one is
-red. It is always asked about, even if it is a known device itself. Names that look
-the same because they use letters of another alphabet count as the same name.
+A known device that is there has its lamp lit. An unknown one has its lamp off and the
+first four characters of its certificate under its name. A device that takes the name
+of a known one has a red lamp and says "another device, same name". It is always asked
+about, even if it is a known device itself. Names that look the same because they use
+letters of another alphabet count as the same name.
 
-The card of a device shows its whole fingerprint. For each of its addresses, it says
+The drawing on the right of a plate opens the panel of the device, with its whole
+fingerprint on a metal plate. For each of its addresses, it says
 when the device last answered there and when it last reached this computer.
 
 "Compare" shows the signs that have to be the same on both screens. In LocalSend, they

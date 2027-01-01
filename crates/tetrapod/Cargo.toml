@@ -22,9 +22,14 @@ fs4 = "1.1.1"
 futures-util = "0.3.34"
 # The name other devices see, until the user chooses one.
 gethostname = "1.1.0"
-# advanced and canvas: the radar and the controls of src/ui. tokio: the timers.
-iced = { version = "0.14.0", features = ["advanced", "canvas", "tokio"] }
+# advanced and canvas: the plates and the controls of src/ui. image-without-codecs:
+# the pictures of the scene and of the files, decoded by tetrapod-scene and image.
+# tokio: the timers.
+iced = { version = "0.14.0", features = ["advanced", "canvas", "image-without-codecs", "tokio"] }
 if-addrs = "0.16.0"
+# The small pictures of the user's own photos that lie on the ground before they
+# leave. The version arboard already brings.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # The local date in the name of a pasted picture.
 jiff = "1.1.1"
 # The kind of each file, which tells a phone what is a picture.
@@ -43,6 +48,8 @@ sha2 = "0.11.3"
 # language setting.
 sys-locale = "0.3.2"
 tetrapod-localsend = { version = "1.19.1", path = "../tetrapod-localsend" }
+# The ship and its world, as pictures, with where they go in the window.
+tetrapod-scene = { version = "0.1.0", path = "../tetrapod-scene" } # x-release-please-version
 tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7.20"
 tracing = "0.1.45"

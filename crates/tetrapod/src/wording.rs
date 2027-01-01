@@ -10,6 +10,17 @@ use crate::i18n::{Locale, locale, t, t_with};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+/// What went wrong with a file, to read right after its name: "IMG_2044.jpg
+/// a changé pendant l’envoi". The whole explanation when it has no such form.
+pub fn after_name(failure: &Failure) -> String {
+    match failure {
+        Failure::Changed => t("after_name_changed").to_string(),
+        Failure::Unreadable => t("after_name_unreadable").to_string(),
+        Failure::Vanished => t("after_name_vanished").to_string(),
+        other => explain(other),
+    }
+}
+
 /// What went wrong and what to do about it.
 pub fn explain(failure: &Failure) -> String {
     let shown = |path: &Path| path.display().to_string();
@@ -206,6 +217,17 @@ pub fn some_of(names: &[String]) -> String {
         0 => shown,
         rest => format!("{shown} {}", others(rest)),
     }
+}
+
+/// "Il en reste 7 à refaire".
+pub fn left_to_redo(count: u64) -> String {
+    counted("left_to_redo_one", "left_to_redo_many", count)
+}
+
+/// "gardé 7 jours", for a parcel that waits.
+pub fn kept_short(left: Duration) -> String {
+    let days = left.as_secs().div_ceil(86_400);
+    counted("kept_short_one", "kept_short_many", days)
 }
 
 pub fn left_there(count: u64) -> String {
@@ -425,14 +447,27 @@ pub fn characters(count: u64) -> String {
     counted("characters_one", "characters_many", count)
 }
 
-/// How long the user still has to answer, in the last minute. In steps, so that
-/// it does not run under the eyes.
+/// How long the user still has to answer. In steps of ten seconds, so that it
+/// does not run under the eyes.
 pub fn ends_in(until: SystemTime, now: Option<SystemTime>) -> Option<String> {
     let left = until.duration_since(now?).unwrap_or_default();
-    let left = Duration::from_secs(left.as_secs_f32().ceil() as u64);
-    let left = Duration::from_secs(left.as_secs().next_multiple_of(10).max(10));
-    let is_last = left <= Duration::from_secs(60);
-    is_last.then(|| t_with("ends_in", &[("time", &lasting(left))]))
+    let left = (left.as_secs_f32().ceil() as u64)
+        .next_multiple_of(10)
+        .max(10);
+    let (minutes, seconds) = (left / 60, left % 60);
+    let seconds = t_with("seconds", &[("count", &seconds.to_string())]);
+    let time = match minutes {
+        0 => seconds,
+        minutes => {
+            let minutes = t_with("minutes", &[("count", &minutes.to_string())]);
+            if left.is_multiple_of(60) {
+                minutes
+            } else {
+                format!("{minutes} {seconds}")
+            }
+        }
+    };
+    Some(t_with("ends_in", &[("time", &time)]))
 }
 
 /// The names of the files that deserve a second look.
@@ -561,6 +596,30 @@ mod tests {
     use super::*;
     use crate::i18n::set_locale;
 
+    /// A failure read after the name of its file does not start again with
+    /// "the file".
+    #[test]
+    fn a_failure_after_a_name_goes_on_from_it() {
+        crate::app::demo::with_globals(|| {
+            for (locale, changed) in [
+                (Locale::Fr, "a changé pendant l’envoi"),
+                (Locale::En, "changed while it was sent"),
+            ] {
+                set_locale(locale);
+                assert_eq!(after_name(&Failure::Changed), changed);
+                for failure in [Failure::Changed, Failure::Unreadable, Failure::Vanished] {
+                    let told = after_name(&failure);
+                    assert!(
+                        told.chars().next().is_some_and(char::is_lowercase),
+                        "{told}"
+                    );
+                }
+                assert_eq!(after_name(&Failure::Refused), explain(&Failure::Refused));
+            }
+            set_locale(Locale::Fr);
+        });
+    }
+
     #[test]
     fn each_language_has_its_own_words() {
         crate::app::demo::with_globals(check);
@@ -592,12 +651,16 @@ mod tests {
         assert_eq!(characters(1), "1 character");
         let now = SystemTime::now();
         let ends = |seconds| ends_in(now + Duration::from_secs(seconds), Some(now));
-        assert_eq!(ends(61), None);
-        let soon = "Refused by itself in 50 s.";
+        let soon = "No answer: refused in 50 s";
         assert_eq!(
             (ends(50).as_deref(), ends(41).as_deref()),
             (Some(soon), Some(soon))
         );
+        assert_eq!(
+            ends(155).as_deref(),
+            Some("No answer: refused in 2 min 40 s")
+        );
+        assert_eq!(ends(180).as_deref(), Some("No answer: refused in 3 min"));
 
         let offered = |names: &[&str]| {
             let file = |name: &&str| OfferedFile {

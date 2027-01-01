@@ -14,16 +14,20 @@ mod outside;
 mod past;
 #[cfg(test)]
 mod redraw_tests;
+pub mod scene;
 mod seats;
 mod several;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
+mod speed;
+#[cfg(test)]
 mod tests;
+mod thumbs;
 mod windows;
 
 pub use answer::{Answer, Taken, Trust};
-pub use cards::{Card, Letter, Missed, Panel};
+pub use cards::{Card, Letter, Missed, Panel, has_result};
 pub use drag::{Dragged, DropsOn};
 pub use edit::{Edit, Page};
 pub use keys::control;
@@ -64,8 +68,6 @@ const NOTICE: Duration = Duration::from_secs(6);
 const TAKE_BACK: Duration = Duration::from_secs(12);
 /// How long "sent" stays under a device.
 const SENT: Duration = Duration::from_secs(8);
-/// How long the radar takes to make room for a card, or for an open parcel.
-const MAKES_ROOM: Duration = Duration::from_millis(220);
 /// How often an open window learns who has come and who has left.
 const LOOK_AROUND: Duration = Duration::from_secs(150);
 /// The same while the user opens the firewall and waits to see it work. Longer
@@ -112,8 +114,6 @@ pub struct App {
     /// Files are held over the window, on the desktops that do not say where.
     dragging: bool,
     drags: drag::Drags,
-    /// The size of the card in the corner, which files can be held over.
-    pub card_size: Option<Size>,
     /// Dropped on a device that is not known, until the user has answered.
     pub held: Vec<PathBuf>,
     desk: Desk,
@@ -131,17 +131,35 @@ pub struct App {
     pub picked: Vec<Fingerprint>,
     /// Shift is held.
     shift: bool,
-    /// How far the radar has moved to make room for a wide card, from 0 to 1.
-    pub aside: f32,
-    /// How far the parcel is open around the centre, from 0 to 1.
-    pub bloom: f32,
-    /// The item of the open parcel under the pointer or the keyboard.
-    pub pointed_item: Option<u64>,
-    /// The card of the parcel shows the list of its items.
-    pub is_listed: bool,
-    /// The last frame of these movements.
+    /// The last frame that was asked for.
     last_frame: Option<Instant>,
+    /// The ship scene in time.
+    pub play: tetrapod_scene::Play,
+    /// Its pictures, read for the graphics card, and the light of those being
+    /// read.
+    pub scene_pictures: Arc<crate::ui::scene::pictures::Pictures>,
+    reading: Option<tetrapod_scene::Light>,
+    /// The photos that went up into the hold when the files left.
+    sent_photos: [Option<iced::widget::image::Handle>; 5],
+    /// The frames of the scene were too slow, or its pictures could not be
+    /// read: stills for the rest of the session.
+    pub stills_only: bool,
+    /// A time of the scene that does not pass, for the pictures of the tests.
+    #[cfg(test)]
+    pub scene_at: Option<std::time::Duration>,
+    /// Only the scene, its veils and what lies on the ground, without a word:
+    /// the tests measure the texts against it.
+    #[cfg(test)]
+    pub backdrop: bool,
+    /// Pixels for a point on the screen of the window. `None` until the
+    /// desktop says.
+    scale: Option<f32>,
+    /// The small pictures of the photos on the ground.
+    pub thumbs: thumbs::Thumbs,
     pub panel: Option<Panel>,
+    /// The transfers whose journey the user left for the plates: it comes back
+    /// with another one, or a press on the plate of a device on its way.
+    pub left: Vec<u64>,
     /// The panel was opened over a request, which waits behind it.
     request_behind: bool,
     pub letters: VecDeque<Letter>,
@@ -169,7 +187,7 @@ pub struct App {
     pub now: Option<SystemTime>,
 }
 
-/// What a press on a device of the radar does.
+/// What a press on the plate of a device does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnPress {
     SendFiles,
@@ -233,8 +251,20 @@ pub enum Message {
     DismissNotice,
     NoticeExpired(u64),
 
-    /// A frame, while the radar makes room for a card.
+    /// A frame, while something of the window moves.
     Frame(Instant),
+    /// The pointer moved over the window: the vapour drifts again.
+    Touched,
+    /// Pictures of the scene were read.
+    Pictures(tetrapod_scene::Light, scene::Read),
+    /// The scene draws too slowly here.
+    TooSlow,
+    /// The window is drawn by the processor, which draws no scene.
+    NoCard,
+    /// The pixels for a point of the window's screen.
+    Scale(f32),
+    /// A small picture of a photo of the parcel, read, or not.
+    Photo(PathBuf, u64, Option<iced::widget::image::Handle>),
 
     Engine(Update),
     LookAround,
@@ -253,14 +283,13 @@ pub enum Message {
     EmptyParcel,
     TakeBack(Undo),
     /// The pointer or the keyboard is on an item of the open parcel.
-    PointItem(u64, bool),
-    ToggleList,
     LeaveOut(Bulk, bool),
     /// Something is dragged over the window, or was dropped on it.
     Dragged(Dragged),
-    CardSize(Size),
+    /// Back to the plates from the journey: "Envoyer autre chose".
+    LeaveJourney,
 
-    // The radar
+    // The plates
     Point(Spot, bool),
     Press(Spot),
     Open(Panel),
@@ -353,9 +382,11 @@ pub fn run(order: Order, orders: Orders) -> iced::Result {
     // iced wants to be able to boot again, and never does.
     let start = Mutex::new(Some((order, orders)));
     // The Colony fonts: JetBrainsMono Nerd Font for the interface and its
-    // glyphs, OpenDyslexic for the accessibility swap, Font Awesome.
+    // glyphs, OpenDyslexic for the accessibility swap, Font Awesome. Its light
+    // weights for the titles of the scene.
     let ran = colony_ui::fonts::BYTES
         .into_iter()
+        .chain(crate::ui::look::LIGHT_FONTS)
         .fold(
             iced::daemon(
                 move || App::boot(start.lock().ok().and_then(|mut start| start.take())),
@@ -368,7 +399,7 @@ pub fn run(order: Order, orders: Orders) -> iced::Result {
         .theme(|app: &App, _window| app.theme())
         .subscription(App::subscription)
         .default_font(colony_ui::ui_font())
-        // The radar is made of slanted lines and circles.
+        // The plates, the icons and the ring are rounded shapes.
         .antialiasing(true)
         .run();
     clipboard::let_go();
@@ -484,6 +515,9 @@ impl App {
         if !cfg!(test) {
             self.now = Some(SystemTime::now());
         }
+        if matches!(message, Message::Touched | Message::Key(_)) {
+            self.touch();
+        }
         let before = self.request_in_front();
         let mut task = self.act(message);
         // The question about them is no longer there.
@@ -494,12 +528,8 @@ impl App {
         if request.is_some() && request != before {
             task = Task::batch([task, self.arm()]);
         }
-        if !colony_ui::effects_enabled() {
-            self.aside = self.aside_goal();
-            self.bloom = self.bloom_goal();
-        }
         self.wear_face();
-        task
+        Task::batch([task, self.follow_scene()])
     }
 
     fn act(&mut self, message: Message) -> Task<Message> {
@@ -534,7 +564,28 @@ impl App {
 
             Message::Frame(now) => {
                 self.about_to_forget = about_to_forget;
-                self.move_aside(now);
+                self.last_frame = Some(now);
+            }
+            Message::Touched => self.about_to_forget = about_to_forget,
+            Message::Pictures(light, read) => {
+                self.about_to_forget = about_to_forget;
+                return self.pictures_read(light, read);
+            }
+            Message::TooSlow => {
+                self.about_to_forget = about_to_forget;
+                self.too_slow();
+            }
+            Message::NoCard => {
+                self.about_to_forget = about_to_forget;
+                self.without_card();
+            }
+            Message::Scale(scale) => {
+                self.about_to_forget = about_to_forget;
+                self.scale = Some(scale);
+            }
+            Message::Photo(path, bytes, picture) => {
+                self.about_to_forget = about_to_forget;
+                self.photo_read(path, bytes, picture);
             }
 
             Message::LookAround => {
@@ -544,7 +595,10 @@ impl App {
             Message::Engine(update) => {
                 self.about_to_forget = about_to_forget;
                 return match update {
-                    Update::State(state) => self.changed(*state),
+                    Update::State(state) => {
+                        let changed = self.changed(*state);
+                        Task::batch([changed, self.read_photos()])
+                    }
                     Update::Event(event) => self.happened(*event),
                 };
             }
@@ -584,15 +638,6 @@ impl App {
                 return self.offer(t("parcel_cleared").to_string(), Undo::Parcel);
             }
             Message::TakeBack(undo) => return self.take_back_action(undo),
-            Message::PointItem(item, true) => {
-                self.about_to_forget = about_to_forget;
-                self.pointed_item = Some(item);
-            }
-            Message::PointItem(item, false) => {
-                self.about_to_forget = about_to_forget;
-                self.pointed_item.take_if(|pointed| *pointed == item);
-            }
-            Message::ToggleList => self.is_listed = !self.is_listed,
             Message::LeaveOut(bulk, is_left) => {
                 self.tell(|engine| engine.leave_out(bulk, is_left));
             }
@@ -600,9 +645,10 @@ impl App {
                 self.about_to_forget = about_to_forget;
                 return self.dragged(dragged);
             }
-            Message::CardSize(size) => {
-                self.about_to_forget = about_to_forget;
-                self.card_size = Some(size);
+            Message::LeaveJourney => {
+                if let Some(journey) = screens::journey::all(self) {
+                    self.left = journey.ids();
+                }
             }
 
             Message::Point(spot, true) => {
@@ -956,7 +1002,6 @@ impl App {
         };
         self.undo = false;
         self.all_links = false;
-        self.is_listed = false;
         self.past = Past::default();
         self.page.open = false;
         self.panel = Some(panel);
@@ -968,7 +1013,7 @@ impl App {
         }
     }
 
-    /// A device on the radar was pressed: it gets what is ready to go, or shows
+    /// The plate of a device was pressed: it gets what is ready to go, or shows
     /// its card when there is something to decide first.
     fn press(&mut self, spot: &Spot) -> Task<Message> {
         let Spot::Device(fingerprint) = spot else {
@@ -1000,7 +1045,12 @@ impl App {
             OnPress::Look if self.is_writing() && self.trip_with(&device).is_none() => {
                 self.open(Panel::Write(Some(device)))
             }
-            OnPress::Look | OnPress::Follow => self.open(Panel::Device(device)),
+            // Its journey, which the user had left.
+            OnPress::Follow => {
+                self.left.clear();
+                Task::none()
+            }
+            OnPress::Look => self.open(Panel::Device(device)),
         }
     }
 
@@ -1032,6 +1082,22 @@ impl App {
     /// Who is on each of the `room` seats that the window has.
     pub fn seated(&self, room: usize) -> Vec<(usize, Spot)> {
         self.seats.seated(room)
+    }
+
+    /// The same, with one more seat for the others when they are more than
+    /// `room`.
+    pub fn seated_with_more(&self, room: usize) -> Vec<(usize, Spot)> {
+        self.seats.with_more(room)
+    }
+
+    /// How many devices want a plate.
+    pub fn guests(&self) -> usize {
+        self.seats.len()
+    }
+
+    /// Pixels for a point on the screen of the window.
+    pub fn scale(&self) -> f32 {
+        self.scale.unwrap_or(1.0)
     }
 
     fn is_known(&self, fingerprint: &Fingerprint) -> bool {
@@ -1092,6 +1158,13 @@ impl App {
     /// The engine has another state.
     fn changed(&mut self, state: State) -> Task<Message> {
         let before = std::mem::replace(&mut self.state, state);
+        let transfers = &self.state.transfers;
+        self.left
+            .retain(|id| transfers.iter().any(|one| one.id == *id));
+        // Nothing waits any more: the view of what waits has nothing to show.
+        if transfers.iter().all(|one| one.wait().is_none()) {
+            self.panel.take_if(|panel| *panel == Panel::Waiting);
+        }
         self.forget_picked();
         self.tell_terminals();
         self.put_draft_away(&before);
@@ -1177,7 +1250,7 @@ impl App {
         }
     }
 
-    /// The user sees the radar and its cards.
+    /// The user sees the plates and their panels.
     pub(super) fn is_in_front(&self) -> bool {
         self.focused && !self.page.open
     }
@@ -1402,39 +1475,9 @@ impl App {
         self.set(|settings| settings.open_until = until.map(|now| now + Settings::MOMENT));
     }
 
-    /// Whether the radar has to make room for a card.
-    fn aside_goal(&self) -> f32 {
-        f32::from(u8::from(screens::cards::needs_room(self)))
-    }
-
-    /// The items of the parcel are around the centre.
-    pub fn is_open(&self) -> bool {
-        self.panel == Some(Panel::Parcel) && !self.state.parcel.items.is_empty()
-    }
-
-    fn bloom_goal(&self) -> f32 {
-        let look = Look::current(self.size);
-        let plan = crate::ui::Plan::new(self.size, &look);
-        let has_room = self.is_open() && screens::devices::petals(self, &plan).is_some();
-        f32::from(u8::from(has_room))
-    }
-
-    /// The radar makes room for something, or takes it back.
+    /// Nothing moves on the stills: the frames are asked for by what does.
     fn is_moving(&self) -> bool {
-        self.aside != self.aside_goal() || self.bloom != self.bloom_goal()
-    }
-
-    /// Moves the radar a little more, `now`.
-    fn move_aside(&mut self, now: Instant) {
-        let (goal, open) = (self.aside_goal(), self.bloom_goal());
-        let elapsed = self.last_frame.map_or(Duration::ZERO, |last| {
-            now.saturating_duration_since(last)
-                .min(Duration::from_millis(50))
-        });
-        let step = elapsed.as_secs_f32() / MAKES_ROOM.as_secs_f32();
-        self.aside += (goal - self.aside).clamp(-step, step);
-        self.bloom += (open - self.bloom).clamp(-step, step);
-        self.last_frame = (self.aside != goal || self.bloom != open).then_some(now);
+        false
     }
 
     /// How often to look for the devices again. Each time they are called, and

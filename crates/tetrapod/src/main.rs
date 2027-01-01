@@ -105,8 +105,8 @@ fn has_display() -> bool {
             .any(is_set)
 }
 
-/// Through OpenGL, iced shows only the last shape of a layer: most of the radar
-/// would be missing. A computer without Vulkan gets iced's software renderer.
+/// Through OpenGL, iced shows only the last shape of a layer: most of the plates
+/// and icons would be missing. A computer without Vulkan gets iced's software renderer.
 fn without_opengl() {
     const CHOICE: &str = "WGPU_BACKEND";
     if std::env::var_os(CHOICE).is_none() {

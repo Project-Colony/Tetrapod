@@ -41,6 +41,15 @@ pub fn t_in(locale: Locale, key: &str) -> &'static str {
     }
 }
 
+/// A shortcut as the keyboard of this computer writes it: Cmd on a Mac.
+pub fn keys(text: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        for_a_mac(text)
+    } else {
+        text
+    }
+}
+
 /// A Mac has Cmd where the tables say Ctrl. Each string is written once.
 fn for_a_mac(text: &'static str) -> &'static str {
     static WRITTEN: LazyLock<Mutex<HashMap<&'static str, &'static str>>> =

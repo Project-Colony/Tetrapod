@@ -48,10 +48,16 @@
       ],
       "extra-files": [
         "Cargo.toml",
+        "crates/tetrapod/Cargo.toml",
         {
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='tetrapod')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='tetrapod-scene')].version"
         }
       ]
     }

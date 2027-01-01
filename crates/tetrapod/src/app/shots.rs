@@ -1934,7 +1934,8 @@ fn shots_of_preferences_and_english() {
 
         set_locale(Locale::En);
         let state = || english(behind_a_firewall(demo::calm()));
-        // The first five are in assets/screenshots.
+        // english-parcel and english-nobody are in assets/screenshots, with the
+        // card pictures of the approved states in English.
         shot(app(english(demo::busy())), "english");
         let files = Given::Files {
             paths: vec!["/home/ada/Holidays".into()],

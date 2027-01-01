@@ -35,14 +35,15 @@ impl fmt::Debug for Read {
 /// How often a touch of the window is told to the scene, at most.
 const TOUCHES: Duration = Duration::from_secs(1);
 
-/// The scenes whose pictures are read ahead, because the window often goes
-/// there next: a file dropped, a request, a press on a device.
+/// The scenes whose pictures are read ahead: the flight once a device was
+/// pressed, so that it is there when the dust opens; the arrival during the
+/// flight. Any other change waits for the pictures of where it goes, a few
+/// tenths of a second the first time; the texts do not wait.
 fn ahead(told: Told) -> &'static [Scene] {
     match told {
-        Told::Home => &[Scene::Ramp, Scene::Landing],
-        Told::Ramp | Told::Asking => &[Scene::Flight],
+        Told::Asking => &[Scene::Flight],
         Told::Flight => &[Scene::Arrival],
-        Told::Arrival | Told::Waiting | Told::Landing | Told::Settling => &[Scene::Home],
+        _ => &[],
     }
 }
 
@@ -99,18 +100,35 @@ impl App {
         if story.told == Told::Ramp {
             self.sent_photos = self.ramp_photos();
         }
-        if story != self.play.story() {
+        if story != self.play.story() && !self.waits_for_pictures(story) {
             let now = self.scene_now();
             self.play.tell(now, story);
         }
         self.read_pictures()
     }
 
-    /// The pictures the scene wants now, in its light.
+    /// A change to another picture waits until its layers are read, so that it
+    /// plays whole rather than from the middle.
+    fn waits_for_pictures(&self, story: tetrapod_scene::Story) -> bool {
+        let scene = story.told.scene();
+        if !self.scene_may_move() || scene == self.play.story().told.scene() {
+            return false;
+        }
+        // The tests that read no picture follow the scene at once.
+        #[cfg(test)]
+        if self.scene_pictures.light.is_none() {
+            return false;
+        }
+        let light = Look::current(self.size).mode.light();
+        !self.scene_pictures.has(light, &draw::needs(scene))
+    }
+
+    /// The pictures the scene wants now, in its light: where the window is,
+    /// what still shows, and what comes next.
     fn wanted(&self) -> Vec<&'static str> {
-        let told = self.play.story().told;
+        let told = screens::story_of(self).told;
         let now = self.scene_now();
-        let mut scenes: Vec<Scene> = vec![told.scene()];
+        let mut scenes: Vec<Scene> = vec![told.scene(), self.play.story().told.scene()];
         scenes.extend(self.play.frame(now).shown.iter().map(|shown| shown.scene));
         scenes.extend(ahead(told));
         let mut names: Vec<&'static str> = Vec::new();
@@ -192,6 +210,15 @@ impl App {
             }
         }
         self.read_pictures()
+    }
+
+    /// The window is drawn by the processor: the pictures are not needed.
+    pub(super) fn without_card(&mut self) {
+        if !self.stills_only {
+            tracing::info!("the window is drawn without a graphics card: the scene stays still");
+            self.stills_only = true;
+            self.scene_pictures = Arc::default();
+        }
     }
 
     /// The frames were too slow here: stills for the rest of the session.

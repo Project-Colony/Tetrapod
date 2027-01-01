@@ -210,6 +210,7 @@ fn base<'a>(
             .width(Length::Fill)
             .height(Length::Fill),
         still,
+        Message::NoCard,
     )
 }
 

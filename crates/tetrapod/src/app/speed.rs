@@ -156,6 +156,14 @@ fn mean(times: &[Duration]) -> f64 {
     times.iter().map(Duration::as_secs_f64).sum::<f64>() / times.len() as f64
 }
 
+/// The middle one: a run slowed by another program on the computer does not
+/// count more than any other.
+fn median(times: &[Duration]) -> f64 {
+    let mut sorted: Vec<f64> = times.iter().map(Duration::as_secs_f64).collect();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
+}
+
 #[test]
 #[ignore = "a measure to read, with the graphics card and an optimised build"]
 fn a_transfer_is_as_fast_with_the_scene_moving() {
@@ -189,8 +197,24 @@ fn a_transfer_is_as_fast_with_the_scene_moving() {
         let mut drawn = Vec::new();
         let mut frames = 0u32;
         let mut drawing = Duration::ZERO;
+        // What a frame takes to draw, against the time between two.
+        let mut busy = Duration::ZERO;
+        // A first transfer warms the disk and the caches; it is not counted.
+        let warm = sender.send(&to, &file);
+        receiver.until(|state| state.transfers.iter().all(|one| one.is_over()));
+        for entry in fs::read_dir(&receiver.downloads).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        println!("warm-up: {:.2} s", warm.as_secs_f64());
         for run in 0..RUNS {
-            for with_scene in [false, true] {
+            // Each in turn first, so that a slow moment of the computer falls
+            // on both alike.
+            let order = if run % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for with_scene in order {
                 let finished = AtomicBool::new(false);
                 let took = std::thread::scope(|scope| {
                     let sending = scope.spawn(|| {
@@ -202,7 +226,9 @@ fn a_transfer_is_as_fast_with_the_scene_moving() {
                         let start = Instant::now();
                         let mut next = Instant::now();
                         while !finished.load(Ordering::SeqCst) {
+                            let one = Instant::now();
                             driver.picture(1.0);
+                            busy += one.elapsed();
                             frames += 1;
                             next += FRAME;
                             std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -235,11 +261,22 @@ fn a_transfer_is_as_fast_with_the_scene_moving() {
                 }
             }
         }
-        let (without, with) = (mean(&plain), mean(&drawn));
-        let slower = (with / without - 1.0) * 100.0;
+        let (without, with) = (median(&plain), median(&drawn));
+        let on_average = (mean(&drawn) / mean(&plain) - 1.0) * 100.0;
+        // Each run with the scene against the one beside it in time: what the
+        // rest of the computer did weighs on both alike.
+        let mut ratios: Vec<f64> = drawn
+            .iter()
+            .zip(&plain)
+            .map(|(with, without)| with.as_secs_f64() / without.as_secs_f64())
+            .collect();
+        ratios.sort_by(f64::total_cmp);
+        let slower = (ratios[ratios.len() / 2] - 1.0) * 100.0;
         println!(
-            "without the scene {without:.2} s, with it {with:.2} s: {slower:+.2} %, {:.1} frames a second drawn",
-            f64::from(frames) / drawing.as_secs_f64().max(1e-3)
+            "median without the scene {without:.2} s, with it {with:.2} s; runs side by side: \
+             {slower:+.2} % ({on_average:+.2} % on average), {:.1} frames a second drawn, {:.1} ms each",
+            f64::from(frames) / drawing.as_secs_f64().max(1e-3),
+            busy.as_secs_f64() * 1e3 / f64::from(frames.max(1))
         );
         assert!(slower < 2.0, "{slower:.2} % slower with the scene");
     });

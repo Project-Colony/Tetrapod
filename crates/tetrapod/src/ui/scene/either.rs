@@ -1,5 +1,6 @@
 //! One of two contents, by the renderer that draws the window: the first with
-//! a graphics card, the second on the processor, which draws no shader.
+//! a graphics card, the second on the processor, which draws no shader. The
+//! first event on the processor tells the window, once.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
@@ -8,17 +9,25 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme};
 
 pub struct Either<'a, Message> {
     both: [Element<'a, Message>; 2],
+    on_processor: Message,
 }
 
-/// `card` on a graphics card, else `processor`.
-pub fn either<'a, Message: 'a>(
+/// `card` on a graphics card, else `processor`, and `on_processor` is sent
+/// there once.
+pub fn either<'a, Message: Clone + 'a>(
     card: impl Into<Element<'a, Message>>,
     processor: impl Into<Element<'a, Message>>,
+    on_processor: Message,
 ) -> Element<'a, Message> {
     Element::new(Either {
         both: [card.into(), processor.into()],
+        on_processor,
     })
 }
+
+/// Whether the window was told.
+#[derive(Default)]
+struct Told(bool);
 
 fn which(renderer: &Renderer) -> usize {
     match renderer {
@@ -27,13 +36,13 @@ fn which(renderer: &Renderer) -> usize {
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Either<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Either<'_, Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::stateless()
+        tree::Tag::of::<Told>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::None
+        tree::State::new(Told::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -72,6 +81,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Either<'_, Message> {
         viewport: &Rectangle,
     ) {
         let i = which(renderer);
+        let told = tree.state.downcast_mut::<Told>();
+        if i == 1 && !told.0 {
+            told.0 = true;
+            shell.publish(self.on_processor.clone());
+        }
         self.both[i].as_widget_mut().update(
             &mut tree.children[i],
             event,

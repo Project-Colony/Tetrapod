@@ -2157,3 +2157,41 @@ fn shots_of_the_flight_and_the_arrival() {
         }
     });
 }
+
+/// The vapour of the home once the window is touched, a visitor coming down
+/// over the plates, then its files coming in: drawn from the layers, with the
+/// still of each beside it.
+#[test]
+fn shots_of_the_vapour_and_of_a_visitor() {
+    with_globals(|| {
+        let mut driver = Driver::new(resting(accueil()));
+        driver.app.play.touch(Duration::from_secs(100));
+        for (seconds, tag) in [(100.0, "a"), (103.0, "b"), (106.0, "c")] {
+            at_time(&mut driver, seconds, &format!("vapeur-{tag}"));
+        }
+        let mut driver = Driver::new(resting(accueil()));
+        let request = demande().state;
+        show(&mut driver.app, request);
+        for (seconds, tag) in [(100.2, "a"), (100.8, "b"), (103.0, "c"), (113.0, "d")] {
+            at_time(&mut driver, seconds, &format!("visiteur-{tag}"));
+        }
+        let coming = Transfer {
+            phase: Phase::Moving,
+            bytes: Count {
+                done: 60,
+                total: 100,
+            },
+            ..demo::received()
+        };
+        let mut state = driver.app.state.clone();
+        state.request = None;
+        state.transfers = vec![coming];
+        driver.app.scene_at = Some(Duration::from_secs(114));
+        show(&mut driver.app, state);
+        let story = driver.app.play.story();
+        let frame = driver.app.play.frame(Duration::from_secs(115));
+        assert_eq!(story.told, tetrapod_scene::Told::Settling, "{story:?}");
+        assert!(frame.visitor_jets > 0.99, "{story:?} {frame:?}");
+        at_time(&mut driver, 115.0, "visiteur-e");
+    });
+}

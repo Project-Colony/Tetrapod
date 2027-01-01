@@ -494,3 +494,22 @@ fn the_story_of_a_new_play_is_at_rest() {
         assert_eq!(frame.shown[0].scene, told.scene());
     }
 }
+
+/// A visitor that hovered long enough to rest comes alive again, jets lit,
+/// when its files start to come in.
+#[test]
+fn a_resting_visitor_lights_its_jets_again_for_its_files() {
+    let mut play = Play::new(at(90.0), told(Told::Home));
+    play.tell(at(100.0), told(Told::Landing));
+    assert!(play.frame(at(113.0)).is_still());
+    play.tell(
+        at(114.0),
+        Story {
+            done: 0.6,
+            ..told(Told::Settling)
+        },
+    );
+    let frame = play.frame(at(115.0));
+    assert!(near(frame.visitor_jets, 1.0), "{frame:?}");
+    assert!(near(frame.visitor, 0.06) && !frame.is_still(), "{frame:?}");
+}

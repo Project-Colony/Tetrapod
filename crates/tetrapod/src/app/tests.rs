@@ -2516,3 +2516,48 @@ fn the_scene_is_told_what_the_window_shows() {
         assert_eq!(app.play.story().told, Told::Ramp);
     });
 }
+
+/// A change to another picture waits for its layers, then plays whole; the
+/// texts do not wait. Without a graphics card, or with frames too slow, the
+/// pictures are let go and the scene stays still.
+#[test]
+fn a_change_of_picture_waits_for_its_layers_then_plays_whole() {
+    use crate::app::scene::Read;
+    use crate::ui::scene::pictures::{self, Pictures};
+    use std::sync::Arc;
+    use tetrapod_scene::{Light, Scene, Told, draw};
+    with_globals(|| {
+        let light = Light::Soir;
+        let read = |scene: Scene| {
+            let names = draw::needs(scene);
+            (names.clone(), pictures::read(light, &names).unwrap())
+        };
+        let mut app = demo::app(demo::calm());
+        let (home, pictures) = read(Scene::Home);
+        app.scene_pictures = Arc::new(Pictures::default().with(light, pictures, &home));
+        assert!(app.scene_alive(true));
+        show(&mut app, loaded());
+        assert_eq!(
+            app.play.story().told,
+            Told::Home,
+            "the ramp is not read yet"
+        );
+        assert!(crate::screens::story_of(&app).told == Told::Ramp);
+        let (_, ramp) = read(Scene::Ramp);
+        let _ = app.update(Message::Pictures(light, Read(Ok(ramp))));
+        assert_eq!(app.play.story().told, Told::Ramp);
+        assert!(app.scene_alive(true));
+        // What is not wanted any more is let go.
+        assert!(app.scene_pictures.get("ramp-ground").is_some());
+        let _ = app.update(Message::NoCard);
+        assert!(app.stills_only && app.scene_pictures.named.is_empty());
+        assert!(!app.scene_alive(true));
+        let mut slow = demo::app(demo::calm());
+        let _ = slow.update(Message::TooSlow);
+        assert!(slow.stills_only && !slow.scene_may_move());
+        // Pictures that cannot be read leave the stills.
+        let mut broken = demo::app(demo::calm());
+        let _ = broken.update(Message::Pictures(light, Read(Err("broken".into()))));
+        assert!(broken.stills_only);
+    });
+}

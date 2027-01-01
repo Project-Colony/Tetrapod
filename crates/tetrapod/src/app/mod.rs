@@ -255,6 +255,8 @@ pub enum Message {
     Pictures(tetrapod_scene::Light, scene::Read),
     /// The scene draws too slowly here.
     TooSlow,
+    /// The window is drawn by the processor, which draws no scene.
+    NoCard,
     /// The pixels for a point of the window's screen.
     Scale(f32),
     /// A small picture of a photo of the parcel, read, or not.
@@ -568,6 +570,10 @@ impl App {
             Message::TooSlow => {
                 self.about_to_forget = about_to_forget;
                 self.too_slow();
+            }
+            Message::NoCard => {
+                self.about_to_forget = about_to_forget;
+                self.without_card();
             }
             Message::Scale(scale) => {
                 self.about_to_forget = about_to_forget;

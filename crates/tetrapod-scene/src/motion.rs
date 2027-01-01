@@ -439,6 +439,9 @@ impl Play {
                 let flight = index(Scene::Flight);
                 play.live[flight] = Curve::hold(play.live[flight].target());
             }
+            // A visitor waits for the answer with its engines on, as in the
+            // still: a touch draws it from its layers.
+            Told::Landing => play.visitor_jets = Curve::hold(1.0),
             Told::Settling => {
                 play.live[index(Scene::Landing)] = Curve::hold(1.0);
                 play.visitor = Curve::hold(0.10 * story.done.clamp(0.0, 1.0));

@@ -149,6 +149,21 @@ fn a_visitor_hovers_10_seconds_then_is_a_still() {
 }
 
 #[test]
+fn a_visitor_found_waiting_keeps_its_engines_on_when_touched() {
+    // The window opens on a request that came while it was closed.
+    let mut play = Play::new(at(0.0), told(Told::Landing));
+    play.touch(at(5.0));
+    let frame = play.frame(at(6.0));
+    let landing = frame
+        .shown
+        .iter()
+        .find(|shown| shown.scene == Scene::Landing);
+    assert!(landing.is_some_and(|shown| shown.live > 0.99), "{frame:?}");
+    assert!(near(frame.visitor_jets, 1.0), "{frame:?}");
+    assert!(near(frame.visitor, 0.0), "{frame:?}");
+}
+
+#[test]
 fn a_visitor_comes_down_with_the_bytes_and_stops_at_the_end() {
     let mut play = changed(told(Told::Landing), told(Told::Settling));
     for (t, done) in [(11.0, 0.2), (12.0, 0.6), (13.0, 0.9)] {

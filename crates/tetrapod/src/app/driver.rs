@@ -179,6 +179,40 @@ impl Driver {
         stops.0
     }
 
+    /// What the window does with an operation over all of it.
+    fn visit(&mut self, operation: &mut dyn Operation) {
+        with_renderer(|renderer| {
+            let cache = self.cache.take().unwrap_or_default();
+            let view = self.app.view(window::Id::unique());
+            let mut interface = UserInterface::build(view, self.app.size, cache, renderer);
+            interface.operate(renderer, operation);
+            self.cache = Some(interface.into_cache());
+        });
+    }
+
+    /// The texts that lie inside a control, from the top.
+    pub fn texts_in(&mut self, control: &str) -> Vec<String> {
+        struct Texts(Rectangle, Vec<(Rectangle, String)>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+                if self.0.contains(bounds.center()) {
+                    self.1.push((bounds, text.to_string()));
+                }
+            }
+        }
+        let Some(within) = self.bounds(control) else {
+            return Vec::new();
+        };
+        let mut texts = Texts(within, Vec::new());
+        self.visit(&mut texts);
+        texts.1.sort_by(|one, two| one.0.y.total_cmp(&two.0.y));
+        texts.1.into_iter().map(|(_, text)| text).collect()
+    }
+
     pub fn bounds(&mut self, control: &str) -> Option<Rectangle> {
         let wanted = Id::from(control.to_string());
         let stops = self.stops();

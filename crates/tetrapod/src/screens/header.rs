@@ -1,20 +1,28 @@
-//! The lines under the name: what to do, or the one thing that is wrong. And
-//! the help for a radar that stays empty.
+//! The head of the window (the name and the state line, or a headline), the
+//! ring of light, the footer, and the help when nobody was ever found.
 
 use crate::app::{App, Card, DropsOn, Edit, Message, Panel};
 use crate::engine::Door;
 use crate::engine::cause::{Cause, cause};
 use crate::engine::state::{Fate, Phase, Reception, Request, Search, Standing, Tunnel, Wait};
 use crate::i18n::{t, t_with};
-use crate::ui::controls::{link, words};
-use crate::ui::plan::PROGRESS;
-use crate::ui::{Look, Plan};
+use crate::ui::Look;
+use crate::ui::controls::{self, action, button, lamp_link, link, words};
+use crate::ui::deck::{ASCENT, BODY, Deck, HEAD, Head, MID, TITLE};
+use crate::ui::icons::{self, Icon};
+use crate::ui::press::Press;
 use crate::wording;
-use iced::widget::{Column, column, container, pin, row};
-use iced::{Element, Length, Padding};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{Column, column, container, pin, row, space, text};
+use iced::{Element, Length, Padding, Point, Size};
+use tetrapod_scene::Scene;
 
-/// The way to the devices of a window without room for them.
-pub const TO_LIST: &str = "to-list";
+/// The headline of the parcel, which opens it.
+pub const HEADLINE: &str = "headline";
+/// The ring on the ground, which picks files.
+pub const RING: &str = "ring";
+/// What waits for its device, in the footer.
+pub const WAITING: &str = "waiting";
 
 /// The category of Preferences with who can send.
 const RECEPTION: usize = 3;
@@ -223,18 +231,8 @@ fn hint(app: &App) -> Line {
         let name = [("name", parcel.peer.name.as_str())];
         return Line::new(Tone::Plain, t_with(key, &name));
     }
-    // Promised only where the desktop tells of it.
-    plain(match app.drops_on {
-        DropsOn::Devices => "hint_drop_on",
-        DropsOn::Window => "hint_drop",
-        DropsOn::Nothing => "hint_add",
-    })
-}
-
-/// The first line, for the tests of the window.
-#[cfg(test)]
-pub fn told_now(app: &App) -> String {
-    hint(app).text
+    // What to do with files is said in the ring on the ground.
+    plain("ready_line")
 }
 
 pub fn nobody(app: &App) -> String {
@@ -318,51 +316,29 @@ pub fn summary(app: &App) -> String {
 }
 
 fn line<'a>(look: &Look, line: Line, width: impl Into<Length>) -> Column<'a, Message> {
+    // On the scene, as in the design: in the colour of the names.
     let color = match line.tone {
-        Tone::Plain => look.muted,
+        Tone::Plain => look.heading,
         Tone::Warning => look.warning,
         Tone::Error => look.error,
     };
     let links = line.links.into_iter();
-    column![words(look, line.text, 13.0, color)]
+    column![words(look, line.text, BODY, color)]
         .extend(links.map(|(name, message)| link(look, name, message).into()))
         .width(width)
 }
 
-pub fn lines<'a>(app: &App, look: &Look, plan: &Plan) -> Element<'a, Message> {
-    let width = plan.words.width;
+/// The state line and what it links to, and a second line when there is room.
+pub fn lines<'a>(app: &App, look: &Look, width: f32) -> Element<'a, Message> {
     let first = waiting(app)
         .or_else(|| trouble(app))
         .unwrap_or_else(|| hint(app));
-    // The help says what to do about an empty radar, beside it or in a card.
-    let is_alone = is_alone(app);
-    // Devices that are away can sit where it would be.
-    let seats = plan.seats();
-    let is_free = |room: f32| {
-        let mut seated = app.seated(seats.len()).into_iter();
-        !seated.any(|(seat, _)| seats[seat].x - plan.target(PROGRESS) < plan.margin + room)
-    };
-    let help = plan
-        .beside()
-        .filter(|room| is_alone && is_free(*room))
-        .map(|room| {
-            container(guide(app, look, plan, room)).padding(Padding::ZERO.top(look.px(16.0)))
-        });
-    let to_help = (is_alone && help.is_none())
-        .then(|| link(look, t("what_to_do"), Message::Open(Panel::Guide)));
-    // Large letters in a small window leave no place around the centre.
-    let count = app.state.devices.len();
-    let to_list = (count > 0 && seats.is_empty()).then(|| {
-        let label = wording::devices(count as u64);
-        link(look, label, Message::Open(Panel::Others)).id(TO_LIST)
-    });
+    let to_help = is_alone(app).then(|| link(look, t("what_to_do"), Message::Open(Panel::Guide)));
     column![line(look, first, width)]
-        .push(to_list)
         .push(to_help)
         .push(aside(app).map(|aside| {
-            container(line(look, aside, width)).padding(Padding::ZERO.top(look.px(8.0)))
+            container(line(look, aside, width)).padding(Padding::ZERO.top(look.px(6.0)))
         }))
-        .push(help)
         .into()
 }
 
@@ -377,8 +353,8 @@ pub fn is_alone(app: &App) -> bool {
         && !anyone_is_here(app)
 }
 
-/// What to do when nothing is found, the easiest first.
-pub fn guide<'a>(app: &App, look: &Look, plan: &Plan, width: f32) -> Element<'a, Message> {
+/// What to do when nothing is found, the easiest first, for the card.
+pub fn guide<'a>(app: &App, look: &Look, width: f32) -> Element<'a, Message> {
     let state = &app.state;
     let knows_anyone = state
         .devices
@@ -411,9 +387,13 @@ pub fn guide<'a>(app: &App, look: &Look, plan: &Plan, width: f32) -> Element<'a,
     });
     let report = link(look, t("report_open"), Message::Open(Panel::Report));
     let below = column![].push(firewall).push(report);
+    let links = column![
+        link(look, t("search_again"), Message::Search),
+        link(look, t("address"), Message::Open(Panel::Address)),
+    ];
     column![
         steps,
-        links(look, plan, "search_again"),
+        links,
         below
             .spacing(look.px(6.0))
             .padding(Padding::ZERO.top(look.px(14.0))),
@@ -423,32 +403,461 @@ pub fn guide<'a>(app: &App, look: &Look, plan: &Plan, width: f32) -> Element<'a,
     .into()
 }
 
-/// The ways to search again. The circle with a plus is one of them, in a window
-/// that has a place for it.
-fn links<'a>(look: &Look, plan: &Plan, search: &'static str) -> Column<'a, Message> {
-    let address = plan
-        .plus()
-        .is_none()
-        .then(|| link(look, t("address"), Message::Open(Panel::Address)));
-    column![link(look, t(search), Message::Search)].push(address)
+/// Thin letters, placed on their baseline.
+fn thin<'a>(look: &Look, content: impl Into<String>, size: f32, extra: bool) -> text::Text<'a> {
+    text(content.into())
+        .size(look.px(size).round())
+        .font(look.light(extra))
+        .color(look.heading)
+        .wrapping(text::Wrapping::Word)
 }
 
-/// The quiet links at the bottom left, once there are devices.
-pub fn footer<'a>(app: &App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
-    let state = &app.state;
-    if !anyone_is_here(app) || state.search != Search::Idle || app.size.height < 400.0 {
+/// A title that carries news about the parcel, if there is one.
+fn news(app: &App) -> Option<(String, String)> {
+    let parcel = &app.state.parcel;
+    if parcel.items.is_empty() {
         return None;
     }
-    let (_, bottom) = plan.card_margins();
-    let y = plan.window.height - bottom - look.px(if plan.plus().is_some() { 24.0 } else { 48.0 });
-    // The user asks for every address of the network, which the search by itself
-    // can have left out.
+    let count = parcel.files();
+    let title = match parcel.fate {
+        Fate::Ready => wording::files(count),
+        Fate::Parked => wording::files_parked(count),
+        Fate::Sent => wording::files_sent(count),
+    };
+    Some((title, wording::size(parcel.bytes())))
+}
+
+/// Which head the window has.
+pub fn kind(app: &App) -> Head {
+    if super::plates::is_empty(app) || news(app).is_some() {
+        Head::News
+    } else {
+        Head::Name
+    }
+}
+
+/// The name of the program or a headline, and the state line, at the top left.
+pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>> {
+    let scene = look.on_scene();
+    let side = look.px(controls::NAME_SIDE);
+    let right = deck
+        .search
+        .map_or(deck.right, |_| deck.right - look.px(140.0));
+    let width = (right - deck.line.x).max(look.px(120.0));
+    let mut head = Vec::new();
+    if super::plates::is_empty(app) {
+        let name = controls::name(&scene, crate::NAME, MID, Message::TogglePreferences);
+        head.push(
+            pin(name)
+                .x(deck.name.x - side)
+                .y(Deck::top_of(deck.name.y, look.px(MID)) - look.px(2.0))
+                .into(),
+        );
+        let title = thin(&scene, t("nobody_title"), HEAD, false);
+        let title = container(title).width(deck.right - deck.headline.x);
+        head.push(
+            pin(title)
+                .x(deck.headline.x)
+                .y(Deck::top_of(deck.headline.y, look.px(HEAD)))
+                .into(),
+        );
+        return head;
+    }
+    let line = lines(app, &scene, width);
+    match news(app) {
+        Some((title, size)) => {
+            let content = column![
+                thin(&scene, title, HEAD, false),
+                words(&scene, size, BODY, scene.heading),
+            ]
+            .spacing(look.px(HEAD * (1.3 - ASCENT) - 1.0).max(0.0));
+            let open = app.panel == Some(Panel::Parcel);
+            let headline = controls::line(
+                &scene,
+                content,
+                if open {
+                    Message::ClosePanel
+                } else {
+                    Message::Open(Panel::Parcel)
+                },
+            )
+            .id(HEADLINE)
+            .width(Length::Shrink)
+            .padding(Padding::from([look.px(2.0), side]))
+            .flush(side);
+            head.push(
+                pin(headline)
+                    .x(deck.headline.x - side)
+                    .y(Deck::top_of(deck.headline.y, look.px(HEAD)) - look.px(2.0))
+                    .into(),
+            );
+            // The state line goes under the headline when it says more than
+            // the usual.
+            let below = deck.under_headline.y + look.px(30.0);
+            let is_told = waiting(app).is_some() || trouble(app).is_some();
+            if is_told {
+                head.push(
+                    pin(container(line).width(width))
+                        .x(deck.line.x)
+                        .y(Deck::top_of(below, look.px(BODY)))
+                        .into(),
+                );
+            }
+        }
+        None => {
+            let name = controls::name(&scene, crate::NAME, TITLE, Message::TogglePreferences);
+            head.push(
+                pin(name)
+                    .x(deck.name.x - side)
+                    .y(Deck::top_of(deck.name.y, look.px(TITLE)) - look.px(2.0))
+                    .into(),
+            );
+            head.push(
+                pin(container(line).width(width))
+                    .x(deck.line.x)
+                    .y(Deck::top_of(deck.line.y, look.px(BODY)))
+                    .into(),
+            );
+        }
+    }
+    if let Some(baseline) = deck.search {
+        let search = search(app, &scene);
+        let place = container(search).align_right(deck.right + look.px(4.0));
+        head.push(
+            pin(place)
+                .y(Deck::top_of(baseline, look.px(BODY)) - look.px(4.0))
+                .into(),
+        );
+    }
+    head
+}
+
+/// F5: every address again. It cannot be pressed while it runs.
+fn search<'a>(app: &App, look: &Look) -> Press<'a, Message> {
+    let is_busy = app.state.search != Search::Idle;
+    let word = if is_busy {
+        "search_busy"
+    } else {
+        "search_word"
+    };
+    let message = (!is_busy).then_some(Message::Search);
+    action(look, Icon::Again, t(word), None, message)
+}
+
+/// The words in the ring of light on the ground.
+fn ring_words(app: &App) -> (Vec<String>, Icon) {
+    if app.is_dragging() {
+        return (vec![t("ring_later").to_string()], Icon::Drop);
+    }
+    if app.drops_on == DropsOn::Nothing {
+        let key = crate::i18n::keys("Ctrl+V");
+        let then = t_with("ring_paste_then", &[("key", key)]);
+        return (vec![t("ring_paste").to_string(), then], Icon::Paste);
+    }
+    (vec![t("ring_drop").to_string()], Icon::Drop)
+}
+
+/// The ring of light on the ground: what to do with files, and a way to pick
+/// them.
+pub fn ring<'a>(app: &App, look: &Look, deck: &Deck, scene: Scene) -> Option<Element<'a, Message>> {
+    let middle = deck.ring(scene)?;
+    let area = iced::Rectangle::new(
+        Point::new(middle.x - look.px(126.0), middle.y - look.px(38.0)),
+        Size::new(look.px(252.0), look.px(76.0)),
+    );
+    if super::cards::place(app, deck).is_some_and(|card| card.intersects(&area)) {
+        return None;
+    }
+    let look = look.on_scene();
+    let (lines, icon) = ring_words(app);
+    let ink = look.heading;
+    let line = |content: String| {
+        text(content)
+            .size(look.px(BODY).round())
+            .font(look.typo.medium)
+            .color(ink)
+            .wrapping(text::Wrapping::None)
+    };
+    let drawing = |size: f32| icons::element(icon, look.px(size), look.lamp_text(), look.px(1.6));
+    let mut lines = lines.into_iter();
+    let first = line(lines.next().unwrap_or_default());
+    let content: Element<'a, Message> = match lines.next() {
+        Some(second) => column![
+            first,
+            row![drawing(22.0), line(second)]
+                .spacing(look.px(8.0))
+                .align_y(Vertical::Center)
+        ]
+        .align_x(Horizontal::Center)
+        .into(),
+        None => column![first, drawing(20.0)]
+            .align_x(Horizontal::Center)
+            .spacing(look.px(2.0))
+            .into(),
+    };
+    let size = Size::new(look.px(252.0), look.px(76.0));
+    let focus = look;
+    let press = Press::new(content, move |frame, status| {
+        if status.hover > 0.0 || status.pressed {
+            let strength = if status.pressed {
+                0.24
+            } else {
+                0.1 * status.hover
+            };
+            let middle = Point::new(frame.width() / 2.0, frame.height() / 2.0);
+            let glow = iced::Color {
+                a: strength,
+                ..focus.lamp
+            };
+            let half = Size::new(frame.width() / 2.0, frame.height() / 2.0);
+            crate::ui::scene::calm(frame, glow, middle, half, 0.6);
+        }
+        if status.focused {
+            let ring = iced::widget::canvas::Path::rounded_rectangle(
+                Point::new(1.0, 1.0),
+                Size::new(frame.width() - 2.0, frame.height() - 2.0),
+                iced::border::radius(frame.height() / 2.0),
+            );
+            frame.stroke(
+                &ring,
+                iced::widget::canvas::Stroke::default()
+                    .with_color(focus.ring())
+                    .with_width(2.0),
+            );
+        }
+    })
+    .id(RING)
+    .on_press(Message::PickFiles)
+    .width(size.width)
+    .height(size.height);
     Some(
-        pin(links(look, plan, "search_others"))
-            .x(plan.margin)
-            .y(y)
+        pin(press)
+            .x(middle.x - 6.0 - size.width / 2.0)
+            .y(middle.y + look.px(6.0) - size.height / 2.0)
             .into(),
     )
+}
+
+/// How many parcels wait for their device, and the card of the first one.
+fn waiting_parcels(app: &App) -> Option<(u64, Message)> {
+    let mut waiting = app
+        .state
+        .transfers
+        .iter()
+        .filter(|one| one.wait().is_some());
+    let first = waiting.next()?;
+    let count = 1 + waiting.count() as u64;
+    let open = Message::Open(Panel::Device(first.peer.fingerprint.clone()));
+    Some((count, open))
+}
+
+/// The ways to add files on the left, what waits and the search on the right,
+/// each a drawing, a word and its key.
+type Item = (Icon, String, Option<&'static str>, Option<Message>);
+
+fn footer_items(app: &App) -> (Vec<Item>, Vec<(Item, &'static str)>) {
+    let word = |key| t(key).to_string();
+    let paste = Some(crate::i18n::keys("Ctrl+V"));
+    let left = vec![
+        (
+            Icon::File,
+            word("arm_files"),
+            None,
+            Some(Message::PickFiles),
+        ),
+        (
+            Icon::Folder,
+            word("arm_folder"),
+            None,
+            Some(Message::PickFolders),
+        ),
+        (
+            Icon::Text,
+            word("arm_text"),
+            None,
+            Some(Message::Open(Panel::Write(None))),
+        ),
+        (Icon::Paste, word("arm_paste"), paste, Some(Message::Paste)),
+    ];
+    let mut right = Vec::new();
+    if let Some((count, open)) = waiting_parcels(app) {
+        let words = t_with("waiting_count", &[("count", &count.to_string())]);
+        right.push(((Icon::Crate, words, None, Some(open)), WAITING));
+    }
+    // It cannot be pressed while it runs.
+    let is_busy = app.state.search != Search::Idle;
+    let search = word(if is_busy {
+        "search_busy"
+    } else {
+        "search_word"
+    });
+    let message = (!is_busy).then_some(Message::Search);
+    right.push(((Icon::Again, search, Some("F5"), message), ""));
+    (left, right)
+}
+
+/// How the footer fits the row of a wide window: with its keys, and on one
+/// line. The small window has the four ways alone, spread on its row.
+pub fn footer_fits(app: &App, look: &Look, deck: &Deck) -> (bool, bool) {
+    if deck.small {
+        return (false, false);
+    }
+    let (left, right) = footer_items(app);
+    let size = look.px(BODY).round();
+    let wide = |word: &str, font| crate::ui::fit::measure(word, font, size, f32::MAX).width;
+    let width = |keys: bool| -> f32 {
+        let one = |word: &str, key: Option<&str>| {
+            look.px(24.0 + 10.0 + 8.0)
+                + wide(word, look.typo.medium)
+                + key
+                    .filter(|_| keys)
+                    .map_or(0.0, |key| look.px(10.0) + wide(key, look.typo.regular))
+        };
+        let items = left.iter().map(|(_, word, key, _)| one(word, *key));
+        let items = items.chain(right.iter().map(|((_, word, key, _), _)| one(word, *key)));
+        let count = left.len() + right.len();
+        items.sum::<f32>() + deck.words_gap() * (count - 1) as f32
+    };
+    let row = deck.right - deck.left;
+    if width(true) <= row {
+        (true, false)
+    } else {
+        (false, width(false) > row)
+    }
+}
+
+/// The footer: the ways to add files, what waits and the search.
+pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
+    let scene = look.on_scene();
+    let (keys, two) = footer_fits(app, look, deck);
+    let (left, right) = footer_items(app);
+    let gap = deck.words_gap();
+    let spread = |row: iced::widget::Row<'a, Message>, index: usize| {
+        if index == 0 {
+            row
+        } else if deck.small {
+            row.push(space().width(Length::Fill))
+        } else {
+            row.push(space().width(gap))
+        }
+    };
+    let mut first = row![].align_y(Vertical::Center);
+    for (index, (icon, word, key, message)) in left.into_iter().enumerate() {
+        first = spread(first, index);
+        first = first.push(action(&scene, icon, &word, key.filter(|_| keys), message));
+    }
+    let mut second = row![].align_y(Vertical::Center);
+    if !deck.small {
+        for (index, ((icon, word, key, message), id)) in right.into_iter().enumerate() {
+            second = spread(second, index);
+            let press = action(&scene, icon, &word, key.filter(|_| keys), message);
+            second = second.push(if id.is_empty() { press } else { press.id(id) });
+        }
+    }
+    let side = look.px(4.0);
+    let width = deck.right - deck.left + 2.0 * side;
+    let bar: Element<'a, Message> = if two {
+        column![
+            container(first).width(Length::Fill),
+            container(second).align_right(Length::Fill),
+        ]
+        .spacing(deck.footer_line() - look.px(BODY) * 1.3 - look.px(8.0))
+        .into()
+    } else {
+        row![first, space().width(Length::Fill), second]
+            .align_y(Vertical::Center)
+            .into()
+    };
+    let top = Deck::top_of(deck.footer, look.px(BODY)) - look.px(4.0);
+    let top = if two { top - deck.footer_line() } else { top };
+    pin(container(bar).width(width))
+        .x(deck.left - side)
+        .y(top)
+        .into()
+}
+
+/// The help when nobody was ever found, in the place of the plates.
+pub fn empty<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>> {
+    let scene = look.on_scene();
+    let state = &app.state;
+    let width = (deck.right - deck.left).min(look.px(432.0));
+    let is_closed = state.firewall.is_some() && !state.was_ever_reached();
+    let mut steps: Vec<(String, Option<Message>)> = vec![(t("step_open").to_string(), None)];
+    if is_closed {
+        steps.push((
+            t("step_firewall").to_string(),
+            Some(Message::Open(Panel::Firewall)),
+        ));
+    }
+    let side_of_steps = look.px(4.0);
+    let numbered = steps.into_iter().enumerate().map(|(index, (step, link))| {
+        let number = text((index + 1).to_string())
+            .size(look.px(MID).round())
+            .font(look.typo.medium)
+            .color(scene.lamp_text());
+        let words = column![words(&scene, step, BODY, scene.heading).width(Length::Fill)]
+            .push(link.map(|message| lamp_link(&scene, t("see_how"), message)));
+        row![container(number).width(look.px(28.0)), words]
+            .padding(Padding::ZERO.left(side_of_steps))
+            .into()
+    });
+    let steps = Column::with_children(numbered)
+        .spacing(look.px(14.0))
+        .width(width);
+    let margin = crate::ui::plate::MARGIN;
+    let buttons = row![
+        button(
+            &scene,
+            t("search_more"),
+            true,
+            Some(Message::Search),
+            look.px(208.0) - 2.0 * margin
+        ),
+        button(
+            &scene,
+            t("add_address"),
+            false,
+            Some(Message::Open(Panel::Address)),
+            look.px(208.0) - 2.0 * margin
+        )
+        .id(super::plates::ADD),
+    ]
+    .spacing(look.px(16.0) - 2.0 * margin)
+    .wrap()
+    .vertical_spacing(look.px(12.0) - 2.0 * margin);
+    let side = look.px(4.0);
+    let report = lamp_link(&scene, t("report_write"), Message::Open(Panel::Report));
+    // From the bottom, so that longer words push the steps up and never cover
+    // the buttons.
+    let block = column![
+        steps,
+        container(buttons).padding(
+            Padding::ZERO
+                .left(side - margin)
+                .top(look.px(36.0) - margin)
+        ),
+        container(report).padding(Padding::ZERO.top(look.px(27.0) - margin)),
+    ]
+    .width(width + 2.0 * side);
+    let below = deck.window.height - (deck.footer + 0.29 * look.px(BODY) + look.px(4.0));
+    // Under the headline, which can take two lines with large letters. Too
+    // low a window scrolls the help.
+    let size = look.px(HEAD).round();
+    let title = crate::ui::fit::measure(
+        t("nobody_title"),
+        look.light(false),
+        size,
+        deck.right - deck.headline.x,
+    );
+    let top = Deck::top_of(deck.headline.y, look.px(HEAD)) + title.height + look.px(12.0);
+    let room = (deck.window.height - below - top).max(look.px(60.0));
+    let block = container(controls::scroll(&scene, block).height(Length::Shrink)).max_height(room);
+    vec![
+        container(block)
+            .padding(Padding::ZERO.left(deck.left - side).bottom(below.max(0.0)))
+            .align_bottom(Length::Fill)
+            .into(),
+    ]
 }
 
 #[cfg(test)]

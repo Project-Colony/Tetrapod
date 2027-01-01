@@ -150,7 +150,7 @@ pub fn guide<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .column()
         .spacing(look.px(7.0))
         .push(desk.head(&header::nobody(desk.app), Message::ClosePanel))
-        .push(header::guide(desk.app, look, &desk.plan, desk.width));
+        .push(header::guide(desk.app, look, desk.width));
     Sheet {
         foot: None,
         content,

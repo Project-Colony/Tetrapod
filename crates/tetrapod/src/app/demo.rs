@@ -19,7 +19,10 @@ pub fn with_globals<T>(test: impl FnOnce() -> T) -> T {
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     FONTS.call_once(|| {
         let mut fonts = font_system().write().unwrap();
-        for font in colony_ui::fonts::BYTES {
+        for font in colony_ui::fonts::BYTES
+            .into_iter()
+            .chain(crate::ui::look::LIGHT_FONTS)
+        {
             fonts.load_font(Cow::Borrowed(font));
         }
     });

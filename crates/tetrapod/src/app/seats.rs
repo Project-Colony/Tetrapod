@@ -1,10 +1,10 @@
-//! Who sits where on the radar. A device keeps its seat for good, so that the
-//! hand finds it again: the engine writes it down for those it keeps.
+//! Who sits on which plate. A device keeps its seat for good, so that the hand
+//! finds it again: the engine writes it down for those it keeps.
 
 use crate::engine::Fingerprint;
 use crate::engine::state::{Standing, State};
 
-/// Something with a place on the radar.
+/// Something with a plate of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spot {
     Device(Fingerprint),
@@ -95,6 +95,11 @@ impl Seats {
             .collect()
     }
 
+    /// How many have a seat.
+    pub fn len(&self) -> usize {
+        self.taken().count()
+    }
+
     fn is_free(&self, seat: usize) -> bool {
         self.0.get(seat).is_none_or(Option::is_none)
     }
@@ -107,8 +112,17 @@ impl Seats {
     /// Who is on each of the `room` seats that the window has. When there are
     /// too many, the strangers are counted together on one of them.
     pub fn seated(&self, room: usize) -> Vec<(usize, Spot)> {
+        self.seat(room, self.len() > room)
+    }
+
+    /// The same with one seat more for the others, when they are more than
+    /// `room`: each of the `room` seats keeps a device.
+    pub fn with_more(&self, room: usize) -> Vec<(usize, Spot)> {
+        self.seat(room + 1, self.len() > room)
+    }
+
+    fn seat(&self, room: usize, is_crowded: bool) -> Vec<(usize, Spot)> {
         let mut guests: Vec<(usize, &Guest)> = self.taken().collect();
-        let is_crowded = guests.len() > room;
         let all = guests.len();
         if is_crowded {
             let Some(own) = room.checked_sub(1) else {
@@ -208,6 +222,31 @@ mod tests {
         assert_eq!(seats.seated(2), [(0, Spot::Others(4)), (1, spot(1))]);
         assert_eq!(seats.seated(1), [(0, Spot::Others(5))]);
         assert_eq!(seats.seated(0), []);
+    }
+
+    #[test]
+    fn the_plates_of_a_row_keep_a_device_each_and_the_others_go_at_the_end() {
+        let mut seats = Seats::default();
+        seats.follow(&state(&[3, 1, 5, 6, 2]));
+        assert_eq!(seats.len(), 5);
+        // Two plates and "+N": the known ones first, then a stranger.
+        let row = seats.with_more(2);
+        let devices: Vec<_> = row
+            .iter()
+            .filter(|(_, spot)| !matches!(spot, Spot::Others(_)))
+            .collect();
+        assert_eq!(devices.len(), 2, "{row:?}");
+        assert!(
+            row.contains(&(1, spot(1))) && row.iter().any(|(_, spot)| *spot == Spot::Others(3))
+        );
+        // One too many is no crowd for `seated`, it is one for the row: the
+        // strangers go together behind "+N", as on any crowded row.
+        assert_eq!(seats.seated(5).len(), 5);
+        let row = seats.with_more(4);
+        let has = |wanted: Spot| row.iter().any(|(_, spot)| *spot == wanted);
+        assert!(has(spot(1)) && has(spot(2)), "{row:?}");
+        assert!(has(Spot::Others(3)), "{row:?}");
+        assert_eq!(seats.with_more(5).len(), 5, "all of them fit");
     }
 
     #[test]

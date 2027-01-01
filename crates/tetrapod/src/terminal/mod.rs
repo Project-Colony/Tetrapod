@@ -273,7 +273,7 @@ impl Errand {
             }
             _ => {}
         }
-        if let Some(now) = screens::devices::progress(transfer) {
+        if let Some(now) = screens::plates::progress(transfer) {
             let text = wording::about(&transfer.peer.name, &now.text);
             if self.told != text {
                 self.line.say(text.clone());

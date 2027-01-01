@@ -1,4 +1,5 @@
-//! The card in the corner of the radar, one file per family of cards.
+//! The card in the corner of the window, one file per family of cards. It is a
+//! metal plate like the devices.
 
 mod arrived;
 mod confirm;
@@ -12,17 +13,20 @@ mod waiting;
 mod write;
 
 pub use device::forget_label;
+#[cfg(test)]
+pub use parcel::item_control;
 pub use reach::{no_rules, undo_desc};
 pub use request::{impostor_warning, is_warned};
 
 use crate::app::{App, CARD, Card, Message, Panel};
 use crate::engine::state::{Direction, Transfer};
 use crate::i18n::{t, t_with};
+use crate::ui::Look;
 use crate::ui::arrive::Arrive;
 use crate::ui::controls::{self, bold, cross, plain, scroll, title, words};
+use crate::ui::deck::Deck;
 use crate::ui::fit::measure;
 use crate::ui::press::Press;
-use crate::ui::{Look, Plan};
 use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::{Column, Row, column, container, opaque, row, sensor, space};
@@ -50,16 +54,13 @@ struct Desk<'a> {
     width: f32,
     /// The most a list can take.
     list: f32,
-    plan: Plan,
 }
 
 /// Whether the card has a list or a long text.
-fn is_wide(app: &App, plan: &Plan, card: Card<'_>) -> bool {
+pub fn is_wide(app: &App, card: Card<'_>) -> bool {
     match card {
         Card::Request(request) => app.answer.details || request::is_long(request),
         Card::Result(transfer) => !transfer.failures.is_empty(),
-        // Beside its items, which move away from no one.
-        Card::Panel(Panel::Parcel) => parcel::has_list(app, plan),
         Card::Panel(Panel::Quit | Panel::Confirm(_))
         | Card::Pin(_)
         | Card::Outdated(_)
@@ -68,20 +69,11 @@ fn is_wide(app: &App, plan: &Plan, card: Card<'_>) -> bool {
     }
 }
 
-/// Whether the card would cover devices.
-pub fn needs_room(app: &App) -> bool {
-    let has_devices = !app.state.devices.is_empty() || !app.state.unencrypted.is_empty();
-    let cards = app.cards();
-    let plan = Plan::new(app.size, &Look::current(app.size));
-    let is_wide = |first: &Card<'_>| is_wide(app, &plan, *first);
-    has_devices && cards.first().is_some_and(is_wide)
-}
-
 /// Where the card is, once it was drawn.
-pub fn place(app: &App, plan: &Plan) -> Option<Rectangle> {
+pub fn place(app: &App, deck: &Deck) -> Option<Rectangle> {
     app.cards().first()?;
     let size = app.card_size?;
-    let (right, bottom) = plan.card_margins();
+    let (right, bottom) = deck.card_margins();
     let corner = Point::new(
         app.size.width - right - size.width,
         app.size.height - bottom - size.height,
@@ -89,12 +81,12 @@ pub fn place(app: &App, plan: &Plan) -> Option<Rectangle> {
     Some(Rectangle::new(corner, size))
 }
 
-pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Message>> {
+pub fn view<'a>(app: &'a App, look: &Look, deck: &Deck) -> Option<Element<'a, Message>> {
     let cards = app.cards();
     let first = *cards.first()?;
-    let is_wide = is_wide(app, plan, first);
-    let width = plan.card_width(is_wide);
-    let (right, bottom) = plan.card_margins();
+    let is_wide = is_wide(app, first);
+    let width = deck.card_width(is_wide);
+    let (right, bottom) = deck.card_margins();
     // A list takes what the rest of the card, the longest one, leaves in the
     // window.
     let rest = match first {
@@ -102,19 +94,14 @@ pub fn view<'a>(app: &'a App, look: &Look, plan: &Plan) -> Option<Element<'a, Me
         Card::Result(_) => 260.0,
         _ => 220.0,
     };
-    let above = if plan.narrow {
-        plan.name_height(look)
-    } else {
-        14.0
-    };
+    let above = if deck.small { deck.name_height() } else { 14.0 };
     let most = app.size.height - bottom - above;
     let room = most - look.px(rest);
     let desk = Desk {
         app,
-        look: look.over(look.body),
+        look: crate::ui::plate::on(look),
         width: width - 2.0 * look.px(SIDE),
         list: room.min(app.size.height * 0.45).max(look.px(60.0)),
-        plan: *plan,
     };
     let sheet = match first {
         Card::Request(request) => request::view(&desk, request),

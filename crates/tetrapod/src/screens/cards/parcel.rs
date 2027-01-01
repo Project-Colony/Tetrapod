@@ -1,14 +1,11 @@
-//! What is ready to go. Its items are around the centre of the radar; the card
-//! has the total, what deserves a look before it leaves, and the list for those
-//! who prefer one or have a small window.
+//! What is ready to go: the total, what deserves a look before it leaves, the
+//! list of the items and the ways to add more. The headline opens it.
 
 use super::{Desk, Sheet};
-use crate::app::{App, CARD, DropsOn, Message, Panel};
+use crate::app::{CARD, DropsOn, Message, Panel};
 use crate::engine::bulk::Weight;
 use crate::engine::state::{Fate, Item};
 use crate::i18n::{t, t_with};
-use crate::screens::devices;
-use crate::ui::Plan;
 use crate::ui::controls::{cross, link, one_line, outline, tick, words};
 use crate::wording;
 use iced::alignment::Vertical;
@@ -17,17 +14,10 @@ use iced::{Element, Length, Padding};
 
 const MOST_LINES: usize = 200;
 
-/// Whether the card has the list of the items: when the user asked for it, or the
-/// radar has no room for them.
-pub fn has_list(app: &App, plan: &Plan) -> bool {
-    app.is_listed || devices::petals(app, plan).is_none()
-}
-
 pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let look = &desk.look;
     let app = desk.app;
     let parcel = &app.state.parcel;
-    let has_petals = devices::petals(app, &desk.plan).is_some();
     let mut content = desk
         .column()
         .push(desk.head(t("parcel_title"), Message::ClosePanel));
@@ -46,37 +36,15 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
             }
         };
         let total = t_with(key, &[("files", &files), ("size", &size)]);
-        let is_listed = has_list(app, &desk.plan);
-        // The list says it beside each folder.
-        let left_out = parcel.items.iter().map(|item| item.left_out.len() as u64);
-        let left_out: u64 = left_out.sum();
-        let left_out = (!is_listed && left_out > 0)
-            .then(|| words(look, wording::left_out(left_out), 12.0, look.warning));
-        let toggle = has_petals.then(|| {
-            let key = if app.is_listed {
-                "list_hide"
-            } else {
-                "list_show"
-            };
-            link(look, t(key), Message::ToggleList)
-        });
+        // The list says beside each folder what it leaves out.
         content = content
             .push(desk.below(total))
-            .push(left_out)
             .push(secrets(desk))
             .extend(parcel.bulk().iter().map(|weight| bulk(desk, weight)))
-            .push(is_listed.then(|| list(desk)))
-            .push(
-                row![]
-                    .push(toggle)
-                    .push(link(look, t("parcel_clear"), Message::EmptyParcel))
-                    .spacing(look.px(14.0))
-                    .wrap()
-                    .vertical_spacing(0.0),
-            );
+            .push(list(desk))
+            .push(link(look, t("parcel_clear"), Message::EmptyParcel));
     }
-    // The four arms do the same, in sight as long as the parcel is open there.
-    let add = (!has_petals).then(|| ways_to_add(desk));
+    let add = Some(ways_to_add(desk));
     let no_drop = (app.drops_on == DropsOn::Nothing).then(|| desk.below(t("no_drop")));
     Sheet {
         foot: None,
@@ -139,6 +107,11 @@ fn ways_to_add<'a>(desk: &Desk<'a>) -> Element<'a, Message> {
         .into()
 }
 
+/// The button that takes an item out of the parcel, for the keyboard.
+pub fn item_control(item: u64) -> String {
+    format!("item-{item}")
+}
+
 fn line<'a>(desk: &Desk<'a>, item: &'a Item) -> Element<'a, Message> {
     let look = &desk.look;
     let room = desk.width - look.px(24.0 + 14.0);
@@ -162,7 +135,7 @@ fn line<'a>(desk: &Desk<'a>, item: &'a Item) -> Element<'a, Message> {
         ]
         .push(left_out)
         .width(Length::Fill),
-        cross(look, Message::RemoveItem(item.id)),
+        cross(look, Message::RemoveItem(item.id)).id(item_control(item.id)),
     ]
     .spacing(look.px(6.0))
     .padding(Padding::from([look.px(3.0), 0.0]))

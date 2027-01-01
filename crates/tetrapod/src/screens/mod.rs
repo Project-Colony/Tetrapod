@@ -2,44 +2,41 @@
 //! anything.
 
 pub mod cards;
-pub mod devices;
 pub mod header;
+pub mod plates;
 pub mod preferences;
 
 use crate::NAME;
 use crate::app::{App, Message, Notice, Undo};
+use crate::ui::Look;
 use crate::ui::controls::{self, words};
-use crate::ui::{Look, Plan};
+use crate::ui::deck::TITLE;
+use crate::ui::icons::Icon;
+use crate::ui::scene::{self, Ground, Print};
 use iced::alignment::Vertical;
-use iced::widget::{canvas, container, pin, row, stack};
+use iced::widget::{canvas, container, row, stack};
 use iced::{Element, Length, Padding, border};
+use tetrapod_scene::Scene;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let look = Look::current(app.size);
     let page = if app.page.open {
         preferences::view(app, &look)
     } else {
-        radar(app, &look)
+        home(app, &look)
     };
     let notice = app.notice.as_ref().map(|notice| {
-        let plan = Plan::new(app.size, &look);
-        // On the radar, between the first lines and the devices. Where these
-        // lines take the whole width, and in Preferences, at the bottom.
-        let is_above = !app.page.open && !plan.narrow;
-        let aside = plan.margin + plan.words.width + 8.0;
-        let width = if is_above {
-            app.size.width - 2.0 * aside
-        } else {
-            app.size.width - 28.0
-        };
-        let message = container(message(&look, notice, width))
-            // Two lines leave the circle that adds a device alone.
-            .padding(Padding::new(14.0).top(8.0))
-            .center_x(Length::Fill);
+        // Over the scene, under the head; at the bottom of Preferences.
+        let is_above = !app.page.open;
+        let width = app.size.width - 28.0;
+        let message = container(message(&look, notice, width)).center_x(Length::Fill);
         if is_above {
-            message.align_top(Length::Fill)
+            let top = plates::layout(app, &look).deck.room.y;
+            message
+                .padding(Padding::ZERO.top(top))
+                .align_top(Length::Fill)
         } else {
-            message.align_bottom(Length::Fill)
+            message.padding(14.0).align_bottom(Length::Fill)
         }
     });
     // The same boxes with and without a message, so that the page keeps what
@@ -47,51 +44,101 @@ pub fn view(app: &App) -> Element<'_, Message> {
     stack![page].push(notice).into()
 }
 
-fn name<'a>(app: &App, look: &Look) -> Element<'a, Message> {
-    controls::name(look, NAME, app.page.open, Message::TogglePreferences).into()
+fn name<'a>(_app: &App, look: &Look) -> Element<'a, Message> {
+    controls::name(look, NAME, TITLE, Message::TogglePreferences).into()
 }
 
-/// Where everything on the radar is now.
-pub fn plan(app: &App, look: &Look) -> Plan {
-    // Quick at the end, as things that stop by themselves are.
-    let eased = |part: f32| 1.0 - (1.0 - part).powi(3);
-    Plan::new(app.size, look)
-        .making_room(eased(app.aside))
-        .blooming(eased(app.bloom))
-}
-
-fn radar<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
-    let plan = plan(app, look);
-    let sky = canvas(devices::sky(app, look, &plan))
-        .width(Length::Fill)
-        .height(Length::Fill);
-    // In the order of the keyboard. The names of the devices are read before
-    // the card, which covers them in a small window.
-    let mut layers = stack![sky];
-    let zoom = if plan.narrow {
-        0.7
+/// Which picture lies under the window: the ramp down as soon as there are
+/// files, or files held over the window.
+pub fn scene_of(app: &App) -> Scene {
+    if app.is_dragging() || !app.state.parcel.items.is_empty() {
+        Scene::Ramp
     } else {
-        plan.scale.min(1.5)
-    };
-    let top = (26.0 * zoom).min(26.0 * look.typo.scale);
-    layers = layers.push(pin(name(app, look)).x(plan.margin).y(top - look.px(4.0)));
-    layers = layers.push(
-        pin(header::lines(app, look, &plan))
-            .x(plan.margin)
-            .y(top + look.px(34.0)),
-    );
-    for control in devices::controls(app, look, &plan) {
-        layers = layers.push(control);
+        Scene::Home
     }
-    layers
-        .push(header::footer(app, look, &plan))
-        .push(cards::view(app, look, &plan))
-        .into()
+}
+
+/// The user's files on the ground of the ramp.
+fn prints(app: &App, deck: &crate::ui::deck::Deck, scene: Scene) -> Vec<Print> {
+    if scene != Scene::Ramp {
+        return Vec::new();
+    }
+    let places = scene::prints(deck, scene);
+    let items = app.state.parcel.items.iter();
+    items
+        .zip(places)
+        .map(|(item, (centre, size, turn))| Print {
+            centre,
+            size,
+            turn,
+            picture: app.thumbs.of(item),
+            icon: kind_icon(item),
+        })
+        .collect()
+}
+
+/// The drawing of a file's kind, for a file whose picture is not shown.
+fn kind_icon(item: &crate::engine::state::Item) -> Icon {
+    if item.folder {
+        return Icon::Folder;
+    }
+    let extension = item.path.extension().and_then(|it| it.to_str());
+    match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "avif") => Icon::Photo,
+        Some("mp4" | "mov" | "mkv" | "webm" | "avi") => Icon::Film,
+        Some("zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst") => Icon::Zip,
+        _ => Icon::File,
+    }
+}
+
+fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
+    let row = plates::layout(app, look);
+    let deck = &row.deck;
+    let scene = scene_of(app);
+    let empty = plates::is_empty(app);
+    let mut layers = stack![scene::still(look, deck, scene, app.scale())];
+    for veil in scene::veils(look, deck, header::kind(app), empty) {
+        layers = layers.push(veil);
+    }
+    let held = match app.held_over() {
+        Some(plates::Under::Spot(spot)) if app.is_dragging() => Some(spot),
+        _ => None,
+    };
+    let shadows = deck
+        .plates
+        .iter()
+        .zip(&row.spots)
+        .map(|(plate, spot)| (*plate, held.as_ref() == Some(spot)));
+    let ring = if empty { None } else { deck.ring(scene) };
+    let ground = Ground {
+        look: *look,
+        plates: shadows.chain(deck.last.map(|last| (last, false))).collect(),
+        ring,
+        head: scene::head_calm(deck),
+        prints: prints(app, deck, scene),
+    };
+    layers = layers.push(canvas(ground).width(Length::Fill).height(Length::Fill));
+    // In the order of the keyboard.
+    for head in header::head(app, look, deck) {
+        layers = layers.push(head);
+    }
+    if empty {
+        for part in header::empty(app, look, deck) {
+            layers = layers.push(part);
+        }
+    } else {
+        for plate in plates::view(app, look, &row) {
+            layers = layers.push(plate);
+        }
+        layers = layers.push(header::ring(app, look, deck, scene));
+        layers = layers.push(header::footer(app, look, deck));
+    }
+    layers.push(cards::view(app, look, deck)).into()
 }
 
 /// A message over the window.
 fn message<'a>(look: &Look, notice: &Notice, width: f32) -> Element<'a, Message> {
-    let over = look.over(look.body);
+    let over = crate::ui::plate::on(look);
     let look = *look;
     let edge = if notice.is_error {
         look.error

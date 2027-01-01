@@ -6,7 +6,7 @@ use crate::app::{CARD, Message, Panel, Spot, Trust};
 use crate::engine::state::{Device, Fate, Phase, Standing, Transfer};
 use crate::engine::{Accept, Fingerprint, USUAL_PORT};
 use crate::i18n::{t, t_with};
-use crate::screens::devices::{caption, color, portrait, progress};
+use crate::screens::plates::{caption, color, portrait, progress};
 use crate::ui::Look;
 use crate::ui::controls::{line, link, one_line, outline, pill, title, words};
 use crate::ui::shapes::Portrait;

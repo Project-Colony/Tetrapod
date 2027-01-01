@@ -41,7 +41,12 @@ impl App {
             return Task::none();
         }
         match event {
-            window::Event::Opened { size, .. } | window::Event::Resized(size) => self.size = size,
+            window::Event::Opened { size, .. } => {
+                self.size = size;
+                return window::scale_factor(id).map(Message::Scale);
+            }
+            window::Event::Resized(size) => self.size = size,
+            window::Event::Rescaled(scale) => self.scale = Some(scale),
             window::Event::Focused => self.focused = true,
             window::Event::Unfocused => {
                 self.focused = false;

@@ -18,12 +18,12 @@ use crate::engine::state::{
 use crate::engine::{Accept, Command, Door, Engine, Event, Failure, Post, Update, Yes};
 use crate::i18n::{Locale, set_locale, t};
 use crate::preferences::{self, OnClose};
-use crate::screens::devices::{self, Under};
+use crate::screens::plates::{self, Under};
 use colony_ui::preferences::Change;
 use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::text_editor;
-use iced::{Point, Size, Vector};
+use iced::{Point, Size};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -194,7 +194,7 @@ fn a_card_opened_over_a_request_never_answers_it() {
         let mut state = loaded();
         state.request = Some(demo::request());
         let mut bench = Bench::new(state.clone());
-        bench.driver.click_on("here");
+        bench.driver.click_on(crate::screens::header::HEADLINE);
         bench.driver.focus(super::CARD);
         assert!(matches!(
             bench.app().cards()[..],
@@ -206,7 +206,7 @@ fn a_card_opened_over_a_request_never_answers_it() {
         // Escape shows it again, and so does another request.
         bench.named(Named::Escape, Modifiers::empty());
         assert!(matches!(bench.app().cards()[..], [Card::Request(_)]));
-        bench.driver.click_on("here");
+        bench.driver.click_on(crate::screens::header::HEADLINE);
         state.request = Some(Request {
             id: 21,
             ..demo::request()
@@ -347,7 +347,7 @@ fn only_what_went_through_is_told_as_sent() {
             let [Order::Show(notice)] = &bench.told()[..] else {
                 panic!("one notification")
             };
-            let caption = crate::screens::devices::progress(&transfer);
+            let caption = crate::screens::plates::progress(&transfer);
             (notice.title.clone(), caption.unwrap().text)
         };
         assert_eq!(
@@ -621,35 +621,42 @@ fn a_device_under_the_pointer_says_what_a_press_does() {
 }
 
 #[test]
-fn the_radar_makes_room_for_a_wide_card() {
+fn a_card_leaves_every_plate_where_it_was() {
     with_globals(|| {
         let mut bench = Bench::new(loaded());
-        let phone = control(&Spot::Device(fingerprint(PHONE)));
-        let before = bench.driver.bounds(&phone).unwrap();
+        let plates =
+            [PHONE, LAPTOP, TABLET].map(|number| control(&Spot::Device(fingerprint(number))));
+        let before: Vec<_> = plates
+            .iter()
+            .map(|plate| bench.driver.bounds(plate))
+            .collect();
+        assert!(before.iter().all(Option::is_some));
         bench.update(Message::Open(Panel::Others));
         bench.driver.wait(0.5);
-        let after = bench.driver.bounds(&phone).unwrap();
-        assert!(after.x + after.width < 804.0, "left of the card: {after:?}");
-
-        // iced gives a frame once more after each message that it brought.
-        bench.update(Message::ClosePanel);
-        let start = std::time::Instant::now();
-        let mut frame = |milliseconds| {
-            let now = start + Duration::from_millis(milliseconds);
-            let frame = iced::window::Event::RedrawRequested(now);
-            bench.driver.act(&[iced::Event::Window(frame)]);
-            bench.driver.app.aside
-        };
-        let (first, second) = (frame(0), frame(20));
-        assert!(second < first && frame(20) == second, "one step for each");
-        bench.driver.wait(0.5);
-        assert_eq!(bench.driver.bounds(&phone), Some(before));
+        let look = crate::ui::Look::current(bench.app().size);
+        let deck = plates::layout(bench.app(), &look).deck;
+        let card = crate::screens::cards::place(bench.app(), &deck).expect("the card is drawn");
+        // Above the plates, which the hand finds where they were.
+        let after: Vec<_> = plates
+            .iter()
+            .map(|plate| bench.driver.bounds(plate))
+            .collect();
+        assert_eq!(after, before);
+        let top = before
+            .iter()
+            .flatten()
+            .map(|plate| plate.y)
+            .fold(f32::MAX, f32::min);
+        assert!(card.y + card.height <= top, "{card:?} above {top}");
+        assert!(bench.driver.bounds(plates::ADD).is_some());
     });
 }
 
 #[test]
 fn no_caption_of_the_design_is_cut() {
-    use crate::ui::{Look, Plan};
+    use crate::ui::Look;
+    use crate::ui::deck::{BODY, Deck, MID};
+    use crate::ui::fit::measure;
     with_globals(|| {
         let of = |phase, done| Transfer {
             phase,
@@ -693,26 +700,38 @@ fn no_caption_of_the_design_is_cut() {
             let captions: Vec<_> = devices
                 .iter()
                 .chain([&impostor, &away])
-                .map(|device| crate::screens::devices::caption(&app, device))
-                .chain(
-                    transfers
-                        .iter()
-                        .map(|one| crate::screens::devices::progress(one).unwrap()),
-                )
+                .map(|device| plates::caption(&app, device))
+                .chain(transfers.iter().map(|one| plates::progress(one).unwrap()))
                 .collect();
             for (width, height) in [
-                (1160.0, 560.0),
+                (1100.0, 720.0),
                 (1280.0, 720.0),
                 (1920.0, 1080.0),
                 (3440.0, 1440.0),
             ] {
                 let window = iced::Size::new(width, height);
                 let look = Look::current(window);
-                let room = Plan::new(window, &look).name_width() - 2.0 * look.px(2.0);
+                let deck = Deck::new(window, &look);
+                let wide = |text: &str, size: f32| {
+                    measure(text, look.typo.regular, look.px(size).round(), f32::MAX).width
+                };
                 for caption in &captions {
-                    let shown = caption.fit(&look, 12.0, room);
+                    // On the second plate, beside "Téléphone" on the first.
+                    let phone = look.px(20.8);
+                    let laptop = look.px(19.5);
+                    let first =
+                        deck.need(true, wide("Téléphone", 40.0), wide("connu", BODY), phone);
+                    let need = deck.need(
+                        false,
+                        wide("PC portable", MID),
+                        wide(&caption.text, BODY),
+                        laptop,
+                    );
+                    let deck = deck.clone().seat(&[first, need, 0.0], true);
+                    let room = deck.words_in(&deck.plates[1], false, laptop);
+                    let shown = caption.fit(&look, BODY, room);
                     assert_eq!(shown, caption.text, "{width} by {height}");
-                    let size = look.px(12.0).round();
+                    let size = look.px(BODY).round();
                     let line = crate::ui::fit::fit(shown, look.typo.regular, size, room, 1);
                     assert_eq!(line, caption.text, "{width} by {height}");
                 }
@@ -827,10 +846,11 @@ fn every_control_can_be_reached_and_is_pressed_with_enter() {
     with_globals(|| {
         let mut bench = Bench::new(loaded());
         let stops = bench.driver.stops();
-        // The name, the centre and its four arms, three devices and their
-        // names, the circle that adds one, the link that searches again.
-        assert_eq!(stops.len(), 1 + 5 + 3 * 2 + 2);
-        bench.driver.focus(crate::screens::devices::ADD);
+        // The headline of the files in the place of the name (as the design
+        // has it), three plates and their drawings, Ajouter, the ring, the four
+        // ways to add and the search.
+        assert_eq!(stops.len(), 1 + 3 * 2 + 1 + 1 + 4 + 1, "{stops:?}");
+        bench.driver.focus(plates::ADD);
         bench.named(Named::Enter, Modifiers::empty());
         assert_eq!(bench.app().panel, Some(Panel::Address));
         bench.update(Message::ClosePanel);
@@ -839,9 +859,23 @@ fn every_control_can_be_reached_and_is_pressed_with_enter() {
         bench.named(Named::Enter, Modifiers::empty());
         assert_eq!(bench.asked(), [Command::Send(fingerprint(LAPTOP))]);
 
+        // After the plate, its drawing, which opens its card.
         bench.driver.tab();
         bench.named(Named::Space, Modifiers::empty());
         assert_eq!(bench.app().panel, Some(Panel::Device(fingerprint(LAPTOP))));
+        bench.update(Message::ClosePanel);
+
+        // The headline opens the list of the files, the ring picks more.
+        bench.driver.focus(crate::screens::header::HEADLINE);
+        bench.named(Named::Enter, Modifiers::empty());
+        assert_eq!(bench.app().panel, Some(Panel::Parcel));
+        bench.update(Message::ClosePanel);
+        bench.driver.focus(crate::screens::header::RING);
+        bench.named(Named::Enter, Modifiers::empty());
+        assert!(
+            bench.asked().is_empty(),
+            "a picker, which the window asks of the desktop"
+        );
     });
 }
 
@@ -850,11 +884,27 @@ fn a_window_without_room_for_the_devices_still_leads_to_them() {
     with_globals(|| {
         colony_ui::set_font_size(colony_ui::FontSize::Large);
         colony_ui::set_text_size(colony_ui::TextSize::XLarge);
-        let mut bench = Bench::new(loaded());
-        bench.driver.app.size = iced::Size::new(400.0, 700.0);
-        assert_eq!(bench.app().seated(0), []);
-        bench.driver.click_on(crate::screens::header::TO_LIST);
+        let mut state = loaded();
+        state.devices.extend([4, 5, 6].map(demo::device));
+        let mut bench = Bench::new(state);
+        bench.driver.app.size = iced::Size::new(1100.0, 720.0);
+        bench.driver.wait(0.1);
+        let look = crate::ui::Look::current(bench.app().size);
+        let row = plates::layout(bench.app(), &look);
+        assert!(row.others > 0, "more devices than plates");
+        assert_eq!(row.spots.len() + row.others, 6, "none is lost");
+        bench.driver.click_on(&control(&Spot::Others(row.others)));
         assert_eq!(bench.app().panel, Some(Panel::Others));
+        // The digits reach the plates that are there, in their order.
+        bench.update(Message::ClosePanel);
+        let digit = |code| {
+            bench
+                .app()
+                .reached_by(iced::keyboard::key::Physical::Code(code))
+        };
+        assert_eq!(digit(Code::Digit1).as_ref(), row.spots.first());
+        assert_eq!(digit(Code::Digit2).as_ref(), row.spots.get(1));
+        assert_eq!(digit(Code::Digit9), None);
     });
 }
 
@@ -1223,7 +1273,7 @@ fn a_text_too_long_for_the_field_stays_out_of_it() {
         bench.update(Message::Pasted(Copied::Given(given())));
         let written = bench.app().draft.text();
         assert!(written.starts_with(&half) && bench.app().notice.is_none());
-        let centre = bench.middle("here");
+        let centre = Point::new(300.0, 300.0);
         for again in 0..3 {
             match again {
                 0 => bench.update(Message::Pasted(Copied::Given(given()))),
@@ -1260,9 +1310,9 @@ fn a_drop_goes_where_the_user_let_go() {
             [Command::Post(fingerprint(LAPTOP), post(&["/a"]))]
         );
 
-        // The centre, an empty place, and a drop that never moved.
-        let centre = bench.middle("here");
-        for at in [centre, Point::new(560.0, 520.0)] {
+        // The ring on the ground, the sky, and a drop that never moved.
+        let centre = bench.middle(crate::screens::header::RING);
+        for at in [centre, Point::new(560.0, 240.0)] {
             bench.drop(files(&["/a"]), at);
             assert_eq!(bench.asked(), [Command::Add(vec!["/a".into()])]);
         }
@@ -1322,30 +1372,43 @@ fn a_device_that_is_not_known_gets_nothing_from_a_drop_alone() {
 #[test]
 fn the_device_under_the_files_is_the_one_that_gets_them() {
     with_globals(|| {
-        // The radar is from 0.8 to 2 times the one of the design.
         for scale in [0.8, 1.0, 1.4, 2.0] {
             let mut state = demo::calm();
             state.devices.extend([4, 5, 6].map(demo::device));
             let mut app = app(state);
-            app.size = Size::new(1160.0 * scale, 560.0 * scale);
+            app.size = Size::new(1100.0 * scale, 720.0 * scale);
             let mut driver = Driver::new(app);
-            let seated = devices::seated(&driver.app);
-            assert!(seated.len() >= 2, "{scale}");
-            for (_, spot) in seated {
-                let bounds = driver.bounds(&control(&spot)).unwrap();
-                let radius = 34.0 * scale;
-                for (x, y) in [(0.0, 0.0), (0.95, 0.0), (0.0, -0.95), (-0.67, 0.67)] {
-                    let at = bounds.center() + Vector::new(x, y) * radius;
-                    let under = devices::under(&driver.app, at);
+            let look = crate::ui::Look::current(driver.app.size);
+            let row = plates::layout(&driver.app, &look);
+            assert!(row.spots.len() >= 2, "{scale}");
+            for spot in &row.spots {
+                let plate = driver.bounds(&control(spot)).unwrap();
+                // All of it, and a little around, since files are heavier than a
+                // pointer.
+                for (x, y) in [
+                    (0.5, 0.5),
+                    (0.02, 0.02),
+                    (0.98, 0.98),
+                    (0.5, -0.02),
+                    (1.005, 0.5),
+                ] {
+                    let at = Point::new(plate.x + x * plate.width, plate.y + y * plate.height);
+                    let under = plates::under(&driver.app, at);
                     assert_eq!(under, Under::Spot(spot.clone()), "{scale}: {x}, {y}");
                 }
-                // Its name, below.
-                let name = Point::new(bounds.center_x(), bounds.y + bounds.height + 12.0);
-                let under = devices::under(&driver.app, name);
-                assert_eq!(under, Under::Spot(spot.clone()), "{scale}: the name");
             }
-            let here = driver.bounds("here").unwrap().center();
-            assert_eq!(devices::under(&driver.app, here), Under::Nothing);
+            // The gap between two plates is nobody's.
+            let (one, two) = (
+                driver.bounds(&control(&row.spots[0])).unwrap(),
+                driver.bounds(&control(&row.spots[1])).unwrap(),
+            );
+            let between = Point::new(f32::midpoint(one.x + one.width, two.x), one.center_y());
+            if two.x - (one.x + one.width) > 20.0 {
+                assert_eq!(plates::under(&driver.app, between), Under::Nothing);
+            }
+            if let Some(ring) = driver.bounds(crate::screens::header::RING) {
+                assert_eq!(plates::under(&driver.app, ring.center()), Under::Nothing);
+            }
         }
     });
 }
@@ -1353,22 +1416,37 @@ fn the_device_under_the_files_is_the_one_that_gets_them() {
 #[test]
 fn files_held_over_a_card_are_not_over_what_it_hides() {
     with_globals(|| {
+        // A small window: the card takes its width, over the plates.
         let mut app = app(demo::calm());
-        app.size = Size::new(400.0, 700.0);
+        app.size = Size::new(480.0, 700.0);
         let mut driver = Driver::new(app);
         let tablet = Spot::Device(fingerprint(TABLET));
         let at = driver.bounds(&control(&tablet)).unwrap().center();
-        assert_eq!(devices::under(&driver.app, at), Under::Spot(tablet));
+        assert_eq!(plates::under(&driver.app, at), Under::Spot(tablet.clone()));
         let _ = driver
             .app
             .update(Message::Open(Panel::Device(fingerprint(PHONE))));
         driver.wait(0.1);
-        assert_eq!(devices::under(&driver.app, at), Under::Nothing);
-        // What is beside the card can still be reached.
-        let phone = Spot::Device(fingerprint(PHONE));
-        let above = driver.bounds(&control(&phone)).unwrap();
-        let above = Point::new(above.center_x(), above.y + 4.0);
-        assert_eq!(devices::under(&driver.app, above), Under::Spot(phone));
+        assert_eq!(plates::under(&driver.app, at), Under::Nothing);
+        assert_eq!(
+            driver.bounds(&control(&tablet)),
+            None,
+            "nor reached by the keyboard"
+        );
+
+        // A wide one: the card stands above the plates, which files still reach.
+        let mut wide = demo::app(demo::calm());
+        let _ = wide.update(Message::Open(Panel::Device(fingerprint(PHONE))));
+        let mut driver = Driver::new(wide);
+        driver.wait(0.1);
+        let card = crate::screens::cards::place(
+            &driver.app,
+            &plates::layout(&driver.app, &crate::ui::Look::current(driver.app.size)).deck,
+        )
+        .unwrap();
+        assert_eq!(plates::under(&driver.app, card.center()), Under::Nothing);
+        let at = driver.bounds(&control(&tablet)).unwrap().center();
+        assert_eq!(plates::under(&driver.app, at), Under::Spot(tablet));
     });
 }
 
@@ -1376,7 +1454,7 @@ fn files_held_over_a_card_are_not_over_what_it_hides() {
 fn what_cannot_be_taken_is_said() {
     with_globals(|| {
         let mut bench = Bench::new(demo::calm());
-        let centre = bench.middle("here");
+        let centre = bench.middle(crate::screens::header::RING);
         for (why, key) in [
             (Why::Elsewhere, "given_elsewhere"),
             (Why::TooLong, "given_too_long"),
@@ -1402,17 +1480,30 @@ fn what_cannot_be_taken_is_said() {
 fn dropping_is_promised_only_where_it_works() {
     with_globals(|| {
         let mut bench = Bench::new(demo::calm());
-        let hint = |bench: &Bench| crate::screens::header::told_now(bench.app());
+        let ring = |bench: &mut Bench| {
+            bench.driver.wait(0.1);
+            bench.driver.texts_in(crate::screens::header::RING)
+        };
         bench.driver.app.drops_on = DropsOn::Nothing;
-        assert_eq!(hint(&bench), t("hint_add"));
+        assert_eq!(
+            ring(&mut bench),
+            ["Copiez vos fichiers,", crate::i18n::keys("puis Ctrl+V")]
+        );
         bench.update(Message::Dragged(Dragged::Able(true)));
-        assert_eq!(hint(&bench), "Déposez des fichiers sur un appareil");
+        assert_eq!(ring(&mut bench), ["Déposez ici vos fichiers"]);
         bench.update(Message::Dragged(Dragged::Able(false)));
-        assert_eq!(hint(&bench), t("hint_add"));
+        assert_eq!(
+            ring(&mut bench),
+            ["Copiez vos fichiers,", crate::i18n::keys("puis Ctrl+V")]
+        );
         // X11, where only the window hears of files.
         bench.driver.app.drops_on = DropsOn::Window;
         bench.update(Message::Dragged(Dragged::Able(false)));
-        assert_eq!(hint(&bench), t("hint_drop"));
+        assert_eq!(ring(&mut bench), ["Déposez ici vos fichiers"]);
+        // Files over the window: the ring keeps them for later.
+        bench.driver.app.drops_on = DropsOn::Devices;
+        bench.hold(files(&["/home/ada/a.png"]), Point::new(5.0, 5.0));
+        assert_eq!(ring(&mut bench), ["Ici, pour choisir ensuite"]);
     });
 }
 
@@ -1420,17 +1511,11 @@ fn dropping_is_promised_only_where_it_works() {
 fn the_open_parcel_gives_back_what_was_taken_out() {
     with_globals(|| {
         let mut bench = Bench::new(loaded());
-        bench.driver.click_on("here");
-        bench.driver.wait(0.5);
+        bench.driver.click_on(crate::screens::header::HEADLINE);
         assert_eq!(bench.app().panel, Some(Panel::Parcel));
-        assert_eq!(bench.app().bloom, 1.0);
 
-        // Under the pointer, the centre says which one it is.
-        let item = bench.middle(&devices::petal(3));
-        bench.driver.point_at(item.x, item.y);
-        bench.driver.wait(0.3);
-        assert_eq!(bench.app().pointed_item, Some(3));
-        bench.driver.click(item.x, item.y);
+        let item = crate::screens::cards::item_control;
+        bench.driver.click_on(&item(3));
         assert_eq!(bench.asked(), [Command::Remove(3)]);
         let notice = bench.app().notice.clone().unwrap();
         assert_eq!(notice.undo, Some(Undo::Parcel));
@@ -1440,28 +1525,29 @@ fn the_open_parcel_gives_back_what_was_taken_out() {
         bench.key("z", Code::KeyW, Modifiers::COMMAND);
         assert_eq!(bench.asked(), [], "once");
 
-        // With the keyboard, one after the other. Then the centre closes it.
-        bench.driver.focus(&devices::petal(1));
+        // With the keyboard. Then the headline closes it.
+        bench.driver.focus(&item(1));
         bench.named(Named::Enter, Modifiers::empty());
         assert_eq!(bench.asked(), [Command::Remove(1)]);
-        bench.driver.click_on("here");
+        bench.driver.click_on(crate::screens::header::HEADLINE);
         assert_eq!(bench.app().panel, None);
-        bench.driver.wait(0.5);
-        assert_eq!(bench.app().bloom, 0.0);
-        assert_eq!(bench.driver.bounds(&devices::petal(1)), None);
+        assert_eq!(bench.driver.bounds(&item(1)), None);
     });
 }
 
 #[test]
-fn a_window_without_room_for_the_items_has_a_list() {
+fn the_smallest_window_has_the_list_of_the_parcel_too() {
     with_globals(|| {
         let mut app = app(loaded());
         app.size = Size::new(360.0, 320.0);
         let _ = app.update(Message::Open(Panel::Parcel));
         let mut driver = Driver::new(app);
         driver.wait(0.5);
-        assert_eq!(driver.app.bloom, 0.0);
-        assert_eq!(driver.bounds(&devices::petal(1)), None);
+        assert!(
+            driver
+                .bounds(&crate::screens::cards::item_control(1))
+                .is_some()
+        );
         assert!(driver.bounds(super::CARD).is_some(), "the ways to add");
     });
 }
@@ -1477,7 +1563,7 @@ fn what_is_heavy_stays_here_only_when_asked() {
         }]
         .into();
         let mut bench = Bench::new(state);
-        bench.driver.click_on("here");
+        bench.driver.click_on(crate::screens::header::HEADLINE);
         assert_eq!(bench.asked(), []);
         bench.update(Message::LeaveOut(Bulk::Target, true));
         assert_eq!(bench.asked(), [Command::LeaveOut(Bulk::Target, true)]);
@@ -1606,6 +1692,7 @@ fn files_that_were_dropped_wait_for_the_end_of_the_comparison() {
         bench.update(Message::Compared(tablet.clone(), false));
         assert_eq!(bench.asked(), []);
         // The first question was closed long ago.
+        bench.update(Message::ClosePanel);
         bench.drop(files(&["/c"]), at);
         bench.update(Message::ClosePanel);
         bench.update(compare);
@@ -1693,9 +1780,7 @@ fn a_parcel_that_waits_is_explained_where_it_is() {
         state.transfers = vec![waits(Wait::Away)];
         let mut bench = Bench::new(state.clone());
         let phone = fingerprint(PHONE);
-        bench
-            .driver
-            .click_on(&crate::screens::devices::waiting(&phone));
+        bench.driver.click_on(crate::screens::header::WAITING);
         assert_eq!(bench.app().panel, Some(Panel::Device(phone.clone())));
         bench.driver.click_on(super::CARD);
         assert_eq!(bench.asked(), [Command::Hurry(demo::sending().id)]);

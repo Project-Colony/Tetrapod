@@ -2,16 +2,24 @@
 //! the text size and the size of the window.
 
 use colony_ui::theme::{
-    ColorExt, ThemePalette, active_palette, contrast_on, contrast_ratio, effective_accent,
-    is_high_contrast,
+    ColorExt, ThemePalette, active_accent, active_palette, contrast_on, contrast_ratio,
+    effective_accent, is_high_contrast, resolve,
 };
 use colony_ui::{Typography, is_dyslexia_font};
-use iced::{Color, Size};
+use iced::font::Weight;
+use iced::{Color, Font, Size};
+use tetrapod_scene::{AMBER, Mode};
 
-/// The window the sizes below are written for.
-pub const DRAWN_FOR: Size = Size::new(1160.0, 560.0);
-/// How much a larger window enlarges the texts. The radar has no limit.
+/// The window the sizes below are written for: the one of the approved design.
+pub const DRAWN_FOR: Size = Size::new(1100.0, 720.0);
+/// How much a larger window enlarges the texts.
 const LARGEST_TEXT: f32 = 1.5;
+
+/// The light weights of the titles and the big figures, in the Colony font.
+pub const LIGHT_FONTS: [&[u8]; 2] = [
+    include_bytes!("../../assets/fonts/JetBrainsMonoNerdFont-Light.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMonoNerdFont-ExtraLight.ttf"),
+];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
@@ -40,6 +48,13 @@ pub struct Look {
     pub error: Color,
     pub warning: Color,
     pub success: Color,
+    /// The lamps of the plates and the marks of the scene: the accent, amber
+    /// with kaya as in the approved pictures.
+    pub lamp: Color,
+    /// The night (or the morning) over the picture, under the texts.
+    pub veil: Color,
+    /// Which pictures of the scene, and how they are tinted.
+    pub mode: Mode,
 }
 
 impl Look {
@@ -53,7 +68,19 @@ impl Look {
         } else {
             palette.bg_sidebar
         };
-        let accent = effective_accent();
+        let mode = if palette.bg_primary.is_light() {
+            Mode::Light
+        } else if is_kaya(&palette) {
+            Mode::Kaya
+        } else {
+            Mode::Dark
+        };
+        // The approved pictures are amber. A colour the user chose wins.
+        let amber = Color::from_rgb8(AMBER[0], AMBER[1], AMBER[2]);
+        let accent = match (mode, active_accent()) {
+            (Mode::Kaya, None) => amber,
+            _ => effective_accent(),
+        };
         // Some themes give two of these the same colour, or one that stands out.
         let apart = |color: Color, part: f32| {
             if (1.04..1.9).contains(&contrast_ratio(color, ground)) {
@@ -73,15 +100,46 @@ impl Look {
             strong,
             surface: apart(palette.bg_primary, 0.03),
             disc: apart(palette.bg_card, 0.07),
-            body: apart(palette.bg_selected, 0.13),
+            // The plates of the approved pictures are gunmetal.
+            body: if mode == Mode::Kaya && !strong {
+                Color::from_rgb8(0x2a, 0x25, 0x29)
+            } else {
+                apart(palette.bg_selected, 0.13)
+            },
             line: if strong {
                 palette.text_muted
             } else {
                 apart(palette.border_subtle, 0.2)
             },
             accent,
+            lamp: accent,
+            // The night of the design is darker than most grounds: a veil of
+            // the ground itself would leave a bright sky under light letters.
+            veil: if ground.is_light() {
+                ground
+            } else {
+                mix(ground, Color::BLACK, 0.55)
+            },
+            mode,
             ..Self::texts(&palette, ground, typo, strong)
         }
+    }
+
+    /// The same for the texts that lie on the scene, under its veils: readable
+    /// on a veil a little less dark than its colour, since the picture shows
+    /// through.
+    pub fn on_scene(self) -> Self {
+        let through = mix(self.veil, self.heading, 0.08);
+        let mut look = self.over(through);
+        look.ground = self.veil;
+        // The names are as light (or as dark) as the ink of the design.
+        let end = if self.veil.is_light() {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        look.heading = mix(look.heading, end, 0.5);
+        look
     }
 
     /// The same for what lies on `fill`: a card, a button.
@@ -94,6 +152,9 @@ impl Look {
             body: self.body,
             line: self.line,
             accent: self.accent,
+            lamp: self.lamp,
+            veil: self.veil,
+            mode: self.mode,
             ..texts
         }
     }
@@ -137,6 +198,25 @@ impl Look {
             error: shown(palette.error, 4.5, 7.0),
             warning: shown(palette.warning, 4.5, 7.0),
             success: shown(palette.success, 4.5, 7.0),
+            lamp: palette.accent_blue,
+            veil: ground,
+            mode: Mode::Dark,
+        }
+    }
+
+    /// The thin font of the titles, `extra` for the big figures. OpenDyslexic
+    /// has one weight, which it keeps.
+    pub fn light(&self, extra: bool) -> Font {
+        if is_dyslexia_font() {
+            return self.typo.regular;
+        }
+        Font {
+            weight: if extra {
+                Weight::ExtraLight
+            } else {
+                Weight::Light
+            },
+            ..self.typo.regular
         }
     }
 
@@ -151,6 +231,12 @@ impl Look {
         readable(self.accent, self.ground, self.heading, floor)
     }
 
+    /// The colour of the lamps as a colour of letters, as readable as a text.
+    pub fn lamp_text(&self) -> Color {
+        let floor = if self.strong { 7.0 } else { 4.5 };
+        readable(self.lamp, self.ground, self.heading, floor)
+    }
+
     /// The ring around the control that the keyboard is on.
     pub fn ring(&self) -> Color {
         if contrast_ratio(self.heading, self.ground) >= 3.0 {
@@ -159,6 +245,17 @@ impl Look {
             contrast_on(self.ground)
         }
     }
+}
+
+/// Kaya, the theme of the design, in which the scene keeps its amber.
+fn is_kaya(palette: &ThemePalette) -> bool {
+    let kaya = resolve("stellar_blade", "kaya");
+    let kaya = if is_high_contrast() {
+        kaya.with_high_contrast()
+    } else {
+        kaya
+    };
+    *palette == kaya
 }
 
 /// The fonts and the size that the user chose.

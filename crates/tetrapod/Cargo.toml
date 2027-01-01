@@ -65,7 +65,7 @@ rustix = { version = "1.1.6", features = ["fs"] }
 # firewalld and the notifications are on D-Bus. The icon beside the clock needs
 # no GTK with ksni.
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = "0.3.9"
+ksni = "0.4.0"
 # The clipboard of iced under Wayland: this copy also tells of files that are
 # dragged over the window.
 smithay-clipboard = "0.7.3"

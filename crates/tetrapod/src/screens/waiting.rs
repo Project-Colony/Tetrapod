@@ -43,8 +43,9 @@ fn sizes(deck: &Deck) -> (f32, f32, f32, f32) {
     if deck.small {
         return (top, height, row, row);
     }
-    let first = row * 592.0 / 1036.0;
-    let other = row * 428.0 / 1036.0;
+    // Larger texts make larger plates; the row scrolls when they do not fit.
+    let first = (row * 592.0 / 1036.0).max(deck.px(592.0));
+    let other = (row * 428.0 / 1036.0).max(deck.px(428.0));
     (top, height, first, other)
 }
 

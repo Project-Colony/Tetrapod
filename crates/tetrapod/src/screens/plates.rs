@@ -313,14 +313,17 @@ fn device<'a>(
     } else {
         look.typo.regular
     };
-    // A name a little too long takes smaller letters before it is shortened.
+    // A name a little too long takes smaller letters before it is shortened,
+    // on the first plate down to the size of the names of the others.
     let design = look.px(if big { HEAD } else { MID }).round();
+    let least = if big { MID / HEAD } else { 0.85 };
     let fits = |size: f32| measure(&name, name_font, size, f32::MAX).width <= room;
-    let name_size = [1.0, 0.95, 0.9, 0.85]
-        .map(|part| (design * part).round())
+    let name_size = [1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7]
         .into_iter()
+        .filter(|part| *part >= least - 1e-3)
+        .map(|part| (design * part).round())
         .find(|size| fits(*size))
-        .unwrap_or((design * 0.85).round());
+        .unwrap_or((design * least).round());
     let name = fit(&name, name_font, name_size, room, 1);
     let name = text(name)
         .size(name_size)

@@ -188,7 +188,9 @@ pub fn bottom(deck: &Deck, scene: Scene) -> Vec<(f32, f32)> {
     let stops: [(f32, f32); 4] = if scene == Scene::Landing {
         [(300.0, 0.0), (236.0, 0.48), (176.0, 0.8), (96.0, 0.9)]
     } else {
-        [(276.0, 0.0), (206.0, 0.36), (146.0, 0.72), (66.0, 0.88)]
+        // A little darker than the design beside the figure: the dust of a
+        // take-off passes under its quiet words.
+        [(276.0, 0.0), (206.0, 0.36), (146.0, 0.79), (66.0, 0.88)]
     };
     stops
         .into_iter()
@@ -271,12 +273,6 @@ pub fn view<'a>(
     let places = Places::new(deck);
     let mut parts: Vec<Element<'a, Message>> = Vec::new();
     let alive = app.scene_alive(true);
-    parts.push(
-        canvas_widget(beacons(look, deck, journey, alive))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-    );
     // On the graphics card the light of the device comes nearer with the
     // bytes: its name goes with it.
     let frame = alive.then(|| app.play.frame(app.scene_now()));
@@ -288,12 +284,27 @@ pub fn view<'a>(
             .map_or(0.0, |shown| shown.live);
         (frame.light.0, live)
     });
-    // While the ship takes off the ramp still shows: no name in the sky yet.
-    let in_the_air = frame
-        .as_ref()
-        .is_none_or(|frame| frame.weight(Scene::Flight) + frame.weight(Scene::Arrival) >= 0.5);
+    // While the ship takes off the ramp or the dust still shows: no name in
+    // the sky yet.
+    let in_the_air = frame.as_ref().is_none_or(|frame| {
+        frame.weight(Scene::Flight) + frame.weight(Scene::Arrival) >= 0.5 && frame.dust < 0.5
+    });
+    let lit = lights_at(deck, journey, reach);
+    let radius = frame.as_ref().map(|frame| frame.light.1);
+    parts.push(
+        canvas_widget(beacons(
+            look,
+            deck,
+            journey,
+            (alive, in_the_air, radius),
+            lit.clone(),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+    );
     if in_the_air {
-        parts.extend(names(&scene, deck, journey, reach));
+        parts.extend(names(&scene, deck, journey, lit));
     }
     for (index, transfer) in journey.shown.iter().enumerate() {
         let main = index == 0;
@@ -565,15 +576,6 @@ fn result<'a>(
     let line: Element<'a, Message> = if let Some(first) = transfer.failures.first() {
         let retry = (is_sending && failed == 1)
             .then(|| lamp_link(look, t("retry_word"), Message::SendAgain(transfer.id)).id(CARD));
-        let reason = if failed > 1 {
-            format!(
-                "{}, {}",
-                wording::explain(&first.why),
-                wording::others(failed - 1)
-            )
-        } else {
-            wording::explain(&first.why)
-        };
         let drawing = icons::element(
             Icon::of_file(&first.name),
             look.px(22.0),
@@ -590,6 +592,20 @@ fn result<'a>(
         let name_room = name_width.min(width * 0.45);
         let reason_room =
             (width - name_room - retry_width - look.px(22.0 + 30.0)).max(look.px(60.0));
+        // The whole explanation where it fits, else its first sentence: the
+        // list that Copier la liste gives has the rest.
+        let whole = wording::explain(&first.why);
+        let reason = |text: &str| match failed {
+            1 => text.to_string(),
+            _ => format!("{text}, {}", wording::others(failed - 1)),
+        };
+        let fits =
+            |text: &str| measure(text, look.typo.regular, size, f32::MAX).width <= reason_room;
+        let reason = if fits(&reason(&whole)) {
+            reason(&whole)
+        } else {
+            reason(first_sentence(&whole).trim_end_matches('.'))
+        };
         row![
             drawing,
             one_line(look, &first.name, BODY, look.heading, name_room),
@@ -749,6 +765,8 @@ fn actions<'a>(
         })
         .collect();
     let all: f32 = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    // Large texts: the buttons take room on the left before they shrink.
+    let left = left.min(right - all).max(places.columns[0].0);
     let scale = if all > right - left {
         (right - left) / all
     } else {
@@ -850,47 +868,77 @@ fn lights(deck: &Deck, journey: &Journey<'_>) -> Vec<(Point, Point)> {
     lights
 }
 
-/// The names of the devices beside their lights.
+/// Where the lights are now, with the points of their ships: on the graphics
+/// card the light of the transfer the scene follows comes nearer with its
+/// bytes (`reach`, in points, and how live the flight is).
+fn lights_at(deck: &Deck, journey: &Journey<'_>, reach: Option<(f32, f32)>) -> Vec<(Point, Point)> {
+    let flies = journey.scene() == Scene::Flight;
+    lights(deck, journey)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (light, nose))| match reach {
+            Some((reach, live)) if flies && index == 0 => {
+                let (dx, dy) = (light.x - nose.x, light.y - nose.y);
+                let still = dx.hypot(dy).max(1.0);
+                let reach = still + (reach - still) * live;
+                let moved = Point::new(nose.x + dx / still * reach, nose.y + dy / still * reach);
+                (moved, nose)
+            }
+            _ => (light, nose),
+        })
+        .collect()
+}
+
+/// The names of the devices beside their lights, on the left of a light too
+/// near the right edge of the window.
 fn names<'a>(
     look: &Look,
     deck: &Deck,
     journey: &Journey<'a>,
-    reach: Option<(f32, f32)>,
+    lights: Vec<(Point, Point)>,
 ) -> Vec<Element<'a, Message>> {
-    let flies = journey.scene() == Scene::Flight;
-    lights(deck, journey)
+    let size = look.px(MID).round();
+    lights
         .into_iter()
         .zip(&journey.shown)
-        .enumerate()
-        .map(|(index, ((light, nose), transfer))| {
-            let light = match reach {
-                Some((reach, live)) if flies && index == 0 => {
-                    let (dx, dy) = (light.x - nose.x, light.y - nose.y);
-                    let still = dx.hypot(dy).max(1.0);
-                    let reach = still + (reach - still) * live;
-                    Point::new(nose.x + dx / still * reach, nose.y + dy / still * reach)
-                }
-                _ => light,
+        .map(|((light, _), transfer)| {
+            let word = transfer.peer.name.clone();
+            let wide = measure(&word, look.typo.medium, size, f32::MAX).width;
+            let x = if light.x + 28.0 + wide > deck.window.width - 8.0 {
+                light.x - 28.0 - wide
+            } else {
+                light.x + 28.0
             };
-            let name = text(transfer.peer.name.clone())
-                .size(look.px(MID).round())
+            let name = text(word)
+                .size(size)
                 .font(look.typo.medium)
                 .color(look.heading)
                 .wrapping(text::Wrapping::None);
             pin(name)
-                .x(light.x + 28.0)
-                .y(Deck::top_of(light.y + 6.0, look.px(MID).round()))
+                .x(x.max(8.0))
+                .y(Deck::top_of(light.y + 6.0, size))
                 .into()
         })
         .collect()
 }
 
 /// The lights of the devices, with beads from each ship toward its light.
-fn beacons(look: &Look, deck: &Deck, journey: &Journey<'_>, card: bool) -> Beacons {
+/// On the graphics card the scene draws the beads, the light of the terrace
+/// and the second ship; the lights of a flight are drawn here, over the veil
+/// of the headline, once the ship is in the air.
+fn beacons(
+    look: &Look,
+    deck: &Deck,
+    journey: &Journey<'_>,
+    (card, in_the_air, radius): (bool, bool, Option<f32>),
+    lights: Vec<(Point, Point)>,
+) -> Beacons {
     Beacons {
         card,
+        spots: journey.scene() == Scene::Flight && in_the_air,
+        radius,
         look: *look,
-        lights: lights(deck, journey),
+        lights,
         second: (journey.way == Way::Going && journey.shown.len() > 1 && !deck.small)
             .then(|| crate::ui::scene::second_ship(look, deck))
             .flatten(),
@@ -898,9 +946,13 @@ fn beacons(look: &Look, deck: &Deck, journey: &Journey<'_>, card: bool) -> Beaco
 }
 
 struct Beacons {
-    /// The graphics card may draw the scene: there the lights, the beads and
-    /// the second ship are its own.
+    /// The graphics card may draw the scene: there the beads and the second
+    /// ship are its own.
     card: bool,
+    /// On the card: the lights of a flight.
+    spots: bool,
+    /// The light that comes nearer grows: its radius on the card.
+    radius: Option<f32>,
     look: Look,
     lights: Vec<(Point, Point)>,
     /// The second ship of a flight: where its picture goes, turned.
@@ -920,10 +972,11 @@ impl<Message> canvas::Program<Message> for Beacons {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let look = &self.look;
-        if self.card && matches!(renderer, Renderer::Primary(_)) {
+        let on_card = self.card && matches!(renderer, Renderer::Primary(_));
+        if on_card && !self.spots {
             return vec![frame.into_geometry()];
         }
-        if let Some(second) = &self.second {
+        if let Some(second) = self.second.as_ref().filter(|_| !on_card) {
             second.draw(&mut frame);
         }
         if look.strong {
@@ -943,7 +996,7 @@ impl<Message> canvas::Program<Message> for Beacons {
                 0.22,
             );
             // Beads from the nose up to the light, the nearest brightest.
-            let beads = 7;
+            let beads = if on_card { 0 } else { 7 };
             for step in 1..beads {
                 let part = step as f32 / beads as f32;
                 let at = Point::new(
@@ -964,8 +1017,12 @@ impl<Message> canvas::Program<Message> for Beacons {
                 &Path::circle(*light, 9.5 - shrink),
                 Color { a: 0.35, ..glow },
             );
+            let dot = match self.radius.filter(|_| on_card && index == 0) {
+                Some(radius) => radius * 0.55,
+                None => 3.6 - 0.6 * index as f32,
+            };
             frame.fill(
-                &Path::circle(*light, 3.6 - 0.6 * index as f32),
+                &Path::circle(*light, dot),
                 Color::from_rgb8(0xff, 0xfa, 0xf0),
             );
         }

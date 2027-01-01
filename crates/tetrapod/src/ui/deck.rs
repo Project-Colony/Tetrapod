@@ -194,9 +194,10 @@ impl Deck {
     pub fn empty(mut self) -> Self {
         let bottom = (self.steps - self.px(34.0)).max(self.room.y);
         self.room.height = bottom - self.room.y;
-        // A smaller ship, further away, as in the approved picture.
-        self.room.x = self.window.width * 0.2;
-        self.room.width = self.window.width * 0.6;
+        // A smaller ship, further away, as in the approved picture: about half
+        // the width of the window.
+        self.room.x = self.window.width * 0.12;
+        self.room.width = self.window.width * 0.76;
         self.veil_from = self.steps - self.px(102.0);
         // The name is smaller, the headline under it.
         let top = self.name.y - ASCENT * self.px(TITLE);

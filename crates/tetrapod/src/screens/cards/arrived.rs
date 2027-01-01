@@ -84,7 +84,15 @@ pub fn letter<'a>(desk: &Desk<'a>, letter: &'a Letter) -> Sheet<'a> {
         .push(desk.title(&letter.from.name, desk.width))
         .push(words(look, t("letter_sub"), MID / PANEL_TEXT, look.heading))
         .push(iced::widget::space().height(look.px(12.0)))
-        .push(desk.scrolled(Column::new().push(text).push(links(desk, &letter.text))))
+        .push(
+            desk.scrolled(
+                // On a plate of metal, as in the approved picture.
+                Column::new()
+                    .push(desk.metal_block(text, look.lamp))
+                    .push(links(desk, &letter.text))
+                    .spacing(look.px(10.0)),
+            ),
+        )
         .push(has_hidden.then(|| desk.error(t("letter_hidden"))));
     let mut sheet = Sheet::new(content, false);
     sheet.foot = Some(desk.foot(

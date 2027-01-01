@@ -440,9 +440,18 @@ pub fn kind(app: &App) -> Head {
 pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>> {
     let scene = look.on_scene();
     let side = look.px(controls::NAME_SIDE);
-    let right = deck
-        .search
-        .map_or(deck.right, |_| deck.right - look.px(140.0));
+    // Room for the search of a small window, on the same line: its drawing,
+    // its word and a gap.
+    let right = deck.search.map_or(deck.right, |_| {
+        let word = t(if app.state.search == Search::Idle {
+            "search_word"
+        } else {
+            "search_busy"
+        });
+        let size = look.px(BODY).round();
+        let word = crate::ui::fit::measure(word, look.typo.medium, size, f32::MAX).width;
+        deck.right - look.px(24.0 + 10.0 + 8.0 + 16.0) - word
+    });
     let width = (right - deck.line.x).max(look.px(120.0));
     let mut head = Vec::new();
     if super::plates::is_empty(app) {
@@ -714,8 +723,10 @@ fn footer_items(app: &App) -> (Vec<Item>, Vec<(Item, &'static str)>) {
 /// How the footer fits the row of a wide window: with its keys, and on one
 /// line. The small window has the four ways alone, spread on its row.
 pub fn footer_fits(app: &App, look: &Look, deck: &Deck) -> (bool, bool) {
+    // A small window has the search at its top: what waits takes a second
+    // line.
     if deck.small {
-        return (false, false);
+        return (false, waiting_parcels(app).is_some());
     }
     let (left, right) = footer_items(app);
     let size = look.px(BODY).round();
@@ -762,12 +773,13 @@ pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
         first = first.push(action(&scene, icon, &word, key.filter(|_| keys), message));
     }
     let mut second = row![].align_y(Vertical::Center);
-    if !deck.small {
-        for (index, ((icon, word, key, message), id)) in right.into_iter().enumerate() {
-            second = spread(second, index);
-            let press = action(&scene, icon, &word, key.filter(|_| keys), message);
-            second = second.push(if id.is_empty() { press } else { press.id(id) });
-        }
+    let right = right
+        .into_iter()
+        .filter(|(_, id)| !deck.small || *id == WAITING);
+    for (index, ((icon, word, key, message), id)) in right.enumerate() {
+        second = spread(second, index);
+        let press = action(&scene, icon, &word, key.filter(|_| keys), message);
+        second = second.push(if id.is_empty() { press } else { press.id(id) });
     }
     let side = look.px(4.0);
     let width = deck.right - deck.left + 2.0 * side;
@@ -778,6 +790,10 @@ pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
         ]
         .spacing(deck.footer_line() - look.px(BODY) * 1.3 - look.px(8.0))
         .into()
+    } else if deck.small {
+        // Its words are spread by spaces that fill: beside another space they
+        // would get half the row.
+        first.width(Length::Fill).into()
     } else {
         row![first, space().width(Length::Fill), second]
             .align_y(Vertical::Center)

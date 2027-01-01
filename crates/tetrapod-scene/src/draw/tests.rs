@@ -173,6 +173,59 @@ fn two_ships_fly_with_their_own_jets_and_shadows() {
     assert_eq!(count("jet-above"), 8);
 }
 
+/// In flight the window draws the lights of the devices over its veils: the
+/// card draws their beads only. Only the light of the transfer the scene
+/// follows comes nearer; the beads of the second ship go up to its still light.
+#[test]
+fn the_lights_of_a_flight_are_left_to_the_window_with_their_beads() {
+    let stage = stage(Light::Soir);
+    let story = Story {
+        speed: 12.0,
+        ships: 2,
+        done: 0.9,
+        ..Story::of(Told::Flight)
+    };
+    let play = Play::new(at(0.0), story);
+    let frame = play.frame(at(3.0));
+    let all = layers(&frame, &stage);
+    let glows: Vec<&Layer> = all.iter().filter(|l| l.effect == Effect::Glow).collect();
+    let side = |l: &Layer| l.quad[1][0] - l.quad[0][0];
+    let middle = |l: &Layer| {
+        [
+            (l.quad[0][0] + l.quad[2][0]) / 2.0,
+            (l.quad[0][1] + l.quad[2][1]) / 2.0,
+        ]
+    };
+    assert!(
+        glows.iter().all(|l| side(l) < 80.0),
+        "no light spot in flight"
+    );
+    let Some(p) = stage.picture(Scene::Flight) else {
+        panic!("the flight is placed")
+    };
+    let on = |[x, y]: [f32; 2]| [p.x + x * p.w, p.y + y * p.h];
+    let (light, nose) = (on(SECOND_LIGHT.0), on(SECOND_LIGHT.1));
+    let still = (light[0] - nose[0]).hypot(light[1] - nose[1]);
+    let second: Vec<f32> = glows
+        .iter()
+        .map(|l| middle(l))
+        .filter(|m| m[0] > p.x + 0.6 * p.w)
+        .map(|m| (m[0] - nose[0]).hypot(m[1] - nose[1]))
+        .collect();
+    let farthest = second.iter().copied().fold(0.0, f32::max);
+    assert!(
+        !second.is_empty() && farthest > 0.7 * still,
+        "{farthest} of {still}"
+    );
+    // The arrival keeps the light over the terrace.
+    let arrived = Play::new(at(0.0), Story::of(Told::Arrival));
+    let spots = layers(&arrived.frame(at(1.0)), &stage)
+        .into_iter()
+        .filter(|l| l.effect == Effect::Glow && side(l) > 80.0)
+        .count();
+    assert!(spots > 0);
+}
+
 #[test]
 fn every_layer_fits_in_the_uniform_the_shader_reads() {
     let play = Play::new(at(0.0), Story::of(Told::Flight));

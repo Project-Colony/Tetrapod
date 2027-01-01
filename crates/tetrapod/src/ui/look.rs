@@ -12,6 +12,9 @@ use tetrapod_scene::{AMBER, Mode};
 
 /// The window the sizes below are written for: the one of the approved design.
 pub const DRAWN_FOR: Size = Size::new(1100.0, 720.0);
+/// The ink and the quiet words of the approved pictures.
+const INK: Color = Color::from_rgb8(0xfb, 0xf3, 0xea);
+const SOFT: Color = Color::from_rgb8(0xdc, 0xcf, 0xc6);
 /// How much a larger window enlarges the texts.
 const LARGEST_TEXT: f32 = 1.5;
 
@@ -196,6 +199,18 @@ impl Look {
     }
 
     fn texts(palette: &ThemePalette, ground: Color, typo: Typography, strong: bool) -> Self {
+        // Kaya keeps the warm ink of the approved pictures, as it keeps their
+        // amber: its own letters are lavender.
+        let palette = &if !strong && is_kaya(palette) {
+            ThemePalette {
+                text_primary: INK,
+                text_muted: SOFT,
+                text_dim: mix(SOFT, palette.bg_primary, 0.4),
+                ..*palette
+            }
+        } else {
+            *palette
+        };
         let end = if ground.is_light() {
             Color::BLACK
         } else {

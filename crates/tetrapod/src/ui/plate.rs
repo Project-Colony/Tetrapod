@@ -292,7 +292,12 @@ fn warmth(frame: &mut Frame, look: &Look, plate: Plate, at: Point, size: Size) {
         look.lamp
     };
     let middle = Point::new(at.x + 17.0, at.y + lamp_middle(size.height));
-    let strength = if plate.hot { 0.10 } else { 0.05 };
+    // A red plate glows as in the approved picture: its warning is the point.
+    let strength = match plate.lamp {
+        Lamp::Red => 0.16,
+        _ if plate.hot => 0.10,
+        _ => 0.05,
+    };
     for step in 1..=5u8 {
         let reach = f32::from(step) * 18.0;
         let glow = Path::circle(middle, reach.min(size.height * 1.4));

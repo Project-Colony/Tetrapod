@@ -214,27 +214,32 @@ impl Driver {
         });
     }
 
-    /// The texts that lie inside a control, from the top.
-    pub fn texts_in(&mut self, control: &str) -> Vec<String> {
-        struct Texts(Rectangle, Vec<(Rectangle, String)>);
+    /// Every text of the window with its place, from the top.
+    pub fn texts(&mut self) -> Vec<(Rectangle, String)> {
+        struct Texts(Vec<(Rectangle, String)>);
         impl Operation for Texts {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
                 operate(self);
             }
 
             fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
-                if self.0.contains(bounds.center()) {
-                    self.1.push((bounds, text.to_string()));
-                }
+                self.0.push((bounds, text.to_string()));
             }
         }
+        let mut texts = Texts(Vec::new());
+        self.visit(&mut texts);
+        texts.0.sort_by(|one, two| one.0.y.total_cmp(&two.0.y));
+        texts.0
+    }
+
+    /// The texts that lie inside a control, from the top.
+    pub fn texts_in(&mut self, control: &str) -> Vec<String> {
         let Some(within) = self.bounds(control) else {
             return Vec::new();
         };
-        let mut texts = Texts(within, Vec::new());
-        self.visit(&mut texts);
-        texts.1.sort_by(|one, two| one.0.y.total_cmp(&two.0.y));
-        texts.1.into_iter().map(|(_, text)| text).collect()
+        let texts = self.texts().into_iter();
+        let inside = texts.filter(|(bounds, _)| within.contains(bounds.center()));
+        inside.map(|(_, text)| text).collect()
     }
 
     pub fn bounds(&mut self, control: &str) -> Option<Rectangle> {

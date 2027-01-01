@@ -342,6 +342,8 @@ pub const FIRST_SHIP: ([f32; 2], [f32; 2], [f32; 2]) =
 pub const SECOND_SHIP: ([f32; 2], [f32; 2], [f32; 2]) =
     ([0.7550, 0.4750], [0.6573, 0.5316], [0.7803, 0.6443]);
 
+/// The white of a jet at its nozzle.
+const HOT: [f32; 3] = [1.0, 0.94, 0.98];
 const NOZZLES: [&str; 4] = ["FL_jet", "FR_jet", "RL_jet", "RR_jet"];
 const PRINTS: [&str; 5] = ["mer", "chemin", "facade", "champ", "tasse"];
 
@@ -462,9 +464,10 @@ fn landed(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, view
     };
     // Jets first: the pods hide where they start.
     if jets > 0.0 {
-        // The take-off throws longer jets than the hovering visitor.
+        // The take-off throws longer, whiter jets than the hovering visitor,
+        // with a hot core at each nozzle, as in the approved film.
         let (width, reach, strength) = match scene {
-            Scene::Ramp => (0.055, 0.10, 1.3),
+            Scene::Ramp => (0.068, 0.12, 2.1),
             _ => (0.05, 0.075, 1.0),
         };
         let width = width * p.w;
@@ -483,6 +486,10 @@ fn landed(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, view
                     frame.time,
                     p,
                 ));
+                if scene == Scene::Ramp {
+                    let core = [at[0], at[1] + width * 0.4];
+                    out.push(glow(core, width * 0.55, HOT, 0.55 * jets));
+                }
             }
         }
     }
@@ -523,7 +530,7 @@ fn landed(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, view
         }
     }
     if let Some(steam) = name("-steam") {
-        let thick = 1.0 + 0.8 * frame.puff;
+        let thick = 1.0 + 1.4 * frame.puff;
         out.push(
             Layer::scene(steam, p.part(place(view, steam)), p)
                 .effect(Effect::Steam, [frame.steam, frame.time, thick, 0.0]),
@@ -906,12 +913,12 @@ fn lights(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
         let view = places.frame(scene);
         let mut pairs = Vec::new();
         if let (Some(light), Some(nose)) = (anchor(view, "light"), anchor(view, "nose")) {
-            pairs.push((light, nose, 1.0));
+            pairs.push((light, nose, true));
         }
         if scene == Scene::Flight && frame.ships > 1 {
-            pairs.push((SECOND_LIGHT.0, SECOND_LIGHT.1, 0.8));
+            pairs.push((SECOND_LIGHT.0, SECOND_LIGHT.1, false));
         }
-        for (light, nose, size) in pairs {
+        for (light, nose, followed) in pairs {
             let at = |[x, y]: [f32; 2]| [p.x + x * p.w, p.y + y * p.h];
             let (light, nose) = (at(light), at(nose));
             let way = [light[0] - nose[0], light[1] - nose[1]];
@@ -923,17 +930,25 @@ fn lights(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
                 .iter()
                 .find(|shown| shown.scene == scene)
                 .map_or(0.0, |shown| shown.live);
-            let (reach, radius, beads) = if scene == Scene::Flight {
-                let reach = still + (frame.light.0 * k - still) * live;
-                (reach, frame.light.1 * k * size, frame.beads)
+            // Only the light of the transfer the scene follows comes nearer.
+            // The window draws the lights of a flight over its veils; here
+            // are their beads, and the light over the terrace.
+            let (reach, beads) = if scene == Scene::Flight {
+                let reach = if followed {
+                    still + (frame.light.0 * k - still) * live
+                } else {
+                    still
+                };
+                (reach, frame.beads)
             } else {
-                (still, (4.6 + 4.4 * frame.lamp) * k, 0.0)
+                let radius = (4.6 + 4.4 * frame.lamp) * k;
+                let spot = [nose[0] + way[0], nose[1] + way[1]];
+                for (r, strength) in [(62.0 * k, 0.45), (17.0 * k, 0.7), (radius, 2.0)] {
+                    out.push(glow(spot, r, lamp, strength * weight));
+                }
+                (still, 0.0)
             };
             let dir = [way[0] / still, way[1] / still];
-            let spot = [nose[0] + dir[0] * reach, nose[1] + dir[1] * reach];
-            for (r, strength) in [(62.0 * k, 0.45), (17.0 * k, 0.7), (radius, 2.0)] {
-                out.push(glow(spot, r, lamp, strength * weight));
-            }
             // Beads every 18 points along what is left of the way, none under 40.
             if beads > 0.0 && reach > 40.0 * k {
                 let step = 18.0 * k;
@@ -975,9 +990,11 @@ fn dust(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
         return;
     }
     let [w, h] = stage.size;
-    let light = [0.88, 0.76, 0.74];
+    // A little darker than the dust of the film, so that the quiet words of
+    // the journey stay readable over it (measured in app::shots).
+    let light = [0.80, 0.69, 0.67];
     let dark = [0.36, 0.22, 0.24];
-    let base = [0.62, 0.48, 0.47];
+    let base = [0.58, 0.45, 0.44];
     // Rows of rolls, the lowest first, each a little higher than the one
     // before; at full dust the last one is over the top of the window.
     let rows = 6;

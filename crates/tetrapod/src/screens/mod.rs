@@ -308,6 +308,10 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         card: alive,
     };
     layers = layers.push(canvas(ground).width(Length::Fill).height(Length::Fill));
+    #[cfg(test)]
+    if app.backdrop {
+        return layers.into();
+    }
     // In the order of the keyboard.
     match &front {
         Front::Panel(_) => {

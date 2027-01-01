@@ -147,6 +147,10 @@ pub struct App {
     /// A time of the scene that does not pass, for the pictures of the tests.
     #[cfg(test)]
     pub scene_at: Option<std::time::Duration>,
+    /// Only the scene, its veils and what lies on the ground, without a word:
+    /// the tests measure the texts against it.
+    #[cfg(test)]
+    pub backdrop: bool,
     /// Pixels for a point on the screen of the window. `None` until the
     /// desktop says.
     scale: Option<f32>,
@@ -183,7 +187,7 @@ pub struct App {
     pub now: Option<SystemTime>,
 }
 
-/// What a press on a device of the radar does.
+/// What a press on the plate of a device does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnPress {
     SendFiles,
@@ -247,7 +251,7 @@ pub enum Message {
     DismissNotice,
     NoticeExpired(u64),
 
-    /// A frame, while the radar makes room for a card.
+    /// A frame, while something of the window moves.
     Frame(Instant),
     /// The pointer moved over the window: the vapour drifts again.
     Touched,
@@ -285,7 +289,7 @@ pub enum Message {
     /// Back to the plates from the journey: "Envoyer autre chose".
     LeaveJourney,
 
-    // The radar
+    // The plates
     Point(Spot, bool),
     Press(Spot),
     Open(Panel),
@@ -395,7 +399,7 @@ pub fn run(order: Order, orders: Orders) -> iced::Result {
         .theme(|app: &App, _window| app.theme())
         .subscription(App::subscription)
         .default_font(colony_ui::ui_font())
-        // The radar is made of slanted lines and circles.
+        // The plates, the icons and the ring are rounded shapes.
         .antialiasing(true)
         .run();
     clipboard::let_go();
@@ -1009,7 +1013,7 @@ impl App {
         }
     }
 
-    /// A device on the radar was pressed: it gets what is ready to go, or shows
+    /// The plate of a device was pressed: it gets what is ready to go, or shows
     /// its card when there is something to decide first.
     fn press(&mut self, spot: &Spot) -> Task<Message> {
         let Spot::Device(fingerprint) = spot else {
@@ -1246,7 +1250,7 @@ impl App {
         }
     }
 
-    /// The user sees the radar and its cards.
+    /// The user sees the plates and their panels.
     pub(super) fn is_in_front(&self) -> bool {
         self.focused && !self.page.open
     }

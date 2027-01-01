@@ -1788,6 +1788,110 @@ fn shift_picks_several_devices_and_one_press_sends_to_all() {
     });
 }
 
+/// The names of the devices beside their lights in the sky stay in the
+/// window, also with the largest texts: near the right edge a name goes on
+/// the left of its light.
+#[test]
+fn the_names_in_the_sky_stay_in_the_window() {
+    with_globals(|| {
+        let moving = |id, peer, done| Transfer {
+            id,
+            peer: demo::peer(peer),
+            bytes: Count {
+                done,
+                total: 100_000_000,
+            },
+            ..demo::sending()
+        };
+        let mut state = loaded();
+        state.parcel = Default::default();
+        state.transfers = vec![
+            moving(31, LAPTOP, 24_000_000),
+            moving(30, PHONE, 62_000_000),
+        ];
+        let mut bench = Bench::new(state);
+        for change in [
+            Change::FontSize(colony_ui::FontSize::Large),
+            Change::TextSize(colony_ui::TextSize::Large),
+        ] {
+            bench.update(Message::Edit(Edit::Standard(change)));
+        }
+        bench.driver.wait(0.0);
+        let width = bench.app().size.width;
+        let names: Vec<_> = bench
+            .driver
+            .texts()
+            .into_iter()
+            .filter(|(_, text)| text == "PC portable" || text == "Téléphone")
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        // A text cut by the edge of the window is as wide as the room left.
+        let look = crate::ui::Look::current(bench.app().size);
+        let size = look.px(crate::ui::deck::MID).round();
+        for (bounds, name) in names {
+            let whole = crate::ui::fit::measure(&name, look.typo.medium, size, f32::MAX).width;
+            assert!(
+                bounds.x >= 0.0 && bounds.x + bounds.width <= width,
+                "{name}: {bounds:?}"
+            );
+            assert!(bounds.width + 0.5 >= whole, "{name}: {bounds:?}, {whole}");
+        }
+    });
+}
+
+/// The small window of the design: the four ways to add files in the footer,
+/// all of them in the window, and what waits on a line of its own.
+#[test]
+fn a_small_window_keeps_every_way_to_add_files_and_what_waits() {
+    with_globals(|| {
+        let sizes = [(480.0, 640.0), (720.0, 960.0)];
+        for ((width, height), parked) in sizes
+            .into_iter()
+            .flat_map(|size| [(size, false), (size, true)])
+        {
+            let mut state = loaded();
+            if parked {
+                state.parcel = demo::parked();
+                state.transfers = vec![waits(Wait::Away)];
+            }
+            let mut bench = Bench::new(state);
+            bench.driver.app.size = Size::new(width, height);
+            bench.driver.wait(0.0);
+            let stops = bench.driver.stops();
+            let outside: Vec<_> = stops
+                .iter()
+                .filter(|(_, bounds)| bounds.x + bounds.width > width + 0.5)
+                .collect();
+            assert!(outside.is_empty(), "{width}: {outside:?}");
+            let window = Size::new(width, height);
+            let deck = crate::ui::deck::Deck::new(window, &crate::ui::Look::current(window));
+            let low: Vec<_> = stops
+                .iter()
+                .filter(|(_, bounds)| bounds.y > deck.footer - 60.0)
+                .collect();
+            let ways = 4 + usize::from(parked);
+            assert_eq!(
+                low.len(),
+                ways,
+                "{width}: the four ways and what waits, {stops:?}"
+            );
+            // The four words are spread over the whole row, none hidden.
+            let waits =
+                iced::advanced::widget::Id::from(crate::screens::header::WAITING.to_string());
+            let last_word = low
+                .iter()
+                .filter(|(id, _)| id.as_ref() != Some(&waits))
+                .map(|(_, bounds)| bounds.x + bounds.width)
+                .fold(0.0, f32::max);
+            assert!(last_word > deck.right - 24.0, "{width}: {low:?}");
+            if parked {
+                bench.driver.click_on(crate::screens::header::WAITING);
+                assert_eq!(bench.app().panel, Some(Panel::Waiting), "{width}");
+            }
+        }
+    });
+}
+
 #[test]
 fn a_parcel_that_waits_is_explained_where_it_is() {
     with_globals(|| {

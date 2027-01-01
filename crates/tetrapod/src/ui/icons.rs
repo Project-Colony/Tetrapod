@@ -353,7 +353,9 @@ fn curves(from: Pair, to: Pair, (rx, ry): Pair, large: bool, sweep: bool) -> Vec
     } else if !sweep && turn > 0.0 {
         turn -= TAU;
     }
-    let parts = (turn.abs() / FRAC_PI_2).ceil().max(1.0);
+    // A quarter at most each. The angle of three quarters can come out a
+    // little over 3π/2 (seen on Apple's processors): that is still three.
+    let parts = (turn.abs() / FRAC_PI_2 - 1e-3).ceil().max(1.0);
     let step = turn / parts;
     let handle = 4.0 / 3.0 * (step / 4.0).tan();
     let on = |a: f32| (centre.0 + rx * a.cos(), centre.1 + ry * a.sin());

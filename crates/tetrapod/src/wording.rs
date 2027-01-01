@@ -10,6 +10,17 @@ use crate::i18n::{Locale, locale, t, t_with};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+/// What went wrong with a file, to read right after its name: "IMG_2044.jpg
+/// a changé pendant l’envoi". The whole explanation when it has no such form.
+pub fn after_name(failure: &Failure) -> String {
+    match failure {
+        Failure::Changed => t("after_name_changed").to_string(),
+        Failure::Unreadable => t("after_name_unreadable").to_string(),
+        Failure::Vanished => t("after_name_vanished").to_string(),
+        other => explain(other),
+    }
+}
+
 /// What went wrong and what to do about it.
 pub fn explain(failure: &Failure) -> String {
     let shown = |path: &Path| path.display().to_string();
@@ -584,6 +595,30 @@ pub fn since(now: Option<SystemTime>, when: SystemTime) -> String {
 mod tests {
     use super::*;
     use crate::i18n::set_locale;
+
+    /// A failure read after the name of its file does not start again with
+    /// "the file".
+    #[test]
+    fn a_failure_after_a_name_goes_on_from_it() {
+        crate::app::demo::with_globals(|| {
+            for (locale, changed) in [
+                (Locale::Fr, "a changé pendant l’envoi"),
+                (Locale::En, "changed while it was sent"),
+            ] {
+                set_locale(locale);
+                assert_eq!(after_name(&Failure::Changed), changed);
+                for failure in [Failure::Changed, Failure::Unreadable, Failure::Vanished] {
+                    let told = after_name(&failure);
+                    assert!(
+                        told.chars().next().is_some_and(char::is_lowercase),
+                        "{told}"
+                    );
+                }
+                assert_eq!(after_name(&Failure::Refused), explain(&Failure::Refused));
+            }
+            set_locale(Locale::Fr);
+        });
+    }
 
     #[test]
     fn each_language_has_its_own_words() {

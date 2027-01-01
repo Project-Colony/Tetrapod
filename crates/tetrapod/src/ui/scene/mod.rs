@@ -354,7 +354,6 @@ pub fn second_ship(look: &Look, deck: &Deck) -> Option<Turned> {
 
 /// How much of the veil colour lies over the picture at `y`, by the stops of a
 /// veil (place in points, part), straight between them.
-#[cfg(test)]
 pub fn alpha(stops: &[(f32, f32)], y: f32) -> f32 {
     let Some(&(first, start)) = stops.first() else {
         return 0.0;
@@ -372,27 +371,52 @@ pub fn alpha(stops: &[(f32, f32)], y: f32) -> f32 {
     stops.last().map_or(0.0, |(_, last)| *last)
 }
 
-/// The darkening behind the name or the headline, at the top.
-pub fn top(deck: &Deck, head: Head) -> Vec<(f32, f32)> {
-    let height = deck.px(match head {
-        Head::Name => 132.0,
-        Head::News => 168.0,
-    });
-    // The small window has the sun of the wide picture behind its first lines.
-    let strength = match (head, deck.small) {
-        (_, true) => 0.66,
-        (Head::Name, false) => 0.45,
-        (Head::News, false) => 0.5,
-    };
-    [
-        (0.0, 1.0),
-        (0.45, 0.97),
-        (0.65, 0.72),
-        (0.85, 0.22),
-        (1.0, 0.0),
-    ]
-    .map(|(at, part)| (at * height, part * strength))
-    .to_vec()
+/// What the darkening of the sky at the top is for: the name and its state
+/// line, a headline, or the headline of a journey. Each has its own in the
+/// design (`dusk` in pc.py).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dusk {
+    Name,
+    News,
+    Journey,
+}
+
+impl From<Head> for Dusk {
+    fn from(head: Head) -> Self {
+        match head {
+            Head::Name => Dusk::Name,
+            Head::News => Dusk::News,
+        }
+    }
+}
+
+/// The design multiplies the sky by a mauve: the colours stay and the sun stays
+/// bright. iced only lays colours over, so the design's strengths are taken at
+/// this part, over a dark wine (`Look::dusk`), which gives its pictures back
+/// within two levels (fitted on the approved home).
+const DUSK_PART: f32 = 0.68;
+
+/// The height of the darkening, how much of it comes from the top, how much
+/// around the head and the width of that: `dusk(h, a, side, w)` of pc.py.
+fn dusk(deck: &Deck, dusk: Dusk) -> (f32, f32, f32, f32) {
+    match (dusk, deck.small) {
+        (Dusk::Name, false) => (132.0, 0.62, 0.62, 640.0),
+        (Dusk::News, false) => (168.0, 0.0, 0.95, 600.0),
+        (Dusk::Journey, false) => (170.0, 0.2, 0.4, 640.0),
+        (Dusk::Name, true) => (150.0, 0.75, 0.5, 420.0),
+        (Dusk::News | Dusk::Journey, true) => (160.0, 0.6, 0.4, 520.0),
+    }
+}
+
+/// The darkening from the top, behind the name or the headline.
+pub fn top(deck: &Deck, head: impl Into<Dusk>) -> Vec<(f32, f32)> {
+    let (height, strength, ..) = dusk(deck, head.into());
+    let height = deck.px(height);
+    Fall::Dusk
+        .stops()
+        .iter()
+        .map(|(at, part)| (at * height, part * strength * DUSK_PART))
+        .collect()
 }
 
 /// The night under the plates and the footer, at the bottom.
@@ -466,9 +490,9 @@ pub fn veils<'a, Message: 'a>(look: &Look, veils: &Veils) -> Vec<Element<'a, Mes
     if veils.quiet {
         drawn.push(whole(0.3));
     }
-    drawn.extend(veil(color, &veils.top));
+    drawn.extend(veil(look.dusk(), &veils.top));
     drawn.extend(veil(color, &veils.bottom));
-    drawn.extend(across(color, &veils.side));
+    drawn.extend(across(look.side_veil(), &veils.side));
     drawn
 }
 
@@ -534,13 +558,15 @@ pub struct Ground {
     pub plates: Vec<(Rectangle, bool)>,
     pub ring: Option<Point>,
     /// The darkening behind the head.
-    pub head: Option<(Point, Size)>,
+    pub head: Option<Calm>,
     pub prints: Vec<Print>,
     /// Pictures cut from the renders, over the still: the crates.
     pub patches: Vec<(Rectangle, Handle)>,
     /// The graphics card may draw the scene: on it, the photos and the crates
     /// are its own, in their places on the ground.
     pub card: bool,
+    /// Lights on the ground: the light of a device over its terrace.
+    pub glows: Vec<Calm>,
 }
 
 impl<Message> canvas::Program<Message> for Ground {
@@ -566,17 +592,14 @@ impl<Message> canvas::Program<Message> for Ground {
         for (plate, hot) in &self.plates {
             shadow(&mut frame, look, *plate, *hot, light);
         }
-        if let Some((middle, half)) = self.head.filter(|_| !look.strong) {
-            calm(&mut frame, look.veil, middle, half, HEAD_CALM);
+        if let Some(head) = self.head.filter(|_| !look.strong) {
+            calm(&mut frame, &head);
         }
         if let Some(ring) = self.ring {
-            calm(
-                &mut frame,
-                look.veil,
-                ring,
-                Size::new(126.0, 38.0),
-                RING_CALM,
-            );
+            calm(&mut frame, &ring_calm(look, ring));
+        }
+        for glow in self.glows.iter().filter(|_| !look.strong) {
+            calm(&mut frame, glow);
         }
         for print in &self.prints {
             if on_card && print.picture.is_some() {
@@ -614,47 +637,188 @@ fn shadow(frame: &mut Frame, look: &Look, plate: Rectangle, hot: bool, light: bo
     }
 }
 
-/// How many ellipses make a darkening, and how much each adds for `total` in
-/// the middle.
-const RINGS: u8 = 8;
+/// How a round darkening or glow goes from its middle (0) to its edge (1): the
+/// stops of the gradients of the design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fall {
+    /// Behind the name or the headline (`dusk` in pc.py).
+    Dusk,
+    /// Behind the words of the ring (`calm`).
+    Calm,
+    /// The warm light around the light of a device (`haloK`).
+    Halo,
+    /// The light itself (`star`).
+    Star,
+}
 
-fn each(total: f32) -> f32 {
-    1.0 - (1.0 - total).powf(1.0 / f32::from(RINGS))
+impl Fall {
+    fn stops(self) -> &'static [(f32, f32)] {
+        match self {
+            Fall::Dusk => &[
+                (0.0, 1.0),
+                (0.45, 0.97),
+                (0.65, 0.72),
+                (0.85, 0.22),
+                (1.0, 0.0),
+            ],
+            Fall::Calm => &[(0.0, 1.0), (0.55, 0.726), (1.0, 0.0)],
+            Fall::Halo => &[(0.0, 1.0), (0.45, 0.32), (1.0, 0.0)],
+            Fall::Star => &[(0.0, 1.0), (0.3, 1.0), (1.0, 0.0)],
+        }
+    }
+
+    /// The part of the middle's strength at `far` from the middle.
+    pub fn at(self, far: f32) -> f32 {
+        alpha(self.stops(), far)
+    }
 }
 
 /// The darkening behind the words of the ring, and behind the name and the
-/// headline, strongest in the middle.
+/// headline, in the middle.
 pub const RING_CALM: f32 = 0.84;
-pub const HEAD_CALM: f32 = 0.6;
 
-/// Where the darkening behind the head is, and its half size.
-pub fn head_calm(deck: &Deck) -> (Point, Size) {
-    let k = deck.px(1.0);
-    (Point::new(0.0, 20.0 * k), Size::new(640.0 * k, 132.0 * k))
+/// A round darkening or glow: its middle, its half size, its strength in the
+/// middle, how it fades and its colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Calm {
+    pub middle: Point,
+    pub half: Size,
+    pub total: f32,
+    pub fall: Fall,
+    pub color: Color,
 }
 
-/// A darkening around words that lie on bright ground, `total` in the middle.
-pub fn calm(frame: &mut Frame, color: Color, middle: Point, half: Size, total: f32) {
-    let rings = RINGS;
-    for ring in 0..rings {
-        let part = 1.0 - f32::from(ring) / f32::from(rings);
-        let path = Path::new(|path| {
-            path.ellipse(canvas::path::arc::Elliptical {
-                center: middle,
-                radii: Vector::new(half.width * part, half.height * part),
-                rotation: Radians(0.0),
-                start_angle: Radians(0.0),
-                end_angle: Radians(std::f32::consts::TAU),
-            });
-        });
-        frame.fill(
-            &path,
-            Color {
-                a: each(total),
-                ..color
-            },
-        );
+impl Calm {
+    /// How much of its colour lies at `point`.
+    #[cfg(test)]
+    pub fn part(&self, point: Point) -> f32 {
+        let far = ((point.x - self.middle.x) / self.half.width)
+            .hypot((point.y - self.middle.y) / self.half.height);
+        self.total * self.fall.at(far)
     }
+}
+
+/// The darkening around the head, in the corner where the name or the
+/// headline starts.
+pub fn head_calm(deck: &Deck, look: &Look, head: impl Into<Dusk>) -> Calm {
+    let (height, _, strength, width) = dusk(deck, head.into());
+    let k = deck.px(1.0);
+    Calm {
+        middle: Point::new(0.0, 20.0 * k),
+        half: Size::new(width * k, height * k),
+        total: strength * DUSK_PART,
+        fall: Fall::Dusk,
+        color: look.dusk(),
+    }
+}
+
+/// The light of a device over its terrace, when its card shows the terrace
+/// without the ship: warm as its lamp, red for a device that took the name of
+/// a known one. A small window has its card over the whole scene.
+pub fn terrace_light(look: &Look, deck: &Deck, shade: Shade) -> Vec<Calm> {
+    let Placed::Picture(picture) = deck.place(Scene::Arrival) else {
+        return Vec::new();
+    };
+    let frame = tetrapod_scene::Places::get().frame(Scene::Arrival);
+    let Some(light) = frame
+        .anchors
+        .get("light")
+        .filter(|_| shade.is_bare() && !deck.small)
+    else {
+        return Vec::new();
+    };
+    let [x, y] = picture.at(*light);
+    let middle = Point::new(x, y);
+    // Kaya's red is the deep one of the design's warning lamps.
+    let red = if look.mode == tetrapod_scene::Mode::Kaya {
+        Color::from_rgb8(0xff, 0x3a, 0x26)
+    } else {
+        look.error
+    };
+    let (color, wide, strength) = match shade {
+        Shade::Alarm => (red, 170.0, 0.7),
+        _ => (look.lamp, 120.0, 0.55),
+    };
+    let round = |half: f32, total: f32, fall: Fall, color: Color| Calm {
+        middle,
+        half: Size::new(deck.px(half), deck.px(half)),
+        total,
+        fall,
+        color,
+    };
+    vec![
+        round(wide, strength, Fall::Halo, color),
+        round(14.0, 0.9, Fall::Star, mix(color, Color::WHITE, 0.35)),
+        round(4.0, 1.0, Fall::Star, Color::from_rgb8(0xff, 0xfa, 0xf0)),
+    ]
+}
+
+/// The darkening behind the words of the ring of light.
+pub fn ring_calm(look: &Look, ring: Point) -> Calm {
+    Calm {
+        middle: ring,
+        half: Size::new(126.0, 38.0),
+        total: RING_CALM,
+        fall: Fall::Calm,
+        color: look.veil,
+    }
+}
+
+/// Pixels across a picture of a fall: stretched to the size of the calm, its
+/// steps stay under one level.
+const FALL_SIDE: u32 = 128;
+
+/// A picture of a fall with its colour.
+type Made = (([u8; 4], Fall), Handle);
+
+/// The picture of a fall in one colour, made once for each colour.
+fn fall_picture(color: Color, fall: Fall) -> Handle {
+    static MADE: Mutex<Vec<Made>> = Mutex::new(Vec::new());
+    let key = (color.into_rgba8(), fall);
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, handle)) = made.iter().find(|(one, _)| *one == key) {
+        return handle.clone();
+    }
+    let [r, g, b, a] = key.0;
+    let side = FALL_SIDE as f32;
+    let mut pixels = Vec::with_capacity((FALL_SIDE * FALL_SIDE * 4) as usize);
+    for y in 0..FALL_SIDE {
+        for x in 0..FALL_SIDE {
+            let far =
+                ((x as f32 + 0.5) / side * 2.0 - 1.0).hypot((y as f32 + 0.5) / side * 2.0 - 1.0);
+            let part = f32::from(a) * fall.at(far);
+            pixels.extend_from_slice(&[r, g, b, part.round() as u8]);
+        }
+    }
+    let handle = Handle::from_rgba(FALL_SIDE, FALL_SIDE, pixels);
+    // A theme or two at a time: the oldest go.
+    if made.len() >= 24 {
+        made.remove(0);
+    }
+    made.push((key, handle.clone()));
+    handle
+}
+
+/// A round darkening or glow, smooth from its middle to its edge.
+pub fn calm(frame: &mut Frame, calm: &Calm) {
+    let Calm {
+        middle,
+        half,
+        total,
+        ..
+    } = *calm;
+    if total <= 0.0 || half.width <= 0.0 || half.height <= 0.0 {
+        return;
+    }
+    let color = Color {
+        a: total.min(1.0),
+        ..calm.color
+    };
+    let bounds = Rectangle::new(
+        Point::new(middle.x - half.width, middle.y - half.height),
+        Size::new(2.0 * half.width, 2.0 * half.height),
+    );
+    frame.draw_image(bounds, canvas::Image::new(fall_picture(color, calm.fall)));
 }
 
 /// A file on the ground: a print with a white edge, or a dark card with the
@@ -715,6 +879,42 @@ mod tests {
         assert_eq!(alpha(&stops, 400.0), 1.0);
     }
 
+    /// The darkenings behind the words and the glow of the lights go down
+    /// smoothly, as the gradients of the design do: no ring of them shows.
+    #[test]
+    fn a_darkening_fades_without_steps() {
+        for fall in [Fall::Dusk, Fall::Calm, Fall::Halo, Fall::Star] {
+            assert_eq!(fall.at(0.0), 1.0, "{fall:?}");
+            assert_eq!(fall.at(1.0), 0.0, "{fall:?}");
+            let color = Color::from_rgba(0.1, 0.0, 0.05, RING_CALM);
+            let Handle::Rgba { pixels, width, .. } = fall_picture(color, fall) else {
+                panic!("{fall:?} is not a picture");
+            };
+            let side = width as usize;
+            let alpha = |x: usize, y: usize| i32::from(pixels[(y * side + x) * 4 + 3]);
+            let mut steepest = 0;
+            for y in 0..side {
+                for x in 1..side {
+                    steepest = steepest.max((alpha(x, y) - alpha(x - 1, y)).abs());
+                }
+            }
+            // Between two pixels of the picture, which is stretched smoothly
+            // over the window. A ring of the old drawing added about 50 levels
+            // at once.
+            assert!(
+                steepest <= 10,
+                "{fall:?}: {steepest} levels between two pixels"
+            );
+            // The pixels next to the middle are half a pixel away from it.
+            let middle = alpha(side / 2, side / 2);
+            assert!(
+                (middle - 214).abs() <= 6,
+                "{fall:?}: {middle} in the middle"
+            );
+            assert_eq!(alpha(0, 0), 0, "{fall:?} in a corner");
+        }
+    }
+
     #[test]
     fn every_text_over_the_scene_is_read_in_every_theme() {
         with_globals(|| {
@@ -758,7 +958,7 @@ mod tests {
                         let look = Look::current(window);
                         let deck = Deck::new(window, &look);
                         let veils = Veils {
-                            side: crate::screens::panel::side(&deck),
+                            side: crate::screens::panel::side(&deck, &look),
                             ..Veils::default()
                         };
                         for (scene, shade) in [
@@ -790,30 +990,24 @@ mod tests {
                     let window = Size::new(1100.0, 720.0);
                     let look = Look::current(window);
                     let deck = Deck::new(window, &look);
-                    let head = vec![(head_calm(&deck), HEAD_CALM)];
                     for scene in [Scene::Flight, Scene::Arrival, Scene::Landing] {
+                        let head = vec![head_calm(&deck, &look, Dusk::Journey)];
                         let veils = Veils {
-                            top: super::top(&deck, Head::News),
+                            top: super::top(&deck, Dusk::Journey),
                             bottom: crate::screens::journey::bottom(&deck, scene),
                             ..Veils::default()
                         };
-                        let ground = Under::with(
-                            &look,
-                            &deck,
-                            scene,
-                            Shade::Plain,
-                            veils,
-                            head.clone(),
-                            half,
-                        );
+                        let ground =
+                            Under::with(&look, &deck, scene, Shade::Plain, veils, head, half);
                         check(
                             &ground,
                             &measure::journey(&look, &deck, 2),
                             &format!("journey over {scene:?}"),
                         );
                     }
+                    let head = vec![head_calm(&deck, &look, Dusk::News)];
                     let veils = Veils {
-                        top: super::top(&deck, Head::News),
+                        top: super::top(&deck, Dusk::News),
                         bottom: crate::screens::waiting::bottom(&deck),
                         ..Veils::default()
                     };

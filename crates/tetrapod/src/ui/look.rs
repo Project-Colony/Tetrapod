@@ -134,6 +134,27 @@ impl Look {
         }
     }
 
+    /// The colour the sky is darkened with at the top. The design multiplies
+    /// the evening sky of kaya by a mauve; laid over, this wine gives the same
+    /// colours back (`ui::scene::DUSK_PART`). Other themes darken with their veil.
+    pub fn dusk(&self) -> Color {
+        if self.mode == Mode::Kaya && !self.strong {
+            Color::from_rgb8(0x2e, 0x02, 0x0a)
+        } else {
+            self.veil
+        }
+    }
+
+    /// The colour of the veil beside a side panel: the plum of the design with
+    /// kaya, the veil elsewhere (`screens::panel::side`).
+    pub fn side_veil(&self) -> Color {
+        if self.mode == Mode::Kaya && !self.strong {
+            Color::from_rgb8(0x23, 0x10, 0x1d)
+        } else {
+            self.veil
+        }
+    }
+
     /// The same for the texts that lie on the scene, under its veils: readable
     /// on a veil a little less dark than its colour, since the picture shows
     /// through.

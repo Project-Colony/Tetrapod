@@ -1076,6 +1076,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Nothing has arrived for a minute, so the transfer was stopped. Keep the app open on the other device and send again.",
     ),
     ("failure_closed", "Tetrapod was closed during the transfer."),
+    ("after_name_changed", "changed while it was sent"),
+    ("after_name_unreadable", "cannot be read"),
+    ("after_name_vanished", "is no longer there"),
     ("failure_vanished", "The file is no longer there."),
     (
         "failure_unreadable",

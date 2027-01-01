@@ -97,6 +97,33 @@ pub fn main_button(look: &Look) -> [Color; 2] {
         .unwrap_or_else(|| ends(away))
 }
 
+/// The colour over a plate that files are held over, with how much of it lies
+/// at its top, two thirds down and at its bottom: the copper of the design with
+/// kaya, the lamps' colour in other themes. Lighter where the words on it would
+/// not be read.
+pub fn hot(look: &Look) -> (Color, [f32; 3]) {
+    let (color, parts) = if look.mode == tetrapod_scene::Mode::Kaya {
+        (Color::from_rgb8(0xff, 0x8a, 0x2a), [0.5, 0.34, 0.24])
+    } else {
+        (look.lamp, [0.42, 0.26, 0.16])
+    };
+    let words = on(look);
+    let [top, bottom, ..] = metal(look);
+    let read = |[first, _, last]: [f32; 3]| {
+        [(top, first), (bottom, last)].iter().all(|(metal, part)| {
+            let fill = mix(*metal, color, *part);
+            [words.heading, words.text]
+                .iter()
+                .all(|ink| contrast_ratio(*ink, fill) >= 4.5)
+        })
+    };
+    let parts = (0u8..=10)
+        .map(|step| parts.map(|part| part * f32::from(10 - step) / 10.0))
+        .find(|parts| read(*parts))
+        .unwrap_or([0.0; 3]);
+    (color, parts)
+}
+
 fn rounded(at: Point, size: Size, radius: f32) -> Path {
     Path::rounded_rectangle(at, size, border::radius(radius.min(size.height / 2.0)))
 }
@@ -199,31 +226,14 @@ pub fn paint(frame: &mut Frame, look: &Look, plate: Plate, status: Status) {
             ..mix(look.lamp, Color::WHITE, 0.25)
         };
         frame.stroke(&shape, Stroke::default().with_color(glow).with_width(2.0));
+        let (color, [top, middle, bottom]) = hot(look);
         let wash = linear(
             at,
             Point::new(at.x, end.y),
             &[
-                (
-                    0.0,
-                    Color {
-                        a: 0.42,
-                        ..look.lamp
-                    },
-                ),
-                (
-                    0.6,
-                    Color {
-                        a: 0.26,
-                        ..look.lamp
-                    },
-                ),
-                (
-                    1.0,
-                    Color {
-                        a: 0.16,
-                        ..look.lamp
-                    },
-                ),
+                (0.0, Color { a: top, ..color }),
+                (0.6, Color { a: middle, ..color }),
+                (1.0, Color { a: bottom, ..color }),
             ],
         );
         frame.fill(
@@ -233,6 +243,20 @@ pub fn paint(frame: &mut Frame, look: &Look, plate: Plate, status: Status) {
                 ..Fill::default()
             },
         );
+        // The design glows brightest along the inside of its edge.
+        for (inset, alpha) in [(2.0, 0.30), (4.5, 0.16), (8.0, 0.07)] {
+            let rim = rounded(
+                Point::new(at.x + inset, at.y + inset),
+                Size::new(size.width - 2.0 * inset, size.height - 2.0 * inset),
+                radius - inset,
+            );
+            frame.stroke(
+                &rim,
+                Stroke::default()
+                    .with_color(Color { a: alpha, ..color })
+                    .with_width(3.0),
+            );
+        }
     }
     if plate.chosen {
         frame.stroke(
@@ -390,6 +414,23 @@ mod tests {
                         for (color, what) in [(words.heading, "names"), (words.muted, "lines")] {
                             let ratio = contrast_ratio(color, *metal);
                             assert!(ratio >= floor, "{family} {variant}, {what}: {ratio:.2}");
+                        }
+                    }
+                    // Under the words of a plate that files are held over (the
+                    // light of its edge stays outside of them). High contrast
+                    // has none.
+                    let (hot_color, [top, _, bottom]) = hot(&look);
+                    if (family, variant, strong) == ("stellar_blade", "kaya", false) {
+                        assert!(top >= 0.5, "kaya keeps the copper of the design: {top}");
+                    }
+                    let [metal_top, metal_bottom, ..] = metal(&look);
+                    let washed = [(metal_top, top), (metal_bottom, bottom)];
+                    for (metal, part) in washed.into_iter().filter(|_| !strong) {
+                        let fill = mix(metal, hot_color, part);
+                        // Its line says what a drop does, in the colour of texts.
+                        for (color, what) in [(words.heading, "names"), (words.text, "lines")] {
+                            let ratio = contrast_ratio(color, fill);
+                            assert!(ratio >= 4.5, "{family} {variant}, {what} hot: {ratio:.2}");
                         }
                     }
                     for fill in main_button(&look) {

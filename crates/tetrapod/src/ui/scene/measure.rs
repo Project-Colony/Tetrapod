@@ -3,13 +3,13 @@
 //! the processor with the veils added here; a picture drawn by the graphics
 //! card already has its veils.
 
-use super::{HEAD_CALM, RING_CALM, RINGS, Shade, Veils, alpha, each, head_calm, painted};
+use super::{Calm, Shade, Veils, alpha, head_calm, painted, ring_calm};
 use crate::i18n::t;
 use crate::ui::deck::{ASCENT, BIG, BODY, Deck, HEAD, Head, MID, TITLE};
 use crate::ui::fit::measure;
 use crate::ui::look::Look;
 use iced::widget::image::Handle;
-use iced::{Color, Point, Size};
+use iced::{Color, Point};
 use tetrapod_scene::Scene;
 
 /// A text to measure: where its baseline starts, its size, its length, its
@@ -24,16 +24,20 @@ pub struct Under {
     height: usize,
     scale: f32,
     veil: [f32; 3],
+    /// The colour of the darkening from the top.
+    dusk: [f32; 3],
+    /// The colour of the veil beside a panel.
+    side: [f32; 3],
     strong: bool,
     veils: Veils,
-    calms: Vec<((Point, Size), f32)>,
+    calms: Vec<Calm>,
 }
 
 impl Under {
     pub fn new(look: &Look, deck: &Deck, scene: Scene, head: Head, quiet: bool) -> Self {
-        let mut calms = vec![(head_calm(deck), HEAD_CALM)];
+        let mut calms = vec![head_calm(deck, look, head)];
         if let Some(ring) = deck.ring(scene).filter(|_| !quiet) {
-            calms.push(((ring, Size::new(126.0, 38.0)), RING_CALM));
+            calms.push(ring_calm(look, ring));
         }
         let veils = Veils {
             top: super::top(deck, head),
@@ -50,7 +54,7 @@ impl Under {
         scene: Scene,
         shade: Shade,
         veils: Veils,
-        calms: Vec<((Point, Size), f32)>,
+        calms: Vec<Calm>,
         scale: f32,
     ) -> Self {
         let width = (deck.window.width * scale).round() as usize;
@@ -70,6 +74,14 @@ impl Under {
             height,
             scale,
             veil: [look.veil.r, look.veil.g, look.veil.b],
+            dusk: {
+                let dusk = look.dusk();
+                [dusk.r, dusk.g, dusk.b]
+            },
+            side: {
+                let side = look.side_veil();
+                [side.r, side.g, side.b]
+            },
             strong: look.strong,
             veils,
             calms,
@@ -89,6 +101,8 @@ impl Under {
             height,
             scale,
             veil: [0.0; 3],
+            dusk: [0.0; 3],
+            side: [0.0; 3],
             strong: false,
             veils: Veils::default(),
             calms: Vec::new(),
@@ -105,11 +119,12 @@ impl Under {
             return None;
         }
         let mut pixel = *self.pixels.get(py * self.width + px)?;
-        let over = |pixel: &mut [f32; 3], part: f32| {
+        let lay = |pixel: &mut [f32; 3], color: [f32; 3], part: f32| {
             for c in 0..3 {
-                pixel[c] += (self.veil[c] - pixel[c]) * part;
+                pixel[c] += (color[c] - pixel[c]) * part;
             }
         };
+        let over = |pixel: &mut [f32; 3], part: f32| lay(pixel, self.veil, part);
         let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
         if self.strong {
             over(&mut pixel, 0.88);
@@ -122,21 +137,17 @@ impl Under {
         if let (Some(first), Some(last)) = (veils.top.first(), veils.top.last())
             && (first.0..=last.0).contains(&y)
         {
-            over(&mut pixel, alpha(&veils.top, y));
+            lay(&mut pixel, self.dusk, alpha(&veils.top, y));
         }
         if veils.bottom.first().is_some_and(|first| y >= first.0) {
             over(&mut pixel, alpha(&veils.bottom, y));
         }
         if veils.side.first().is_some_and(|first| x >= first.0) {
-            over(&mut pixel, alpha(&veils.side, x));
+            lay(&mut pixel, self.side, alpha(&veils.side, x));
         }
-        for ((middle, half), total) in &self.calms {
-            let far = ((x - middle.x) / half.width).hypot((y - middle.y) / half.height);
-            for step in 0..RINGS {
-                if far <= 1.0 - f32::from(step) / f32::from(RINGS) {
-                    over(&mut pixel, each(*total));
-                }
-            }
+        for calm in &self.calms {
+            let color = [calm.color.r, calm.color.g, calm.color.b];
+            lay(&mut pixel, color, calm.part(Point::new(x, y)));
         }
         Some(pixel)
     }

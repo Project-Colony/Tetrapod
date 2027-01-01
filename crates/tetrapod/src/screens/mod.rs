@@ -15,9 +15,9 @@ use crate::engine::state::Standing;
 use crate::i18n::t;
 use crate::ui::Look;
 use crate::ui::controls::{self, words};
-use crate::ui::deck::{Head, TITLE};
+use crate::ui::deck::TITLE;
 use crate::ui::icons::Icon;
-use crate::ui::scene::{self, Ground, Print, Shade, Veils};
+use crate::ui::scene::{self, Dusk, Ground, Print, Shade, Veils};
 use iced::alignment::Vertical;
 use iced::widget::{canvas, container, row, stack};
 use iced::{Element, Length, Padding, border};
@@ -252,16 +252,16 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     let head = header::kind(app);
     let veils = match &front {
         Front::Panel(_) => Veils {
-            side: panel::side(deck),
+            side: panel::side(deck, look),
             ..Veils::default()
         },
         Front::Journey(_) => Veils {
-            top: scene::top(deck, Head::News),
+            top: scene::top(deck, Dusk::Journey),
             bottom: journey::bottom(deck, scene),
             ..Veils::default()
         },
         Front::Waiting => Veils {
-            top: scene::top(deck, Head::News),
+            top: scene::top(deck, Dusk::News),
             bottom: waiting::bottom(deck),
             ..Veils::default()
         },
@@ -298,7 +298,12 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         look: *look,
         plates: shadows.chain(deck.last.map(|last| (last, false))).collect(),
         ring,
-        head: (!matches!(front, Front::Panel(_))).then(|| scene::head_calm(deck)),
+        head: match front {
+            Front::Panel(_) => None,
+            Front::Journey(_) => Some(scene::head_calm(deck, look, Dusk::Journey)),
+            Front::Waiting => Some(scene::head_calm(deck, look, Dusk::News)),
+            Front::Page | Front::Home => Some(scene::head_calm(deck, look, head)),
+        },
         prints: if is_home {
             prints(app, deck, scene)
         } else {
@@ -306,6 +311,7 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         },
         patches,
         card: alive,
+        glows: scene::terrace_light(look, deck, shade),
     };
     layers = layers.push(canvas(ground).width(Length::Fill).height(Length::Fill));
     #[cfg(test)]

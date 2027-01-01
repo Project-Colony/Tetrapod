@@ -1129,6 +1129,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "failure_closed",
         "Tetrapod a été fermé pendant le transfert.",
     ),
+    ("after_name_changed", "a changé pendant l’envoi"),
+    ("after_name_unreadable", "ne peut pas être lu"),
+    ("after_name_vanished", "n’est plus là"),
     ("failure_vanished", "Le fichier n’est plus là."),
     (
         "failure_unreadable",

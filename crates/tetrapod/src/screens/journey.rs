@@ -13,6 +13,7 @@ use crate::ui::deck::{BIG, BODY, Deck, HEAD, MID};
 use crate::ui::fit::measure;
 use crate::ui::icons::{self, Icon};
 use crate::ui::look::mix;
+use crate::ui::scene::{Calm, Fall};
 use crate::wording;
 use iced::alignment::Vertical;
 use iced::widget::canvas::{self, Frame, Geometry, Path};
@@ -594,7 +595,7 @@ fn result<'a>(
             (width - name_room - retry_width - look.px(22.0 + 30.0)).max(look.px(60.0));
         // The whole explanation where it fits, else its first sentence: the
         // list that Copier la liste gives has the rest.
-        let whole = wording::explain(&first.why);
+        let whole = wording::after_name(&first.why);
         let reason = |text: &str| match failed {
             1 => text.to_string(),
             _ => format!("{text}, {}", wording::others(failed - 1)),
@@ -984,17 +985,22 @@ impl<Message> canvas::Program<Message> for Beacons {
         }
         let glow = mix(look.lamp, Color::WHITE, 0.35);
         for (index, (light, nose)) in self.lights.iter().enumerate() {
-            let halo = crate::ui::scene::calm;
-            halo(
-                &mut frame,
-                Color {
-                    a: 0.35,
-                    ..look.lamp
-                },
-                *light,
-                Size::new(40.0, 40.0),
-                0.22,
-            );
+            // The warm light around it, then the light itself (`haloK` and
+            // `star` of the design).
+            let shrink = index as f32 * 2.0;
+            for (half, total, fall, color) in [
+                (46.0, 0.5, Fall::Halo, look.lamp),
+                (9.5 - shrink, 0.85, Fall::Star, glow),
+            ] {
+                let calm = Calm {
+                    middle: *light,
+                    half: Size::new(half, half),
+                    total,
+                    fall,
+                    color,
+                };
+                crate::ui::scene::calm(&mut frame, &calm);
+            }
             // Beads from the nose up to the light, the nearest brightest.
             let beads = if on_card { 0 } else { 7 };
             for step in 1..beads {
@@ -1012,11 +1018,6 @@ impl<Message> canvas::Program<Message> for Beacons {
                     },
                 );
             }
-            let shrink = index as f32 * 2.0;
-            frame.fill(
-                &Path::circle(*light, 9.5 - shrink),
-                Color { a: 0.35, ..glow },
-            );
             let dot = match self.radius.filter(|_| on_card && index == 0) {
                 Some(radius) => radius * 0.55,
                 None => 3.6 - 0.6 * index as f32,

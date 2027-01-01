@@ -458,7 +458,7 @@ pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>
         let name = controls::name(&scene, crate::NAME, MID, Message::TogglePreferences);
         head.push(
             pin(name)
-                .x(deck.name.x - side)
+                .x(deck.name.x)
                 .y(Deck::top_of(deck.name.y, look.px(MID)) - look.px(2.0))
                 .into(),
         );
@@ -508,7 +508,7 @@ pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>
             .flush(side);
             head.push(
                 pin(headline)
-                    .x(deck.headline.x - side)
+                    .x(deck.headline.x)
                     .y(Deck::top_of(deck.headline.y, look.px(HEAD)) - look.px(2.0))
                     .into(),
             );
@@ -529,7 +529,7 @@ pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>
             let name = controls::name(&scene, crate::NAME, TITLE, Message::TogglePreferences);
             head.push(
                 pin(name)
-                    .x(deck.name.x - side)
+                    .x(deck.name.x)
                     .y(Deck::top_of(deck.name.y, look.px(TITLE)) - look.px(2.0))
                     .into(),
             );
@@ -636,18 +636,18 @@ pub fn ring<'a>(app: &App, look: &Look, deck: &Deck, scene: Scene) -> Option<Ele
     let focus = look;
     let press = Press::new(content, move |frame, status| {
         if status.hover > 0.0 || status.pressed {
-            let strength = if status.pressed {
-                0.24
-            } else {
-                0.1 * status.hover
+            let glow = crate::ui::scene::Calm {
+                middle: Point::new(frame.width() / 2.0, frame.height() / 2.0),
+                half: Size::new(frame.width() / 2.0, frame.height() / 2.0),
+                total: if status.pressed {
+                    0.6
+                } else {
+                    0.25 * status.hover
+                },
+                fall: crate::ui::scene::Fall::Calm,
+                color: focus.lamp,
             };
-            let middle = Point::new(frame.width() / 2.0, frame.height() / 2.0);
-            let glow = iced::Color {
-                a: strength,
-                ..focus.lamp
-            };
-            let half = Size::new(frame.width() / 2.0, frame.height() / 2.0);
-            crate::ui::scene::calm(frame, glow, middle, half, 0.6);
+            crate::ui::scene::calm(frame, &glow);
         }
         if status.focused {
             let ring = iced::widget::canvas::Path::rounded_rectangle(

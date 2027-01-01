@@ -26,32 +26,52 @@ pub fn card(app: &App) -> Option<Card<'_>> {
 /// The veil of the panel, from the left edge of the window to the right, in
 /// points: where it starts to darken, and how much at each place. The design
 /// starts at 470 and reaches .62 where its panel starts, at 684 in a window of
-/// 1100. Its quiet lines and links did not stay readable there over the
-/// brightest skies of every theme: the veil reaches .78 at the panel and .88
-/// at the edge.
-pub fn side(deck: &Deck) -> Vec<(f32, f32)> {
+/// 1100, in a plum (`Look::side_veil`); kaya keeps it. In other themes its quiet
+/// lines and links did not stay readable there over the brightest skies: the
+/// veil reaches .78 at the panel and .88 at the edge.
+pub fn side(deck: &Deck, look: &Look) -> Vec<(f32, f32)> {
     if deck.small {
         return vec![(0.0, 0.88), (deck.window.width, 0.88)];
     }
     let start = deck.panel.x;
     let end = deck.window.width;
     let before = start - deck.px(214.0).min(start);
-    let lead = [
-        (0.0, 0.0),
-        (0.187, 0.03),
-        (0.374, 0.10),
-        (0.537, 0.22),
-        (0.701, 0.38),
-        (0.85, 0.58),
-        (1.0, 0.78),
-    ];
+    let design = look.side_veil() != look.veil;
+    type Stops = &'static [(f32, f32)];
+    let (lead, rest): (Stops, Stops) = if design {
+        (
+            &[
+                (0.0, 0.0),
+                (0.187, 0.02),
+                (0.374, 0.08),
+                (0.537, 0.18),
+                (0.701, 0.30),
+                (0.85, 0.46),
+                (1.0, 0.62),
+            ],
+            &[(0.11, 0.72), (0.24, 0.78), (0.67, 0.81), (1.0, 0.82)],
+        )
+    } else {
+        (
+            &[
+                (0.0, 0.0),
+                (0.187, 0.03),
+                (0.374, 0.10),
+                (0.537, 0.22),
+                (0.701, 0.38),
+                (0.85, 0.58),
+                (1.0, 0.78),
+            ],
+            &[(0.11, 0.83), (0.24, 0.86), (0.67, 0.88), (1.0, 0.88)],
+        )
+    };
     let mut stops: Vec<(f32, f32)> = lead
         .iter()
         .map(|(at, part)| (before + at * (start - before), *part))
         .collect();
-    let rest = end - start;
-    for (at, part) in [(0.11, 0.83), (0.24, 0.86), (0.67, 0.88), (1.0, 0.88)] {
-        stops.push((start + at * rest, part));
+    let width = end - start;
+    for (at, part) in rest {
+        stops.push((start + at * width, *part));
     }
     stops
 }

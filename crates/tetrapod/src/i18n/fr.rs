@@ -487,7 +487,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "away_desc",
         "Il n’est pas sur le réseau en ce moment. Ouvrez-y LocalSend ou Tetrapod.",
     ),
-    ("whole_code", "Empreinte de son certificat"),
     ("way_out", "Dernière réponse\u{a0}: {when}"),
     ("way_out_silent", "Il ne répond plus, vu {when}"),
     ("way_out_never", "Il ne répond pas à cette adresse"),

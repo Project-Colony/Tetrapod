@@ -452,7 +452,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "away_desc",
         "It is not on the network now. Open LocalSend or Tetrapod on it.",
     ),
-    ("whole_code", "Fingerprint of its certificate"),
     ("way_out", "Last answer: {when}"),
     ("way_out_silent", "It no longer answers, seen {when}"),
     ("way_out_never", "It does not answer at this address"),

@@ -12,7 +12,7 @@ use crate::ui::deck::MID;
 use crate::ui::look::PANEL_TEXT;
 use crate::wording;
 use iced::widget::{Column, column, container, row, space};
-use iced::{Color, Element, Length, Padding};
+use iced::{Element, Length};
 
 /// Files were dropped on a device that is not known.
 pub fn stranger<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
@@ -159,41 +159,7 @@ pub fn impostor<'a>(desk: &Desk<'a>, device: &'a Device) -> Option<Sheet<'a>> {
     ]
     .spacing(look.px(4.0));
     // On a plate of metal, with a red lamp on its left edge.
-    let lamp = container(space().width(3.0).height(look.px(22.0))).style({
-        let red = look.error;
-        move |_theme| container::Style {
-            background: Some(red.into()),
-            border: iced::border::rounded(1.5),
-            ..container::Style::default()
-        }
-    });
-    let block = row![lamp, block].spacing(look.px(12.0));
-    let [top, bottom, lit, _] = crate::ui::plate::metal(look);
-    let strong = look.strong;
-    let heading = look.heading;
-    let block = container(block)
-        .padding(Padding::from([look.px(14.0), look.px(16.0)]))
-        .width(Length::Fill)
-        .style(move |_theme| {
-            let metal = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI * 0.9))
-                .add_stop(0.0, top)
-                .add_stop(1.0, bottom);
-            let (edge, width) = if strong {
-                (heading, 1.5)
-            } else {
-                (Color { a: 0.22, ..lit }, 1.0)
-            };
-            container::Style {
-                background: Some(iced::Background::Gradient(metal.into())),
-                border: iced::border::rounded(20).color(edge).width(width),
-                shadow: iced::Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, if strong { 0.0 } else { 0.45 }),
-                    offset: iced::Vector::new(0.0, 8.0),
-                    blur_radius: 20.0,
-                },
-                ..container::Style::default()
-            }
-        });
+    let block = desk.metal_block(block, look.error);
     let compare = Message::Open(Panel::Compare(device.fingerprint.clone()));
     let content = desk
         .column()

@@ -96,21 +96,23 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     // What waits comes first, and leaves no room for the rest.
     let is_whole = !is_waited || app.all_links;
     if is_whole {
+        // The fingerprint on its plate, as "Carte d'un appareil".
+        let name = [("name", device.name.as_str())];
+        let print = column![
+            words(look, t("fingerprint_title"), MID / PANEL_TEXT, look.heading),
+            desk.below(t_with("fingerprint_sub", &name)),
+            iced::widget::space().height(look.px(4.0)),
+            fingerprint_grid(desk, id),
+        ]
+        .spacing(look.px(2.0));
         content = content
             .push(ways(desk, device))
-            .push(
-                row![
-                    desk.below(t("whole_code")),
-                    link(
-                        look,
-                        t("compare"),
-                        Message::Open(Panel::Compare(id.clone()))
-                    ),
-                ]
-                .spacing(look.px(8.0))
-                .align_y(Vertical::Center),
-            )
-            .push(fingerprint_grid(desk, id));
+            .push(desk.metal_block(print, look.lamp))
+            .push(link(
+                look,
+                t("compare"),
+                Message::Open(Panel::Compare(id.clone())),
+            ));
     }
 
     if let Standing::Known(accept) = &device.standing

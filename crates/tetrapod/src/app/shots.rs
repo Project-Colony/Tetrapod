@@ -435,11 +435,12 @@ fn design(name: &str) -> Driver {
         "pare-feu" => Driver::new(pare_feu()),
         "demande-petite" => Driver::new(sized(demande(), 480.0, 640.0)),
         "route-petite" => Driver::new(sized(en_route(true), 480.0, 640.0)),
+        "petite-720" => Driver::new(sized(app(demo::calm()), 720.0, 960.0)),
         _ => Driver::new(accueil()),
     }
 }
 
-const DESIGN: [&str; 18] = [
+const DESIGN: [&str; 19] = [
     "accueil",
     "glisse",
     "wayland",
@@ -458,6 +459,7 @@ const DESIGN: [&str; 18] = [
     "pare-feu",
     "demande-petite",
     "route-petite",
+    "petite-720",
 ];
 const LARGER: [Change; 2] = [
     Change::FontSize(FontSize::Large),

@@ -1887,7 +1887,57 @@ fn a_small_window_keeps_every_way_to_add_files_and_what_waits() {
             if parked {
                 bench.driver.click_on(crate::screens::header::WAITING);
                 assert_eq!(bench.app().panel, Some(Panel::Waiting), "{width}");
+                bench.update(Message::ClosePanel);
             }
+            // With the largest texts the words take more lines, whole.
+            for change in [
+                Change::FontSize(colony_ui::FontSize::Large),
+                Change::TextSize(colony_ui::TextSize::Large),
+            ] {
+                bench.update(Message::Edit(Edit::Standard(change)));
+            }
+            bench.driver.wait(0.0);
+            let look = crate::ui::Look::current(window);
+            let size = look.px(crate::ui::deck::BODY).round();
+            let mut words = vec!["Fichiers", "Dossier", "Texte", "Coller"];
+            if parked {
+                words.push("1 en attente");
+            }
+            let texts = bench.driver.texts();
+            for word in words {
+                let Some((bounds, _)) = texts.iter().find(|(_, text)| text == word) else {
+                    panic!("{width}: {word} is not in {texts:?}");
+                };
+                let whole = crate::ui::fit::measure(word, look.typo.medium, size, f32::MAX).width;
+                assert!(
+                    bounds.x + bounds.width <= width && bounds.width + 0.5 >= whole,
+                    "{width}: {word} at {bounds:?}, {whole} wide"
+                );
+            }
+            // The plates stay under the head: the headline, its size and the
+            // search.
+            let head = ["12 fichiers", "12 en attente", "64\u{a0}Mo", "Chercher"];
+            let head: Vec<_> = texts
+                .iter()
+                .filter(|(_, text)| head.contains(&text.as_str()))
+                .collect();
+            assert_eq!(head.len(), 3, "{width}: {texts:?}");
+            let line = head
+                .iter()
+                .map(|(bounds, _)| bounds.y + bounds.height)
+                .fold(0.0, f32::max);
+            let plates = bench.driver.stops();
+            let plates = plates.iter().filter(|(id, _)| {
+                id.as_ref()
+                    .is_some_and(|id| format!("{id:?}").contains("\"device-"))
+            });
+            for (_, plate) in plates {
+                assert!(
+                    plate.y >= line,
+                    "{width}: {plate:?} over the head ending at {line}"
+                );
+            }
+            preferences::Prefs::default().standard.apply();
         }
     });
 }

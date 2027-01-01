@@ -175,9 +175,10 @@ impl Deck {
         length * self.text
     }
 
-    /// The plates higher by one line, for a footer on two lines.
-    pub fn footer_on_two_lines(mut self) -> Self {
-        let line = self.px(BODY * 1.3 + 10.0);
+    /// The plates higher by one line for each line of the footer beyond the
+    /// first.
+    pub fn footer_lines(mut self, more: u8) -> Self {
+        let line = self.px(BODY * 1.3 + 10.0) * f32::from(more);
         self.lift = line;
         self.room.height = (self.room.height - line).max(0.0);
         self.veil_from -= line;

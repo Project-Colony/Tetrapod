@@ -304,11 +304,11 @@ pub fn name<'a, Message: Clone + 'a>(
 /// The margin of [`name`] on each side.
 pub const NAME_SIDE: f32 = 8.0;
 
-/// A quiet action of the scene: a drawing in the colour of the lamps, a word,
-/// and the key that does the same.
+/// A quiet action of the scene: a drawing in the colour of the lamps (none
+/// where there is no room), a word, and the key that does the same.
 pub fn action<'a, Message: Clone + 'a>(
     look: &Look,
-    icon: Icon,
+    icon: impl Into<Option<Icon>>,
     label: &str,
     key: Option<&str>,
     message: Option<Message>,
@@ -332,8 +332,12 @@ pub fn action<'a, Message: Clone + 'a>(
             .color(look.muted)
             .wrapping(text::Wrapping::None)
     });
-    let drawing = icons::element(icon, look.px(24.0), look.lamp_text(), look.px(1.6));
-    let content = row![drawing, word]
+    let drawing = icon
+        .into()
+        .map(|icon| icons::element(icon, look.px(24.0), look.lamp_text(), look.px(1.6)));
+    let content = row![]
+        .push(drawing)
+        .push(word)
         .push(key)
         .spacing(look.px(10.0))
         .align_y(Vertical::Center);

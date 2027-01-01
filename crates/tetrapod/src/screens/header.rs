@@ -475,8 +475,20 @@ pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>
     let line = lines(app, &scene, width);
     match news(app) {
         Some((title, size)) => {
+            // A headline a little too long takes smaller letters before it
+            // wraps, down to the size of the names on the plates.
+            let room = deck.right - deck.headline.x;
+            let fits = |part: f32| {
+                let letters = look.px(HEAD * part).round();
+                crate::ui::fit::measure(&title, look.light(false), letters, f32::MAX).width <= room
+            };
+            let parts = [1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7];
+            let part = parts
+                .into_iter()
+                .find(|part| fits(*part))
+                .unwrap_or(MID / HEAD);
             let content = column![
-                thin(&scene, title, HEAD, false),
+                thin(&scene, title, HEAD * part, false),
                 words(&scene, size, BODY, scene.heading),
             ]
             .spacing(look.px(HEAD * (1.3 - ASCENT) - 1.0).max(0.0));
@@ -720,42 +732,81 @@ fn footer_items(app: &App) -> (Vec<Item>, Vec<(Item, &'static str)>) {
     (left, right)
 }
 
-/// How the footer fits the row of a wide window: with its keys, and on one
-/// line. The small window has the four ways alone, spread on its row.
-pub fn footer_fits(app: &App, look: &Look, deck: &Deck) -> (bool, bool) {
-    // A small window has the search at its top: what waits takes a second
-    // line.
-    if deck.small {
-        return (false, waiting_parcels(app).is_some());
-    }
+/// How the footer fits its row: with its keys or not, with its drawings or
+/// not, and how many lines it takes beyond the first. A wide window drops the
+/// keys, then puts what waits and the search on a second line. A small window
+/// has the search at its top: its four ways drop their drawings, then take
+/// two lines, and what waits takes a line of its own.
+pub fn footer_fits(app: &App, look: &Look, deck: &Deck) -> Fits {
     let (left, right) = footer_items(app);
     let size = look.px(BODY).round();
     let wide = |word: &str, font| crate::ui::fit::measure(word, font, size, f32::MAX).width;
-    let width = |keys: bool| -> f32 {
-        let one = |word: &str, key: Option<&str>| {
-            look.px(24.0 + 10.0 + 8.0)
-                + wide(word, look.typo.medium)
-                + key
-                    .filter(|_| keys)
-                    .map_or(0.0, |key| look.px(10.0) + wide(key, look.typo.regular))
+    let one = |word: &str, key: Option<&str>, keys: bool| {
+        look.px(24.0 + 10.0 + 8.0)
+            + wide(word, look.typo.medium)
+            + key
+                .filter(|_| keys)
+                .map_or(0.0, |key| look.px(10.0) + wide(key, look.typo.regular))
+    };
+    let row = deck.right - deck.left;
+    if deck.small {
+        // A drawing and its gap, the word; spread with at least 8 points.
+        let words: f32 = left
+            .iter()
+            .map(|(_, word, _, _)| wide(word, look.typo.medium))
+            .sum();
+        let gaps = look.px(8.0) * (left.len() - 1) as f32;
+        let drawings = look.px(24.0 + 10.0) * left.len() as f32;
+        let waits = u8::from(waiting_parcels(app).is_some());
+        return if words + gaps + drawings <= row {
+            Fits {
+                keys: false,
+                drawings: true,
+                more: waits,
+            }
+        } else {
+            let more = u8::from(words + gaps > row) + waits;
+            Fits {
+                keys: false,
+                drawings: false,
+                more,
+            }
         };
-        let items = left.iter().map(|(_, word, key, _)| one(word, *key));
-        let items = items.chain(right.iter().map(|((_, word, key, _), _)| one(word, *key)));
+    }
+    let width = |keys: bool| -> f32 {
+        let items = left.iter().map(|(_, word, key, _)| one(word, *key, keys));
+        let items = items.chain(
+            right
+                .iter()
+                .map(|((_, word, key, _), _)| one(word, *key, keys)),
+        );
         let count = left.len() + right.len();
         items.sum::<f32>() + deck.words_gap() * (count - 1) as f32
     };
-    let row = deck.right - deck.left;
-    if width(true) <= row {
-        (true, false)
-    } else {
-        (false, width(false) > row)
+    let keys = width(true) <= row;
+    let more = u8::from(!keys && width(false) > row);
+    Fits {
+        keys,
+        drawings: true,
+        more,
     }
+}
+
+/// How the footer fits: see [`footer_fits`].
+pub struct Fits {
+    pub keys: bool,
+    pub drawings: bool,
+    pub more: u8,
 }
 
 /// The footer: the ways to add files, what waits and the search.
 pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
     let scene = look.on_scene();
-    let (keys, two) = footer_fits(app, look, deck);
+    let Fits {
+        keys,
+        drawings,
+        more,
+    } = footer_fits(app, look, deck);
     let (left, right) = footer_items(app);
     let gap = deck.words_gap();
     let spread = |row: iced::widget::Row<'a, Message>, index: usize| {
@@ -767,10 +818,19 @@ pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
             row.push(space().width(gap))
         }
     };
+    let waits = right.iter().any(|(_, id)| *id == WAITING);
+    // A small window whose four ways do not fit puts two on each line.
+    let split = deck.small && more > u8::from(waits);
     let mut first = row![].align_y(Vertical::Center);
+    let mut then = row![].align_y(Vertical::Center);
     for (index, (icon, word, key, message)) in left.into_iter().enumerate() {
-        first = spread(first, index);
-        first = first.push(action(&scene, icon, &word, key.filter(|_| keys), message));
+        let icon = drawings.then_some(icon);
+        let press = action(&scene, icon, &word, key.filter(|_| keys), message);
+        if split && index >= 2 {
+            then = spread(then, index - 2).push(press);
+        } else {
+            first = spread(first, index).push(press);
+        }
     }
     let mut second = row![].align_y(Vertical::Center);
     let right = right
@@ -783,16 +843,19 @@ pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
     }
     let side = look.px(4.0);
     let width = deck.right - deck.left + 2.0 * side;
-    let bar: Element<'a, Message> = if two {
-        column![
-            container(first).width(Length::Fill),
-            container(second).align_right(Length::Fill),
-        ]
-        .spacing(deck.footer_line() - look.px(BODY) * 1.3 - look.px(8.0))
-        .into()
+    let bar: Element<'a, Message> = if more > 0 {
+        // Its words are spread by spaces that fill: each line fills the row.
+        let mut column = column![container(first).width(Length::Fill)]
+            .spacing(deck.footer_line() - look.px(BODY) * 1.3 - look.px(8.0));
+        if split {
+            column = column.push(container(then).width(Length::Fill));
+        }
+        if !deck.small || waits {
+            column = column.push(container(second).align_right(Length::Fill));
+        }
+        column.into()
     } else if deck.small {
-        // Its words are spread by spaces that fill: beside another space they
-        // would get half the row.
+        // Beside another space that fills, its words would get half the row.
         first.width(Length::Fill).into()
     } else {
         row![first, space().width(Length::Fill), second]
@@ -800,7 +863,7 @@ pub fn footer<'a>(app: &App, look: &Look, deck: &Deck) -> Element<'a, Message> {
             .into()
     };
     let top = Deck::top_of(deck.footer, look.px(BODY)) - look.px(4.0);
-    let top = if two { top - deck.footer_line() } else { top };
+    let top = top - deck.footer_line() * f32::from(more);
     pin(container(bar).width(width))
         .x(deck.left - side)
         .y(top)

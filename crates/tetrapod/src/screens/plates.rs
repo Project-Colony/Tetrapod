@@ -83,11 +83,8 @@ pub fn layout(app: &App, look: &Look) -> Row {
             others: 0,
         };
     }
-    let deck = if super::header::footer_fits(app, look, &deck).1 {
-        deck.footer_on_two_lines()
-    } else {
-        deck
-    };
+    let more = super::header::footer_fits(app, look, &deck).more;
+    let deck = deck.footer_lines(more);
     if is_empty(app) {
         return Row {
             deck: deck.empty(),

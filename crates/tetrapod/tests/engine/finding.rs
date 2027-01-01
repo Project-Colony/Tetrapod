@@ -439,7 +439,7 @@ async fn a_report_never_says_who_or_where() {
             _ => None,
         })
         .await;
-    for secret in [
+    for word in [
         "Secret",
         "127.0",
         "eth0",
@@ -447,7 +447,7 @@ async fn a_report_never_says_who_or_where() {
         peer.fingerprint.code(),
         desk.fingerprint().code(),
     ] {
-        assert!(!text.contains(secret), "{secret} is in\n{text}");
+        assert!(!text.contains(word), "{word} is in\n{text}");
     }
     assert!(
         text.contains("phone, unknown, typed by hand, here"),

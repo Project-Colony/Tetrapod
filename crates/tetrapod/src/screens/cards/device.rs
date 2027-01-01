@@ -11,6 +11,7 @@ use crate::ui::Look;
 use crate::ui::controls::{line, link, one_line, outline, pill, title, words};
 use crate::ui::deck::MID;
 use crate::ui::look::PANEL_TEXT;
+use crate::ui::press::Press;
 use crate::ui::shapes::Portrait;
 use crate::wording;
 use iced::alignment::Vertical;
@@ -159,6 +160,26 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
         let text = outline(look, t("write_title"), Some(write)).id(CARD);
         (Some(text), None)
     };
+    // The labels of the buttons that stay in sight, for their width.
+    let files_label = app.has_files_for(id).then(|| {
+        if !device.here {
+            let is_known = matches!(device.standing, Standing::Known(_));
+            t(if is_known {
+                "send_later"
+            } else {
+                "send_anyway"
+            })
+            .to_string()
+        } else {
+            let count = wording::files(app.state.parcel.files_for(id));
+            let key = if app.state.parcel.fate == Fate::Sent {
+                "send_files_again"
+            } else {
+                "send_files"
+            };
+            t_with(key, &[("files", &count)])
+        }
+    });
     // The user says that it is the same one, reinstalled, or that the new name
     // is right.
     let trust = match &device.standing {
@@ -185,23 +206,29 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
             Message::Forget(id.clone()),
         )
     });
+    // The way to send stays in sight under a long card.
+    let labels: Vec<&str> = files_label
+        .as_deref()
+        .into_iter()
+        .chain(text.as_ref().map(|_| t("write_title")))
+        .collect();
+    let buttons: Vec<Press<'a, Message>> = files.into_iter().chain(text).collect();
+    let foot = (!buttons.is_empty()).then(|| desk.foot_of(&labels, buttons));
     Sheet {
-        foot: None,
+        foot,
         last: None,
         warns: matches!(device.standing, Standing::Impostor { .. }),
-        content: content
-            .push(desk.actions(files.into_iter().chain(text)))
-            .push(
-                row![]
-                    .push((!is_whole).then(|| link(look, t("details"), Message::AllLinks)))
-                    .push(quiet_text)
-                    .push(exchanges::way(desk, device))
-                    .push(trust)
-                    .push(forget)
-                    .spacing(look.px(14.0))
-                    .wrap()
-                    .vertical_spacing(0.0),
-            ),
+        content: content.push(
+            row![]
+                .push((!is_whole).then(|| link(look, t("details"), Message::AllLinks)))
+                .push(quiet_text)
+                .push(exchanges::way(desk, device))
+                .push(trust)
+                .push(forget)
+                .spacing(look.px(14.0))
+                .wrap()
+                .vertical_spacing(0.0),
+        ),
     }
 }
 

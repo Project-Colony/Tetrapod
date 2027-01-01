@@ -195,6 +195,16 @@ impl<'a> Desk<'a> {
         labels: [&str; N],
         actions: [Press<'a, Message>; N],
     ) -> (Element<'a, Message>, f32) {
+        self.foot_of(&labels, actions.into_iter().collect())
+    }
+
+    /// The same for buttons that the card counts itself.
+    fn foot_of(
+        &self,
+        labels: &[&str],
+        actions: Vec<Press<'a, Message>>,
+    ) -> (Element<'a, Message>, f32) {
+        let count = labels.len();
         let look = &self.look;
         let gap = look.px(12.0);
         // The buttons of "Demande", 56 points high.
@@ -208,7 +218,7 @@ impl<'a> Desk<'a> {
             let size = look.px(12.0).round();
             measure(label, font, size, f32::INFINITY).width + 2.0 * (look.px(18.0) + MARGIN)
         });
-        let all: f32 = wide.sum::<f32>() + gap * N.saturating_sub(1) as f32;
+        let all: f32 = wide.sum::<f32>() + gap * count.saturating_sub(1) as f32;
         let mut actions = actions.into_iter();
         let Some(main) = actions.next() else {
             return (column![].into(), 0.0);
@@ -225,7 +235,7 @@ impl<'a> Desk<'a> {
             .chain(actions)
             .map(|button| button.width(Length::Fill).height(height).into());
         let column = Column::with_children(buttons).spacing(look.px(6.0));
-        let height = N as f32 * height + N.saturating_sub(1) as f32 * look.px(6.0);
+        let height = count as f32 * height + count.saturating_sub(1) as f32 * look.px(6.0);
         (column.into(), height)
     }
 

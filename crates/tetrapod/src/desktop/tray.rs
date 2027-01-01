@@ -4,7 +4,7 @@ use super::{Face, Said, icon};
 use crate::NAME;
 use crate::engine::Door;
 use ksni::menu::{RadioGroup, RadioItem, StandardItem};
-use ksni::{Icon, MenuItem, OfflineReason, ToolTip, Tray, TrayMethods};
+use ksni::{Icon, MenuItem, ToolTip, Tray, TrayMethods};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, watch};
@@ -33,7 +33,7 @@ impl Item {
         StandardItem {
             // The underscore marks a key in these menus.
             label: label.replace('_', "__"),
-            activate: Box::new(move |item: &mut Self| item.say(said.clone())),
+            activate: Box::new(move |item: &mut Self, _token| item.say(said.clone())),
             ..StandardItem::default()
         }
         .into()
@@ -52,7 +52,7 @@ impl Tray for Item {
         NAME.to_string()
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         self.say(Said::Open);
     }
 
@@ -87,7 +87,7 @@ impl Tray for Item {
                 .iter()
                 .position(|door| *door == face.door)
                 .unwrap_or_default(),
-            select: Box::new(|item: &mut Self, index| {
+            select: Box::new(|item: &mut Self, index, _token| {
                 if let Some(door) = DOORS.get(index) {
                     item.say(Said::Door(*door));
                 }
@@ -111,7 +111,9 @@ impl Tray for Item {
             StandardItem {
                 enabled: face.is_open || face.door != Door::Everyone,
                 label: face.moment.replace('_', "__"),
-                activate: Box::new(|item: &mut Self| item.say(Said::Moment(!item.face.is_open))),
+                activate: Box::new(|item: &mut Self, _token| {
+                    item.say(Said::Moment(!item.face.is_open))
+                }),
                 ..StandardItem::default()
             }
             .into(),
@@ -120,11 +122,11 @@ impl Tray for Item {
         ]
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.is_seen(true);
     }
 
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.is_seen(false);
         // A bar that starts again finds the icon.
         true

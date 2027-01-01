@@ -3,6 +3,9 @@
 On a phone, open LocalSend 1.18 or newer and leave it on screen, with its
 encryption on. The phone and the computer have to be on the same network.
 
+When a device is not found or cannot send, one sentence in the window says why and what to do: no
+network, the port taken by another program, firewalld, a VPN, or a phone with its encryption off.
+
 ![No device found: the scene darker, what to do on the phone, a word about the firewall, Search again, Add an address and a link to write a report](../../assets/screenshots/nobody.jpg)
 
 ## How Tetrapod searches

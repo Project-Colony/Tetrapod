@@ -2,7 +2,7 @@
 
 Tetrapod sends no telemetry, no analytics and no crash reports. It connects to no server. It
 talks to the devices of your local network, encrypted (TLS). It refuses a device that has
-encryption switched off.
+encryption switched off. Texts and PINs are never written on the disk.
 
 | Data | Stored or sent | Where and why |
 |---|---|---|

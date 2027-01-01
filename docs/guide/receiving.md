@@ -12,6 +12,10 @@ A link in it is shown whole, with the name of its site. Only `http` and `https` 
 After a transfer, Tetrapod shows the files selected in the file manager, copies them, or copies
 their paths.
 
+On Linux, Tetrapod keeps receiving when the window is closed, with an icon beside the clock.
+In Preferences, General, one box switches that off and another starts Tetrapod with the session,
+without a window.
+
 ## Who comes in
 
 | What you choose | What it means |

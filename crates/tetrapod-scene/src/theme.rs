@@ -70,6 +70,15 @@ impl Tint {
         }
     }
 
+    /// A tint of `amount` toward `colour` whatever the theme: the red of a
+    /// device that took the name of a known one.
+    pub fn toward(colour: [u8; 3], amount: f32) -> Tint {
+        Tint {
+            colour: colour.map(|c| f32::from(c) / 255.0),
+            amount: amount.clamp(0.0, 1.0),
+        }
+    }
+
     pub fn none() -> Tint {
         Tint {
             colour: [0.0; 3],
@@ -157,6 +166,15 @@ mod tests {
             .apply(px);
             assert!((out[2] - (px[2] + (full[2] - px[2]) * amount)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn a_tint_toward_a_colour_is_the_same_in_every_theme() {
+        let red = Tint::toward([0xe0, 0x30, 0x30], 0.5);
+        assert!(!red.is_none());
+        let out = red.apply([0.4, 0.4, 0.4]);
+        assert!(out[0] > 0.4 && out[1] < 0.4, "{out:?}");
+        assert!(Tint::toward([0xe0, 0x30, 0x30], 0.0).is_none());
     }
 
     #[test]

@@ -532,6 +532,29 @@ pub fn head<'a>(app: &App, look: &Look, deck: &Deck) -> Vec<Element<'a, Message>
     head
 }
 
+/// A headline that carries news, and the line under it, where the name of the
+/// program would be: "En route", "En attente".
+pub fn title_and_line<'a>(
+    look: &Look,
+    deck: &Deck,
+    (title, under): (String, String),
+) -> Vec<Element<'a, Message>> {
+    let scene = look.on_scene();
+    let width = (deck.right - deck.headline.x).max(look.px(120.0));
+    let title = container(thin(&scene, title, HEAD, false)).width(width);
+    let under = container(words(&scene, under, BODY, scene.heading)).width(width);
+    vec![
+        pin(title)
+            .x(deck.headline.x)
+            .y(Deck::top_of(deck.headline.y, look.px(HEAD)))
+            .into(),
+        pin(under)
+            .x(deck.under_headline.x)
+            .y(Deck::top_of(deck.under_headline.y, look.px(BODY)))
+            .into(),
+    ]
+}
+
 /// F5: every address again. It cannot be pressed while it runs.
 fn search<'a>(app: &App, look: &Look) -> Press<'a, Message> {
     let is_busy = app.state.search != Search::Idle;
@@ -561,13 +584,6 @@ fn ring_words(app: &App) -> (Vec<String>, Icon) {
 /// them.
 pub fn ring<'a>(app: &App, look: &Look, deck: &Deck, scene: Scene) -> Option<Element<'a, Message>> {
     let middle = deck.ring(scene)?;
-    let area = iced::Rectangle::new(
-        Point::new(middle.x - look.px(126.0), middle.y - look.px(38.0)),
-        Size::new(look.px(252.0), look.px(76.0)),
-    );
-    if super::cards::place(app, deck).is_some_and(|card| card.intersects(&area)) {
-        return None;
-    }
     let look = look.on_scene();
     let (lines, icon) = ring_words(app);
     let ink = look.heading;
@@ -638,17 +654,16 @@ pub fn ring<'a>(app: &App, look: &Look, deck: &Deck, scene: Scene) -> Option<Ele
     )
 }
 
-/// How many parcels wait for their device, and the card of the first one.
+/// How many parcels wait for their device, and the view that shows them.
 fn waiting_parcels(app: &App) -> Option<(u64, Message)> {
     let mut waiting = app
         .state
         .transfers
         .iter()
         .filter(|one| one.wait().is_some());
-    let first = waiting.next()?;
+    waiting.next()?;
     let count = 1 + waiting.count() as u64;
-    let open = Message::Open(Panel::Device(first.peer.fingerprint.clone()));
-    Some((count, open))
+    Some((count, Message::Open(Panel::Waiting)))
 }
 
 /// The ways to add files on the left, what waits and the search on the right,

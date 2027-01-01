@@ -65,6 +65,9 @@ pub fn pill<'a, Message: Clone + 'a>(
     label: &str,
     message: Option<Message>,
 ) -> Press<'a, Message> {
+    if look.metal {
+        return metal(look, label, true, message);
+    }
     let look = *look;
     let (fill, ink) = if message.is_some() {
         (look.accent, contrast_on(look.accent))
@@ -102,6 +105,9 @@ pub fn plain<'a, Message: Clone + 'a>(
     label: &str,
     message: Option<Message>,
 ) -> Press<'a, Message> {
+    if look.metal {
+        return metal(look, label, false, message);
+    }
     let look = *look;
     let ink = if message.is_some() {
         look.text
@@ -134,6 +140,9 @@ pub fn outline<'a, Message: Clone + 'a>(
     label: &str,
     message: Option<Message>,
 ) -> Press<'a, Message> {
+    if look.metal {
+        return metal(look, label, false, message);
+    }
     let look = *look;
     let ink = if message.is_some() {
         look.heading
@@ -166,6 +175,46 @@ pub fn outline<'a, Message: Clone + 'a>(
     .padding(Padding::from([0.0, look.px(12.0)]))
 }
 
+/// A button of the side panel: a metal pill as wide as its words, the main one
+/// in the colour of the lamps. 44 points high in the design, whose panel texts
+/// are [`super::look::PANEL_TEXT`] times larger than those of the cards.
+fn metal<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    main: bool,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    let ink = if message.is_none() {
+        look.disabled
+    } else {
+        super::plate::ink(&look, main)
+    };
+    let font = if main {
+        look.typo.bold
+    } else {
+        look.typo.medium
+    };
+    let label = words(&look, label, 12.0, ink)
+        .font(font)
+        .wrapping(text::Wrapping::None);
+    let margin = super::plate::MARGIN;
+    // What cannot be pressed now is dimmed, as a device that is away.
+    let is_off = message.is_none();
+    Press::new(label, move |frame: &mut Frame, status: Status| {
+        let plate = super::plate::Plate {
+            amber: main && !is_off,
+            radius: (frame.height() - 2.0 * margin) / 2.0,
+            away: is_off,
+            ..super::plate::Plate::default()
+        };
+        super::plate::paint(frame, &look, plate, status);
+    })
+    .on_press_maybe(message)
+    .height(look.px(44.0 / super::look::PANEL_TEXT) + 2.0 * margin)
+    .padding(Padding::from([0.0, look.px(18.0) + margin]))
+}
+
 /// The margin of a link on each side, for the ring of the keyboard.
 const LINK_SIDE: f32 = 4.0;
 
@@ -177,7 +226,12 @@ pub fn link<'a, Message: Clone + 'a>(
     message: Message,
 ) -> Press<'a, Message> {
     let look = *look;
-    let label = words(&look, label, 12.0, look.text);
+    // On the scene, the links of the design are in the colour of the lamps.
+    let label = if look.metal {
+        words(&look, label, 12.0, look.lamp_text()).font(look.typo.medium)
+    } else {
+        words(&look, label, 12.0, look.text)
+    };
     let side = look.px(LINK_SIDE);
     Press::new(label, move |frame: &mut Frame, status: Status| {
         if status.pressed {
@@ -186,7 +240,16 @@ pub fn link<'a, Message: Clone + 'a>(
         let quiet = mix(look.ground, look.text, 0.4);
         let line = Size::new(frame.width() - 2.0 * side, 1.0 + 0.5 * status.hover);
         let at = Point::new(side, frame.height() - look.px(3.0));
-        frame.fill_rectangle(at, line, mix(quiet, look.accent, status.hover));
+        if look.metal {
+            let lamp = look.lamp_text();
+            let color = Color {
+                a: status.hover,
+                ..lamp
+            };
+            frame.fill_rectangle(at, line, color);
+        } else {
+            frame.fill_rectangle(at, line, mix(quiet, look.accent, status.hover));
+        }
         if status.focused {
             draw_ring(frame, &look, 6.0);
         }
@@ -390,6 +453,18 @@ pub fn tick_with<'a, Message: Clone + 'a>(
     ticked: bool,
     message: Option<Message>,
 ) -> Press<'a, Message> {
+    tick_part(look, label, Some(ticked), message)
+}
+
+/// The same for a box that stands for several: `None` when some of them are
+/// ticked, drawn with a dash.
+pub fn tick_part<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: impl Into<Element<'a, Message>>,
+    state: Option<bool>,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let ticked = state != Some(false);
     let look = *look;
     let side = look.px(16.0);
     let is_live = message.is_some();
@@ -402,9 +477,14 @@ pub fn tick_with<'a, Message: Clone + 'a>(
             frame.fill(&shape, mix(look.accent, look.heading, 0.25 * status.hover));
             let point = |x: f32, y: f32| Point::new(at.x + side * x, at.y + side * y);
             let sign = Path::new(|path| {
-                path.move_to(point(0.24, 0.52));
-                path.line_to(point(0.43, 0.71));
-                path.line_to(point(0.77, 0.31));
+                if state.is_none() {
+                    path.move_to(point(0.27, 0.5));
+                    path.line_to(point(0.73, 0.5));
+                } else {
+                    path.move_to(point(0.24, 0.52));
+                    path.line_to(point(0.43, 0.71));
+                    path.line_to(point(0.77, 0.31));
+                }
             });
             frame.stroke(
                 &sign,
@@ -614,37 +694,4 @@ pub fn scroll<'a, Message: 'a>(
             style.vertical_rail.scroller.border = border::rounded(3);
             style
         })
-}
-
-/// A card of the design, a metal plate like the devices, `error` for one that
-/// warns.
-pub fn card<'a, Message: 'a>(
-    look: &Look,
-    content: impl Into<Element<'a, Message>>,
-    error: bool,
-) -> container::Container<'a, Message> {
-    let look = *look;
-    container(content).style(move |_theme| {
-        let [top, bottom, lit, _] = super::plate::metal(&look);
-        let metal = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI * 0.9))
-            .add_stop(0.0, top)
-            .add_stop(1.0, bottom);
-        let (edge, width) = if error {
-            (look.error, 1.5)
-        } else if look.strong {
-            (look.heading, 1.5)
-        } else {
-            (Color { a: 0.22, ..lit }, 1.0)
-        };
-        container::Style {
-            background: Some(iced::Background::Gradient(metal.into())),
-            border: border::rounded(20).color(edge).width(width),
-            shadow: iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, if look.strong { 0.0 } else { 0.5 }),
-                offset: iced::Vector::new(0.0, 10.0),
-                blur_radius: 24.0,
-            },
-            ..container::Style::default()
-        }
-    })
 }

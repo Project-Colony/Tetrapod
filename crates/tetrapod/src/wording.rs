@@ -208,6 +208,17 @@ pub fn some_of(names: &[String]) -> String {
     }
 }
 
+/// "Il en reste 7 à refaire".
+pub fn left_to_redo(count: u64) -> String {
+    counted("left_to_redo_one", "left_to_redo_many", count)
+}
+
+/// "gardé 7 jours", for a parcel that waits.
+pub fn kept_short(left: Duration) -> String {
+    let days = left.as_secs().div_ceil(86_400);
+    counted("kept_short_one", "kept_short_many", days)
+}
+
 pub fn left_there(count: u64) -> String {
     counted("left_there_one", "left_there_many", count)
 }
@@ -425,14 +436,27 @@ pub fn characters(count: u64) -> String {
     counted("characters_one", "characters_many", count)
 }
 
-/// How long the user still has to answer, in the last minute. In steps, so that
-/// it does not run under the eyes.
+/// How long the user still has to answer. In steps of ten seconds, so that it
+/// does not run under the eyes.
 pub fn ends_in(until: SystemTime, now: Option<SystemTime>) -> Option<String> {
     let left = until.duration_since(now?).unwrap_or_default();
-    let left = Duration::from_secs(left.as_secs_f32().ceil() as u64);
-    let left = Duration::from_secs(left.as_secs().next_multiple_of(10).max(10));
-    let is_last = left <= Duration::from_secs(60);
-    is_last.then(|| t_with("ends_in", &[("time", &lasting(left))]))
+    let left = (left.as_secs_f32().ceil() as u64)
+        .next_multiple_of(10)
+        .max(10);
+    let (minutes, seconds) = (left / 60, left % 60);
+    let seconds = t_with("seconds", &[("count", &seconds.to_string())]);
+    let time = match minutes {
+        0 => seconds,
+        minutes => {
+            let minutes = t_with("minutes", &[("count", &minutes.to_string())]);
+            if left.is_multiple_of(60) {
+                minutes
+            } else {
+                format!("{minutes} {seconds}")
+            }
+        }
+    };
+    Some(t_with("ends_in", &[("time", &time)]))
 }
 
 /// The names of the files that deserve a second look.
@@ -592,12 +616,16 @@ mod tests {
         assert_eq!(characters(1), "1 character");
         let now = SystemTime::now();
         let ends = |seconds| ends_in(now + Duration::from_secs(seconds), Some(now));
-        assert_eq!(ends(61), None);
-        let soon = "Refused by itself in 50 s.";
+        let soon = "No answer: refused in 50 s";
         assert_eq!(
             (ends(50).as_deref(), ends(41).as_deref()),
             (Some(soon), Some(soon))
         );
+        assert_eq!(
+            ends(155).as_deref(),
+            Some("No answer: refused in 2 min 40 s")
+        );
+        assert_eq!(ends(180).as_deref(), Some("No answer: refused in 3 min"));
 
         let offered = |names: &[&str]| {
             let file = |name: &&str| OfferedFile {

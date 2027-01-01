@@ -9,6 +9,8 @@ use crate::i18n::{t, t_with};
 use crate::screens::plates::{caption, color, portrait, progress};
 use crate::ui::Look;
 use crate::ui::controls::{line, link, one_line, outline, pill, title, words};
+use crate::ui::deck::MID;
+use crate::ui::look::PANEL_TEXT;
 use crate::ui::shapes::Portrait;
 use crate::wording;
 use iced::alignment::Vertical;
@@ -25,6 +27,7 @@ pub fn gone<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         .push(desk.below(t("device_gone_desc")));
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }
@@ -39,15 +42,21 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     if app.past.is_open {
         return exchanges::view(desk, device);
     }
+    if app.trip_with(fingerprint).is_none()
+        && let Some(sheet) = super::confirm::impostor(desk, device)
+    {
+        return sheet;
+    }
 
     let mut content = desk
         .column()
         .push(desk.head(&device.name, Message::ClosePanel))
-        .push(desk.below(about(device)));
+        .push(words(look, about(device), MID / PANEL_TEXT, look.heading));
     if let Some(transfer) = app.trip_with(fingerprint) {
         content = content.push(running(desk, transfer));
         return Sheet {
             foot: None,
+            last: None,
             content,
             warns: false,
         };
@@ -101,7 +110,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
                 .spacing(look.px(8.0))
                 .align_y(Vertical::Center),
             )
-            .push(words(look, id.groups(), 11.0, look.text));
+            .push(fingerprint_grid(desk, id));
     }
 
     if let Standing::Known(accept) = &device.standing
@@ -176,6 +185,7 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
     });
     Sheet {
         foot: None,
+        last: None,
         warns: matches!(device.standing, Standing::Impostor { .. }),
         content: content
             .push(desk.actions(files.into_iter().chain(text)))
@@ -191,6 +201,35 @@ pub fn view<'a>(desk: &Desk<'a>, fingerprint: &Fingerprint) -> Sheet<'a> {
                     .vertical_spacing(0.0),
             ),
     }
+}
+
+/// The whole fingerprint in groups of four, four a line, the first group marked:
+/// the one that the plate shows.
+fn fingerprint_grid<'a>(desk: &Desk<'a>, id: &Fingerprint) -> Element<'a, Message> {
+    let look = &desk.look;
+    let groups = id.groups();
+    let groups: Vec<&str> = groups.split_whitespace().collect();
+    let lines = groups.chunks(4).enumerate().map(|(line, chunk)| {
+        let cells = chunk.iter().enumerate().map(|(index, group)| {
+            let first = line == 0 && index == 0;
+            let word = words(
+                look,
+                (*group).to_string(),
+                12.0,
+                if first { look.heading } else { look.text },
+            );
+            let word = if first {
+                word.font(look.typo.bold)
+            } else {
+                word
+            };
+            iced::widget::container(word)
+                .width(Length::FillPortion(1))
+                .into()
+        });
+        iced::widget::Row::with_children(cells).into()
+    });
+    Column::with_children(lines).spacing(look.px(2.0)).into()
 }
 
 /// How a known device comes in, and where its files go.
@@ -347,6 +386,7 @@ pub fn unencrypted<'a>(desk: &Desk<'a>, address: &str) -> Sheet<'a> {
         );
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }
@@ -402,6 +442,7 @@ pub fn list<'a>(desk: &Desk<'a>) -> Sheet<'a> {
         ]));
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }

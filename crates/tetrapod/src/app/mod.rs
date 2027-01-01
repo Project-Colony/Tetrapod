@@ -24,7 +24,7 @@ mod thumbs;
 mod windows;
 
 pub use answer::{Answer, Taken, Trust};
-pub use cards::{Card, Letter, Missed, Panel};
+pub use cards::{Card, Letter, Missed, Panel, has_result};
 pub use drag::{Dragged, DropsOn};
 pub use edit::{Edit, Page};
 pub use keys::control;
@@ -111,8 +111,6 @@ pub struct App {
     /// Files are held over the window, on the desktops that do not say where.
     dragging: bool,
     drags: drag::Drags,
-    /// The size of the card in the corner, which files can be held over.
-    pub card_size: Option<Size>,
     /// Dropped on a device that is not known, until the user has answered.
     pub held: Vec<PathBuf>,
     desk: Desk,
@@ -138,6 +136,9 @@ pub struct App {
     /// The small pictures of the photos on the ground.
     pub thumbs: thumbs::Thumbs,
     pub panel: Option<Panel>,
+    /// The transfers whose journey the user left for the plates: it comes back
+    /// with another one, or a press on the plate of a device on its way.
+    pub left: Vec<u64>,
     /// The panel was opened over a request, which waits behind it.
     request_behind: bool,
     pub letters: VecDeque<Letter>,
@@ -256,7 +257,8 @@ pub enum Message {
     LeaveOut(Bulk, bool),
     /// Something is dragged over the window, or was dropped on it.
     Dragged(Dragged),
-    CardSize(Size),
+    /// Back to the plates from the journey: "Envoyer autre chose".
+    LeaveJourney,
 
     // The radar
     Point(Spot, bool),
@@ -598,9 +600,10 @@ impl App {
                 self.about_to_forget = about_to_forget;
                 return self.dragged(dragged);
             }
-            Message::CardSize(size) => {
-                self.about_to_forget = about_to_forget;
-                self.card_size = Some(size);
+            Message::LeaveJourney => {
+                if let Some(journey) = screens::journey::all(self) {
+                    self.left = journey.ids();
+                }
             }
 
             Message::Point(spot, true) => {
@@ -997,7 +1000,12 @@ impl App {
             OnPress::Look if self.is_writing() && self.trip_with(&device).is_none() => {
                 self.open(Panel::Write(Some(device)))
             }
-            OnPress::Look | OnPress::Follow => self.open(Panel::Device(device)),
+            // Its journey, which the user had left.
+            OnPress::Follow => {
+                self.left.clear();
+                Task::none()
+            }
+            OnPress::Look => self.open(Panel::Device(device)),
         }
     }
 
@@ -1105,6 +1113,13 @@ impl App {
     /// The engine has another state.
     fn changed(&mut self, state: State) -> Task<Message> {
         let before = std::mem::replace(&mut self.state, state);
+        let transfers = &self.state.transfers;
+        self.left
+            .retain(|id| transfers.iter().any(|one| one.id == *id));
+        // Nothing waits any more: the view of what waits has nothing to show.
+        if transfers.iter().all(|one| one.wait().is_none()) {
+            self.panel.take_if(|panel| *panel == Panel::Waiting);
+        }
         self.forget_picked();
         self.tell_terminals();
         self.put_draft_away(&before);

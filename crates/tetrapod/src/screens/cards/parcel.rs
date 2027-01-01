@@ -48,6 +48,7 @@ pub fn view<'a>(desk: &Desk<'a>) -> Sheet<'a> {
     let no_drop = (app.drops_on == DropsOn::Nothing).then(|| desk.below(t("no_drop")));
     Sheet {
         foot: None,
+        last: None,
         content: content.push(add).push(no_drop),
         warns: false,
     }

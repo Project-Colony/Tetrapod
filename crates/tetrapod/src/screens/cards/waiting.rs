@@ -62,8 +62,17 @@ pub fn list<'a>(desk: &Desk<'a>, waiting: &[&'a Transfer]) -> Option<Element<'a,
     Some(column.into())
 }
 
+/// How long a parcel that waits for its device is still kept.
+pub fn kept(app: &crate::app::App, parcel: &Transfer) -> Option<String> {
+    if parcel.wait() != Some(Wait::Away) || parcel.text.is_some() || parcel.unkept.is_some() {
+        return None;
+    }
+    let left = parcel.kept_until?.duration_since(app.now?).ok()?;
+    Some(wording::kept_for(left))
+}
+
 /// "Vacances, 64 Mo".
-fn sized(parcel: &Transfer) -> String {
+pub fn sized(parcel: &Transfer) -> String {
     let what = wording::what(parcel);
     if parcel.text.is_some() || parcel.bytes.total == 0 {
         return what;
@@ -108,11 +117,7 @@ fn after<'a>(desk: &Desk<'a>, parcel: &Transfer, wait: Wait) -> Option<Element<'
     if parcel.text.is_some() {
         return Some(desk.below(t("wait_text")));
     }
-    if parcel.unkept.is_some() {
-        return None;
-    }
-    let left = parcel.kept_until?.duration_since(desk.app.now?).ok()?;
-    Some(desk.below(wording::kept_for(left)))
+    kept(desk.app, parcel).map(|kept| desk.below(kept))
 }
 
 /// The files are not on the disk, where they should be.
@@ -140,6 +145,7 @@ pub fn outdated<'a>(desk: &Desk<'a>, parcel: &'a Transfer) -> Sheet<'a> {
         ]));
     Sheet {
         foot: None,
+        last: None,
         content,
         warns: false,
     }

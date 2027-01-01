@@ -27,6 +27,7 @@ struct Key {
     tint: Tint,
     ground: [u8; 3],
     placed: Placed,
+    bare: bool,
 }
 
 /// The stills painted last, for a window that goes from one scene to another.
@@ -34,7 +35,7 @@ static PAINTED: Mutex<Vec<(Key, Handle)>> = Mutex::new(Vec::new());
 const KEPT: usize = 3;
 
 /// A picture once decoded, about 9 MB, and which one it is.
-type Decoded = ((Scene, Light), Arc<Picture>);
+type Decoded = ((Scene, Light, bool), Arc<Picture>);
 
 static DECODED: Mutex<Vec<Decoded>> = Mutex::new(Vec::new());
 
@@ -43,15 +44,44 @@ fn bytes(color: Color) -> [u8; 3] {
     [r, g, b]
 }
 
-fn picture(scene: Scene, light: Light) -> Option<Arc<Picture>> {
+/// How a still is shown: as it is, without its ship, or without its ship and
+/// in red.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shade {
+    #[default]
+    Plain,
+    /// The terrace of a device, seen from above, with no ship over it.
+    Bare,
+    /// The same in red: a device took the name of a known one.
+    Alarm,
+}
+
+impl Shade {
+    fn is_bare(self) -> bool {
+        self != Shade::Plain
+    }
+}
+
+/// The layers that make the terrace without the ship: the ground seen from
+/// above, the creek over it, the terrace.
+const TERRACE: [&str; 3] = ["flight-ground", "flight-creek", "flight-terrace"];
+
+fn picture(scene: Scene, light: Light, bare: bool) -> Option<Arc<Picture>> {
+    // Only the arrival has its ship apart from its ground.
+    let bare = bare && scene == Scene::Arrival;
     let mut decoded = DECODED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, picture)) = decoded.iter().find(|(key, _)| *key == (scene, light)) {
+    if let Some((_, picture)) = decoded.iter().find(|(key, _)| *key == (scene, light, bare)) {
         return Some(picture.clone());
     }
-    match Picture::still(scene, light) {
+    let made = if bare {
+        terrace(light)
+    } else {
+        Picture::still(scene, light)
+    };
+    match made {
         Ok(picture) => {
             let picture = Arc::new(picture);
-            decoded.push(((scene, light), picture.clone()));
+            decoded.push(((scene, light, bare), picture.clone()));
             Some(picture)
         }
         Err(error) => {
@@ -62,9 +92,67 @@ fn picture(scene: Scene, light: Light) -> Option<Arc<Picture>> {
     }
 }
 
+/// The terrace of the arrival without the ship, put together from its layers
+/// as the graphics card does: each over the one before, at its place.
+fn terrace(light: Light) -> Result<Picture, tetrapod_scene::Error> {
+    let frame = tetrapod_scene::Places::get().frame(Scene::Arrival);
+    let layer = |name: &str| -> Result<(Picture, [f32; 4]), tetrapod_scene::Error> {
+        let bytes = tetrapod_scene::assets::get(light, name)
+            .ok_or_else(|| tetrapod_scene::Error::Missing(name.to_owned()))?;
+        let place = frame
+            .layers
+            .get(name)
+            .copied()
+            .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        Ok((Picture::decode(bytes)?, place))
+    };
+    let (mut under, _) = layer(TERRACE[0])?;
+    let (width, height) = (under.width as usize, under.height as usize);
+    for name in &TERRACE[1..] {
+        let (over, [x0, y0, x1, y1]) = layer(name)?;
+        let (left, top) = (x0 * width as f32, y0 * height as f32);
+        let (w, h) = ((x1 - x0) * width as f32, (y1 - y0) * height as f32);
+        let first_row = top.max(0.0) as usize;
+        let last_row = ((top + h).ceil() as usize).min(height);
+        let first_column = left.max(0.0) as usize;
+        let last_column = ((left + w).ceil() as usize).min(width);
+        for y in first_row..last_row {
+            let v = ((y as f32 + 0.5 - top) / h * over.height as f32) as usize;
+            let v = v.min(over.height as usize - 1);
+            for x in first_column..last_column {
+                let u = ((x as f32 + 0.5 - left) / w * over.width as f32) as usize;
+                let u = u.min(over.width as usize - 1);
+                let from = (v * over.width as usize + u) * 4;
+                let alpha = f32::from(over.rgba[from + 3]) / 255.0;
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let to = (y * width + x) * 4;
+                for c in 0..3 {
+                    let a = f32::from(under.rgba[to + c]);
+                    let b = f32::from(over.rgba[from + c]);
+                    under.rgba[to + c] = (a + (b - a) * alpha).round() as u8;
+                }
+            }
+        }
+    }
+    Ok(under)
+}
+
+/// The tint of the stills in this theme, or the red of a device that took the
+/// name of a known one.
+fn tint(look: &Look, shade: Shade) -> Tint {
+    if shade == Shade::Alarm && !look.strong {
+        Tint::toward(bytes(look.error), 0.55)
+    } else {
+        Tint::new(look.mode, bytes(active_palette().bg_primary))
+    }
+}
+
 /// The still of `scene` at the size of the window in pixels, `scale` pixels a
-/// point. `None` when there is only the ground colour to show.
-pub fn painted(look: &Look, deck: &Deck, scene: Scene, scale: f32) -> Option<Handle> {
+/// point, in red for `alarm`. `None` when there is only the ground colour to
+/// show.
+pub fn painted(look: &Look, deck: &Deck, scene: Scene, scale: f32, shade: Shade) -> Option<Handle> {
     let placed = deck.place(scene);
     if placed == Placed::Ground {
         return None;
@@ -80,9 +168,10 @@ pub fn painted(look: &Look, deck: &Deck, scene: Scene, scale: f32) -> Option<Han
         light,
         width: (deck.window.width * scale).round().max(1.0) as u32,
         height: (deck.window.height * scale).round().max(1.0) as u32,
-        tint: Tint::new(look.mode, bytes(active_palette().bg_primary)),
+        tint: tint(look, shade),
         ground: bytes(look.ground),
         placed,
+        bare: shade.is_bare(),
     };
     let mut painted = PAINTED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(at) = painted.iter().position(|(known, _)| *known == key) {
@@ -91,7 +180,7 @@ pub fn painted(look: &Look, deck: &Deck, scene: Scene, scale: f32) -> Option<Han
         painted.push(found);
         return Some(handle);
     }
-    let picture = picture(scene, light)?;
+    let picture = picture(scene, light, key.bare)?;
     let pixels = tetrapod_scene::paint(
         &picture, key.width, key.height, key.placed, key.tint, key.ground,
     );
@@ -109,8 +198,9 @@ pub fn still<'a, Message: 'a>(
     deck: &Deck,
     scene: Scene,
     scale: f32,
+    shade: Shade,
 ) -> Element<'a, Message> {
-    match painted(look, deck, scene, scale) {
+    match painted(look, deck, scene, scale, shade) {
         Some(handle) => image(handle)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -118,6 +208,144 @@ pub fn still<'a, Message: 'a>(
             .into(),
         None => space().width(Length::Fill).height(Length::Fill).into(),
     }
+}
+
+/// A layer cut from a render, tinted as the still under it, and where it lies
+/// on its picture, in shares.
+type Patch = ((&'static str, Light, Tint, [u8; 3]), Handle);
+
+static PATCHES: Mutex<Vec<Patch>> = Mutex::new(Vec::new());
+const KEPT_PATCHES: usize = 6;
+
+/// The picture of `layer` of `scene`, tinted and faded as the still would be at
+/// its place, with the rectangle of the window it covers. It lies over the
+/// still as it lay over the render.
+pub fn patch(
+    look: &Look,
+    deck: &Deck,
+    scene: Scene,
+    layer: &'static str,
+) -> Option<(Rectangle, Handle)> {
+    let Placed::Picture(picture) = deck.place(scene) else {
+        return None;
+    };
+    let frame = tetrapod_scene::Places::get().frame(scene);
+    let [x0, y0, x1, y1] = *frame.layers.get(layer)?;
+    let [left, top] = picture.at([x0, y0]);
+    let [right, bottom] = picture.at([x1, y1]);
+    let rect = Rectangle::new(Point::new(left, top), Size::new(right - left, bottom - top));
+    let light = look.mode.light();
+    let key = (layer, light, tint(look, Shade::Plain), bytes(look.ground));
+    let mut patches = PATCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, handle)) = patches.iter().find(|(known, _)| *known == key) {
+        return Some((rect, handle.clone()));
+    }
+    let bytes = tetrapod_scene::assets::get(light, layer)?;
+    let decoded = match Picture::decode(bytes) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            tracing::warn!("a layer of the scene could not be read: {error}");
+            return None;
+        }
+    };
+    let (_, tint, ground) = (key.0, key.2, key.3);
+    let ground = ground.map(|c| f32::from(c) / 255.0);
+    let (width, height) = (decoded.width as usize, decoded.height as usize);
+    let mut rgba = decoded.rgba;
+    for y in 0..height {
+        // Its share of the height of the picture, for the fade at the bottom.
+        let share = y0 + (y as f32 + 0.5) / height as f32 * (y1 - y0);
+        let cover = tetrapod_scene::fade(share);
+        for x in 0..width {
+            let at = (y * width + x) * 4;
+            let p = [0, 1, 2].map(|c| f32::from(rgba[at + c]) / 255.0);
+            let p = tint.apply(p);
+            for c in 0..3 {
+                let v = p[c] + (ground[c] - p[c]) * cover;
+                rgba[at + c] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    let handle = Handle::from_rgba(decoded.width, decoded.height, rgba);
+    if patches.len() >= KEPT_PATCHES {
+        patches.remove(0);
+    }
+    patches.push((key, handle.clone()));
+    Some((rect, handle))
+}
+
+/// The crates of the waiting view: one for one parcel, two for more.
+pub fn crates(look: &Look, deck: &Deck, parcels: usize) -> Vec<(Rectangle, Handle)> {
+    let names: &[&'static str] = match parcels {
+        0 => &[],
+        1 => &["waiting-crate-1"],
+        _ => &["waiting-crate-1", "waiting-crate-2"],
+    };
+    names
+        .iter()
+        .filter_map(|name| patch(look, deck, Scene::Waiting, name))
+        .collect()
+}
+
+/// The light of the second device of a flight and the nose of its ship, in
+/// shares of the flight picture. The still has one ship; the renders of the
+/// approved "En route" put the second one here (`light2`, `nose2` of
+/// `tetrapod-ship/pc/out/route.json`).
+pub const SECOND_LIGHT: ([f32; 2], [f32; 2]) = ([0.831, 0.1444], [0.7830, 0.3785]);
+/// The middle and the rear legs of both ships, in the same shares.
+const FIRST_SHIP: ([f32; 2], [f32; 2], [f32; 2]) =
+    ([0.3484, 0.4030], [0.2249, 0.4866], [0.4337, 0.5673]);
+const SECOND_SHIP: ([f32; 2], [f32; 2], [f32; 2]) =
+    ([0.7550, 0.4750], [0.6573, 0.5316], [0.7803, 0.6443]);
+
+/// A picture drawn turned around its middle.
+#[derive(Debug, Clone)]
+pub struct Turned {
+    pub rect: Rectangle,
+    pub turn: f32,
+    pub handle: Handle,
+}
+
+impl Turned {
+    pub fn draw(&self, frame: &mut Frame) {
+        let image = canvas::Image::new(self.handle.clone()).rotation(Radians(self.turn));
+        frame.draw_image(self.rect, image);
+    }
+}
+
+/// The second ship of a flight: the picture of the first one, smaller and
+/// turned, where the approved picture has it. Without its jets, which the
+/// still has only for the first one.
+pub fn second_ship(look: &Look, deck: &Deck) -> Option<Turned> {
+    let (rect, handle) = patch(look, deck, Scene::Flight, "flight-ship")?;
+    let Placed::Picture(picture) = deck.place(Scene::Flight) else {
+        return None;
+    };
+    let at = |share: [f32; 2]| {
+        let [x, y] = picture.at(share);
+        Point::new(x, y)
+    };
+    let (one, one_left, one_right) = FIRST_SHIP;
+    let (two, two_left, two_right) = SECOND_SHIP;
+    let (one, two) = (at(one), at(two));
+    let (a, b) = (at(one_left), at(one_right));
+    let (c, d) = (at(two_left), at(two_right));
+    let scale = c.distance(d) / a.distance(b);
+    let turn = (d.y - c.y).atan2(d.x - c.x) - (b.y - a.y).atan2(b.x - a.x);
+    // The middle of the picture of the ship, from the middle of the ship.
+    let middle = rect.center();
+    let (dx, dy) = ((middle.x - one.x) * scale, (middle.y - one.y) * scale);
+    let (sin, cos) = turn.sin_cos();
+    let centre = Point::new(two.x + dx * cos - dy * sin, two.y + dx * sin + dy * cos);
+    let size = Size::new(rect.width * scale, rect.height * scale);
+    Some(Turned {
+        rect: Rectangle::new(
+            Point::new(centre.x - size.width / 2.0, centre.y - size.height / 2.0),
+            size,
+        ),
+        turn,
+        handle,
+    })
 }
 
 /// How much of the veil colour lies over the picture at `y`, by the stops of a
@@ -204,14 +432,19 @@ fn veil<'a, Message: 'a>(color: Color, stops: &[(f32, f32)]) -> Option<Element<'
     Some(iced::widget::pin(shade).y(from).width(Length::Fill).into())
 }
 
-/// Everything that keeps the words readable over the picture. `quiet` dims the
-/// lamps of a scene where nobody answers.
-pub fn veils<'a, Message: 'a>(
-    look: &Look,
-    deck: &Deck,
-    head: Head,
-    quiet: bool,
-) -> Vec<Element<'a, Message>> {
+/// What keeps the words readable over the picture: a darkening from the top,
+/// one from the bottom, one from the left to the right edge, each by its stops.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Veils {
+    pub top: Vec<(f32, f32)>,
+    pub bottom: Vec<(f32, f32)>,
+    pub side: Vec<(f32, f32)>,
+    /// The lamps of a scene where nobody answers are dimmed.
+    pub quiet: bool,
+}
+
+/// The same, drawn.
+pub fn veils<'a, Message: 'a>(look: &Look, veils: &Veils) -> Vec<Element<'a, Message>> {
     let color = look.veil;
     let whole = |part: f32| -> Element<'a, Message> {
         container(space().width(Length::Fill).height(Length::Fill))
@@ -221,17 +454,35 @@ pub fn veils<'a, Message: 'a>(
             })
             .into()
     };
-    let mut veils = Vec::new();
+    let mut drawn = Vec::new();
     if look.strong {
-        veils.push(whole(0.88));
-        return veils;
+        drawn.push(whole(0.88));
+        return drawn;
     }
-    if quiet {
-        veils.push(whole(0.3));
+    if veils.quiet {
+        drawn.push(whole(0.3));
     }
-    veils.extend(veil(color, &top(deck, head)));
-    veils.extend(veil(color, &bottom(deck)));
-    veils
+    drawn.extend(veil(color, &veils.top));
+    drawn.extend(veil(color, &veils.bottom));
+    drawn.extend(across(color, &veils.side));
+    drawn
+}
+
+/// A veil from the left to the right.
+fn across<'a, Message: 'a>(color: Color, stops: &[(f32, f32)]) -> Option<Element<'a, Message>> {
+    let (&(from, _), &(to, _)) = (stops.first()?, stops.last()?);
+    let length = (to - from).max(1.0);
+    let mut line = gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2));
+    for (at, part) in stops {
+        line = line.add_stop((at - from) / length, Color { a: *part, ..color });
+    }
+    let shade = container(space().width(length).height(Length::Fill)).style(move |_theme| {
+        container::Style {
+            background: Some(iced::Background::Gradient(line.into())),
+            ..container::Style::default()
+        }
+    });
+    Some(iced::widget::pin(shade).x(from).height(Length::Fill).into())
 }
 
 /// One of the user's files on the ground, before it leaves: its picture, or
@@ -279,8 +530,10 @@ pub struct Ground {
     pub plates: Vec<(Rectangle, bool)>,
     pub ring: Option<Point>,
     /// The darkening behind the head.
-    pub head: (Point, Size),
+    pub head: Option<(Point, Size)>,
     pub prints: Vec<Print>,
+    /// Pictures cut from the renders, over the still: the crates.
+    pub patches: Vec<(Rectangle, Handle)>,
 }
 
 impl<Message> canvas::Program<Message> for Ground {
@@ -296,12 +549,14 @@ impl<Message> canvas::Program<Message> for Ground {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let look = &self.look;
+        for (rect, handle) in &self.patches {
+            frame.draw_image(*rect, canvas::Image::new(handle.clone()));
+        }
         let light = look.ground.r + look.ground.g + look.ground.b > 1.5;
         for (plate, hot) in &self.plates {
             shadow(&mut frame, look, *plate, *hot, light);
         }
-        if !look.strong {
-            let (middle, half) = self.head;
+        if let Some((middle, half)) = self.head.filter(|_| !look.strong) {
             calm(&mut frame, look.veil, middle, half, HEAD_CALM);
         }
         if let Some(ring) = self.ring {
@@ -433,7 +688,7 @@ mod tests {
     use super::*;
     use crate::app::demo::with_globals;
     use crate::i18n::t;
-    use crate::ui::deck::{ASCENT, BODY, HEAD, MID, TITLE};
+    use crate::ui::deck::{ASCENT, BIG, BODY, HEAD, MID, TITLE};
     use crate::ui::fit::measure;
     use colony_ui::theme::{THEME_FAMILIES, set_active_theme, set_high_contrast};
 
@@ -446,50 +701,76 @@ mod tests {
         assert_eq!(alpha(&stops, 400.0), 1.0);
     }
 
-    /// What lies under the texts of a window, at one pixel a point: the still,
-    /// then the veils in the order they are drawn.
+    /// What lies under the texts of a window: the still, then the veils in the
+    /// order they are drawn, `scale` pixels a point.
     struct Under {
         pixels: Vec<[f32; 3]>,
         width: usize,
+        height: usize,
+        scale: f32,
         veil: [f32; 3],
         strong: bool,
-        quiet: bool,
-        top: Vec<(f32, f32)>,
-        bottom: Vec<(f32, f32)>,
+        veils: Veils,
         calms: Vec<((Point, Size), f32)>,
     }
 
     impl Under {
         fn new(look: &Look, deck: &Deck, scene: Scene, head: Head, quiet: bool) -> Self {
-            let width = deck.window.width as usize;
-            let size = width * deck.window.height as usize;
-            let pixels = match painted(look, deck, scene, 1.0) {
+            let mut calms = vec![(head_calm(deck), HEAD_CALM)];
+            if let Some(ring) = deck.ring(scene).filter(|_| !quiet) {
+                calms.push(((ring, Size::new(126.0, 38.0)), RING_CALM));
+            }
+            let veils = Veils {
+                top: super::top(deck, head),
+                bottom: super::bottom(deck),
+                side: Vec::new(),
+                quiet,
+            };
+            Self::with(look, deck, scene, Shade::Plain, veils, calms, 1.0)
+        }
+
+        fn with(
+            look: &Look,
+            deck: &Deck,
+            scene: Scene,
+            shade: Shade,
+            veils: Veils,
+            calms: Vec<((Point, Size), f32)>,
+            scale: f32,
+        ) -> Self {
+            let width = (deck.window.width * scale).round() as usize;
+            let height = (deck.window.height * scale).round() as usize;
+            let pixels = match painted(look, deck, scene, scale, shade) {
                 Some(Handle::Rgba { pixels, .. }) => pixels
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .map(|p| [0, 1, 2].map(|c| f32::from(p[c]) / 255.0))
                     .collect(),
-                _ => vec![[look.ground.r, look.ground.g, look.ground.b]; size],
+                _ => vec![[look.ground.r, look.ground.g, look.ground.b]; width * height],
             };
-            let mut calms = vec![(head_calm(deck), HEAD_CALM)];
-            if let Some(ring) = deck.ring(scene).filter(|_| !quiet) {
-                calms.push(((ring, Size::new(126.0, 38.0)), RING_CALM));
-            }
             Self {
                 pixels,
                 width,
+                height,
+                scale,
                 veil: [look.veil.r, look.veil.g, look.veil.b],
                 strong: look.strong,
-                quiet,
-                top: super::top(deck, head),
-                bottom: super::bottom(deck),
+                veils,
                 calms,
             }
         }
 
+        /// What lies at the point `x`, `y` of the window.
         fn at(&self, x: usize, y: usize) -> Option<[f32; 3]> {
-            let mut pixel = *self.pixels.get(y * self.width + x)?;
+            let (px, py) = (
+                ((x as f32 + 0.5) * self.scale) as usize,
+                ((y as f32 + 0.5) * self.scale) as usize,
+            );
+            if px >= self.width || py >= self.height {
+                return None;
+            }
+            let mut pixel = *self.pixels.get(py * self.width + px)?;
             let over = |pixel: &mut [f32; 3], part: f32| {
                 for c in 0..3 {
                     pixel[c] += (self.veil[c] - pixel[c]) * part;
@@ -500,15 +781,20 @@ mod tests {
                 over(&mut pixel, 0.88);
                 return Some(pixel);
             }
-            if self.quiet {
+            let veils = &self.veils;
+            if veils.quiet {
                 over(&mut pixel, 0.3);
             }
-            let (first, last) = (self.top[0].0, self.top[self.top.len() - 1].0);
-            if (first..=last).contains(&y) {
-                over(&mut pixel, alpha(&self.top, y));
+            if let (Some(first), Some(last)) = (veils.top.first(), veils.top.last())
+                && (first.0..=last.0).contains(&y)
+            {
+                over(&mut pixel, alpha(&veils.top, y));
             }
-            if y >= self.bottom[0].0 {
-                over(&mut pixel, alpha(&self.bottom, y));
+            if veils.bottom.first().is_some_and(|first| y >= first.0) {
+                over(&mut pixel, alpha(&veils.bottom, y));
+            }
+            if veils.side.first().is_some_and(|first| x >= first.0) {
+                over(&mut pixel, alpha(&veils.side, x));
             }
             for ((middle, half), total) in &self.calms {
                 let far = ((x - middle.x) / half.width).hypot((y - middle.y) / half.height);
@@ -538,7 +824,7 @@ mod tests {
     fn contrast(ground: &Under, at: Point, size: f32, long: f32, color: Color) -> f32 {
         let (x0, x1) = (
             at.x.max(0.0) as usize,
-            (at.x + long).min(ground.width as f32 - 1.0) as usize,
+            (at.x + long).min(ground.width as f32 / ground.scale - 1.0) as usize,
         );
         let (y0, y1) = (
             (at.y - 0.74 * size).max(0.0) as usize,
@@ -667,6 +953,228 @@ mod tests {
                         }
                         let _ = ASCENT;
                     }
+                    // The side panel, the journey and the waiting parcels, at half
+                    // a pixel a point: the still is painted for each theme.
+                    let half = 0.5;
+                    let window = Size::new(1100.0, 720.0);
+                    let look = Look::current(window);
+                    let deck = Deck::new(window, &look);
+                    let wide =
+                        |text: &str, size: f32, font| measure(text, font, size, f32::MAX).width;
+                    let mut check =
+                        |ground: &Under, texts: Vec<(Point, f32, f32, Color, &str)>, what: &str| {
+                            for (at, size, long, color, text) in texts {
+                                let ratio = contrast(ground, at, size, long, color);
+                                if ratio < floor {
+                                    worst.push((
+                                        ratio,
+                                        format!(
+                                            "{family} {variant}{}, {what}: {text} {ratio:.2}",
+                                            if strong { " high contrast" } else { "" }
+                                        ),
+                                    ));
+                                }
+                            }
+                        };
+                    let panel = look.panel();
+                    let area = deck.panel;
+                    for (width, height) in [(1100.0, 720.0), (480.0, 640.0)] {
+                        let window = Size::new(width, height);
+                        let look = Look::current(window);
+                        let deck = Deck::new(window, &look);
+                        let panel = look.panel();
+                        let area = deck.panel;
+                        let veils = Veils {
+                            side: crate::screens::panel::side(&deck),
+                            ..Veils::default()
+                        };
+                        for (scene, shade) in [
+                            (Scene::Landing, Shade::Plain),
+                            (Scene::Arrival, Shade::Plain),
+                            (Scene::Arrival, Shade::Bare),
+                            (Scene::Arrival, Shade::Alarm),
+                            (Scene::Home, Shade::Plain),
+                            (Scene::Waiting, Shade::Plain),
+                        ] {
+                            let ground = Under::with(
+                                &look,
+                                &deck,
+                                scene,
+                                shade,
+                                veils.clone(),
+                                Vec::new(),
+                                half,
+                            );
+                            let title = area.y + ASCENT * HEAD;
+                            let mut texts = vec![
+                                (
+                                    Point::new(area.x, title),
+                                    HEAD,
+                                    wide("PC portable", HEAD, look.light(false)),
+                                    panel.heading,
+                                    "title",
+                                ),
+                                (
+                                    Point::new(area.x, title + 30.0),
+                                    MID,
+                                    wide("veut vous envoyer 18 fichiers", MID, look.typo.regular)
+                                        .min(area.width),
+                                    panel.heading,
+                                    "under the title",
+                                ),
+                                (
+                                    Point::new(area.x, deck.panel_last),
+                                    BODY,
+                                    area.width,
+                                    panel.muted,
+                                    "last line",
+                                ),
+                            ];
+                            let mut line = title + 78.0;
+                            while line < deck.panel_foot - 20.0 {
+                                texts.push((
+                                    Point::new(area.x, line),
+                                    BODY,
+                                    area.width,
+                                    panel.text,
+                                    "a line",
+                                ));
+                                texts.push((
+                                    Point::new(area.x, line),
+                                    BODY,
+                                    area.width,
+                                    panel.muted,
+                                    "a quiet line",
+                                ));
+                                texts.push((
+                                    Point::new(area.x + area.width - 70.0, line),
+                                    BODY,
+                                    70.0,
+                                    panel.lamp_text(),
+                                    "a link",
+                                ));
+                                line += 34.0;
+                            }
+                            check(
+                                &ground,
+                                texts,
+                                &format!("{width}x{height} panel over {scene:?} {shade:?}"),
+                            );
+                        }
+                    }
+                    let _ = (panel, area);
+                    // The journey and the waiting view: the headline, the figures,
+                    // the lines and the bottom line.
+                    let places = crate::screens::journey::Places::new(&deck);
+                    let head = vec![(head_calm(&deck), HEAD_CALM)];
+                    let words = look.on_scene();
+                    let headline = |texts: &mut Vec<(Point, f32, f32, Color, &'static str)>| {
+                        texts.push((
+                            deck.headline,
+                            HEAD,
+                            wide("C’est arrivé", HEAD, look.light(false)),
+                            words.heading,
+                            "headline",
+                        ));
+                        texts.push((
+                            deck.under_headline,
+                            BODY,
+                            wide("2 appareils, 1,3 Go", BODY, look.typo.regular),
+                            words.heading,
+                            "under the headline",
+                        ));
+                    };
+                    for scene in [Scene::Flight, Scene::Arrival, Scene::Landing] {
+                        let veils = Veils {
+                            top: super::top(&deck, Head::News),
+                            bottom: crate::screens::journey::bottom(&deck, scene),
+                            ..Veils::default()
+                        };
+                        let ground = Under::with(
+                            &look,
+                            &deck,
+                            scene,
+                            Shade::Plain,
+                            veils,
+                            head.clone(),
+                            half,
+                        );
+                        let mut texts = Vec::new();
+                        headline(&mut texts);
+                        for (index, (left, right)) in places.columns.into_iter().enumerate() {
+                            let figure = if index == 0 { BIG } else { HEAD };
+                            texts.push((
+                                Point::new(left, places.figure),
+                                figure,
+                                wide("62", figure, look.light(true)),
+                                words.heading,
+                                "figure",
+                            ));
+                            let speed = wide("12 Mo/s", MID, look.typo.regular);
+                            texts.push((
+                                Point::new(right - speed, places.speed),
+                                MID,
+                                speed,
+                                words.heading,
+                                "speed",
+                            ));
+                            let soon = wide("encore 1 min", BODY, look.typo.regular);
+                            texts.push((
+                                Point::new(right - soon, places.figure),
+                                BODY,
+                                soon,
+                                words.muted,
+                                "time left",
+                            ));
+                            texts.push((
+                                Point::new(left, places.line),
+                                BODY,
+                                (right - left) * 0.7,
+                                words.heading,
+                                "files",
+                            ));
+                        }
+                        texts.push((
+                            Point::new(deck.left, places.last),
+                            BODY,
+                            (deck.right - deck.left) * 0.5,
+                            words.muted,
+                            "then",
+                        ));
+                        let leave = wide("Envoyer autre chose", BODY, look.typo.medium);
+                        texts.push((
+                            Point::new(deck.right - leave, places.last),
+                            BODY,
+                            leave,
+                            words.heading,
+                            "send something else",
+                        ));
+                        check(&ground, texts, &format!("journey over {scene:?}"));
+                    }
+                    let veils = Veils {
+                        top: super::top(&deck, Head::News),
+                        bottom: crate::screens::waiting::bottom(&deck),
+                        ..Veils::default()
+                    };
+                    let ground = Under::with(
+                        &look,
+                        &deck,
+                        Scene::Waiting,
+                        Shade::Plain,
+                        veils,
+                        head.clone(),
+                        half,
+                    );
+                    let mut texts = Vec::new();
+                    headline(&mut texts);
+                    texts.push((
+                        Point::new(deck.left, deck.footer),
+                        BODY,
+                        deck.right - deck.left,
+                        words.heading,
+                        "bottom line",
+                    ));
+                    check(&ground, texts, "waiting parcels");
                 }
             }
             set_high_contrast(false);

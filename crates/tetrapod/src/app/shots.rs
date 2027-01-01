@@ -207,17 +207,258 @@ fn personne() -> App {
     sized(app(behind_a_firewall(demo::alone())), 480.0, 640.0)
 }
 
+/// "Demande": the laptop offers 18 files, of which one is not ticked.
+fn demande() -> App {
+    let mut names: Vec<(String, u64)> = [
+        ("Vacances.zip", 412_000_000),
+        ("Marché de Noël.mp4", 171_000_000),
+        ("Rapport.pdf", 2_400_000),
+        ("IMG_2041.jpg", 3_400_000),
+        ("IMG_2042.jpg", 3_100_000),
+        ("Essai.mov", 42_000_000),
+        ("IMG_2043.jpg", 3_600_000),
+    ]
+    .map(|(name, bytes)| (name.to_string(), bytes))
+    .to_vec();
+    names.extend((2044..2055).map(|number| (format!("IMG_{number}.jpg"), 3_300_000)));
+    let names: Vec<(&str, u64)> = names
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), *bytes))
+        .collect();
+    let mut offer = demo::offered(&names);
+    if let Offer::Files { folder, free, .. } = &mut offer {
+        *folder = "/home/ada/Téléchargements/Tetrapod".into();
+        *free = Some(212_000_000_000 + 631_000_000);
+    }
+    let request = Request {
+        offer,
+        until: demo::now() + Duration::from_secs(160),
+        ..demo::request()
+    };
+    let state = asked(request);
+    with(app(state), [Message::Tick(5)])
+}
+
+/// The transfers of "En route": 62 % to the phone, 24 % to the laptop, one
+/// file for the tablet after them.
+fn en_route(two: bool) -> App {
+    let phone = Transfer {
+        id: 30,
+        title: "Plage".into(),
+        files: Count {
+            done: 15,
+            total: 25,
+        },
+        bytes: Count {
+            done: 59_520_000,
+            total: 96_000_000,
+        },
+        speed: Some(12_000_000),
+        ..demo::sending()
+    };
+    let laptop = Transfer {
+        id: 31,
+        peer: demo::peer(LAPTOP),
+        title: "Vacances".into(),
+        files: Count {
+            done: 82,
+            total: 340,
+        },
+        bytes: Count {
+            done: 288_000_000,
+            total: 1_200_000_000,
+        },
+        speed: Some(9_000_000),
+        ..demo::sending()
+    };
+    let tablet = Transfer {
+        id: 32,
+        peer: demo::peer(TABLET),
+        title: "Rapport.pdf".into(),
+        phase: Phase::Waiting(Wait::Turn),
+        files: Count { done: 0, total: 1 },
+        bytes: Count {
+            done: 0,
+            total: 2_400_000,
+        },
+        speed: None,
+        ..demo::sending()
+    };
+    // The engine lists them in the order they began.
+    let transfers = if two {
+        vec![laptop, phone, tablet]
+    } else {
+        vec![phone, tablet]
+    };
+    app(State {
+        transfers,
+        ..demo::calm()
+    })
+}
+
+/// "C'est arrivé": 24 photos of 25, one changed on its way.
+fn arrive() -> App {
+    let done = Transfer {
+        id: 30,
+        title: "Plage".into(),
+        phase: Phase::Done,
+        files: Count {
+            done: 24,
+            total: 25,
+        },
+        bytes: Count {
+            done: 96_000_000,
+            total: 99_800_000,
+        },
+        failures: vec![crate::engine::state::FailedFile {
+            name: "IMG_2044.jpg".into(),
+            why: Failure::Changed,
+        }],
+        ..demo::sending()
+    };
+    app(State {
+        transfers: vec![done],
+        ..demo::calm()
+    })
+}
+
+/// "Coupé": 143 files of 150 arrived before the phone stopped answering.
+fn coupe() -> App {
+    let cut = Transfer {
+        id: 30,
+        title: "Photos".into(),
+        phase: Phase::Stopped(Failure::Cut),
+        files: Count {
+            done: 143,
+            total: 150,
+        },
+        bytes: Count {
+            done: 590_000_000,
+            total: 620_000_000,
+        },
+        ..demo::sending()
+    };
+    app(State {
+        transfers: vec![cut],
+        ..demo::calm()
+    })
+}
+
+/// "Ce qui attend": the phone cut at 62 %, the laptop away since yesterday.
+fn attente() -> App {
+    let mut state = waiting(Wait::Cut, 7, false);
+    state.transfers[0].bytes.done = 39_680_000;
+    state.devices[1].here = false;
+    state.devices[1].last_seen = demo::now() - Duration::from_secs(20 * 3_600);
+    state.transfers.push(Transfer {
+        id: 12,
+        peer: demo::peer(LAPTOP),
+        title: "Vacances".into(),
+        phase: Phase::Waiting(Wait::Away),
+        files: Count {
+            done: 0,
+            total: 340,
+        },
+        bytes: Count {
+            done: 0,
+            total: 1_200_000_000,
+        },
+        speed: None,
+        kept_until: Some(demo::now() + Duration::from_secs(7 * 86_400 - 60)),
+        ..demo::sending()
+    });
+    opened(state, Panel::Waiting)
+}
+
+/// "Nom connu, autre certificat": a device named as the laptop, which is away.
+fn imposteur() -> App {
+    let mut state = demo::calm();
+    state.devices[1].here = false;
+    let mut other = demo::device(5);
+    other.name = "PC portable".into();
+    other.kind = crate::engine::state::Kind::Computer;
+    other.standing = Standing::Impostor { known_as: None };
+    let fingerprint = other.fingerprint.clone();
+    state.devices.push(other);
+    opened(state, Panel::Device(fingerprint))
+}
+
+/// "Code demandé": the phone asks for its PIN.
+fn code() -> App {
+    let asks = Transfer {
+        phase: Phase::Pin {
+            wrong: false,
+            left: 3,
+        },
+        ..demo::sending()
+    };
+    app(State {
+        transfers: vec![asks],
+        ..demo::calm()
+    })
+}
+
+/// "Carte d'un appareil": the laptop.
+fn carte() -> App {
+    opened(demo::calm(), Panel::Device(demo::fingerprint(LAPTOP)))
+}
+
+/// "Texte reçu": a short text with a link.
+fn texte() -> App {
+    let mut app = app(demo::calm());
+    let text = "On se retrouve ici demain à 10 heures\nhttps://carte.example/lac";
+    app.letters
+        .push_back(super::Letter::new(demo::peer(LAPTOP), text.into()));
+    app
+}
+
+fn pare_feu() -> App {
+    opened(behind_a_firewall(demo::calm()), Panel::Firewall)
+}
+
 fn design(name: &str) -> Driver {
     match name {
         "glisse" => glisse(),
         "wayland" => Driver::new(wayland()),
         "petite" => Driver::new(petite()),
         "personne" => Driver::new(personne()),
+        "demande" => Driver::new(demande()),
+        "route-1" => Driver::new(en_route(false)),
+        "route-2" => Driver::new(en_route(true)),
+        "arrive" => Driver::new(arrive()),
+        "coupe" => Driver::new(coupe()),
+        "attente" => Driver::new(attente()),
+        "imposteur" => Driver::new(imposteur()),
+        "code" => Driver::new(code()),
+        "carte" => Driver::new(carte()),
+        "texte" => Driver::new(texte()),
+        "pare-feu" => Driver::new(pare_feu()),
+        "demande-petite" => Driver::new(sized(demande(), 480.0, 640.0)),
+        "route-petite" => Driver::new(sized(en_route(true), 480.0, 640.0)),
         _ => Driver::new(accueil()),
     }
 }
 
-const DESIGN: [&str; 5] = ["accueil", "glisse", "wayland", "petite", "personne"];
+const DESIGN: [&str; 18] = [
+    "accueil",
+    "glisse",
+    "wayland",
+    "petite",
+    "personne",
+    "demande",
+    "route-1",
+    "route-2",
+    "arrive",
+    "coupe",
+    "attente",
+    "imposteur",
+    "code",
+    "carte",
+    "texte",
+    "pare-feu",
+    "demande-petite",
+    "route-petite",
+];
 const LARGER: [Change; 2] = [
     Change::FontSize(FontSize::Large),
     Change::TextSize(TextSize::Large),
@@ -303,7 +544,13 @@ fn cpu_cost_of_a_redraw_over_the_still() {
             let look = crate::ui::Look::current(Size::new(width, height));
             let deck = crate::ui::deck::Deck::new(Size::new(width, height), &look);
             let start = std::time::Instant::now();
-            let still = crate::ui::scene::painted(&look, &deck, tetrapod_scene::Scene::Ramp, scale);
+            let still = crate::ui::scene::painted(
+                &look,
+                &deck,
+                tetrapod_scene::Scene::Ramp,
+                scale,
+                crate::ui::scene::Shade::Plain,
+            );
             let paint = start.elapsed().as_secs_f64() * 1000.0;
             let Some(iced::widget::image::Handle::Rgba {
                 width: w,

@@ -14,8 +14,8 @@ use tetrapod_scene::{Placed, Rect, Scene};
 /// A window narrower than this has the layout of the small window.
 pub const NARROW: f32 = 760.0;
 
-/// The sizes of type of the design used here. The big figure (96) comes with
-/// the journey.
+/// The sizes of type of the design.
+pub const BIG: f32 = 96.0;
 pub const HEAD: f32 = 40.0;
 pub const TITLE: f32 = 28.0;
 pub const MID: f32 = 20.0;
@@ -76,6 +76,13 @@ pub struct Deck {
     /// The empty layout: the first step, the buttons, the link to the report.
     pub steps: f32,
     pub buttons: f32,
+    /// The side panel of a card in a wide window, the whole sheet in a small
+    /// one: from the top of its title to the foot of its last line.
+    pub panel: Rectangle,
+    /// In the panel: the top of the buttons that stay in sight, and the
+    /// baseline of the line under them.
+    pub panel_foot: f32,
+    pub panel_last: f32,
     /// How much higher the plates are for a footer on two lines.
     lift: f32,
     /// The size of the texts, and of the window, from the design's.
@@ -117,6 +124,25 @@ impl Deck {
             Size::new(window.width, (rows_top - room_top).max(0.0)),
         );
         let buttons = footer - px(90.0);
+        // The panel of "Demande": from 684 to 1060, its title on 104, its
+        // buttons at 592 and its last line on 684.
+        let panel_last = window.height - 36.0 * zoom;
+        let panel_foot = panel_last - px(92.0);
+        let panel = if small {
+            let top = 36.0 * zoom;
+            Rectangle::new(
+                Point::new(side, top),
+                Size::new(window.width - 2.0 * side, panel_last + px(8.0) - top),
+            )
+        } else {
+            let end = window.width - 40.0 * zoom;
+            let start = (end - px(376.0) * letters).max(window.width * 0.35);
+            let top = 32.0 * zoom + px(32.0);
+            Rectangle::new(
+                Point::new(start, top),
+                Size::new(end - start, panel_last + px(8.0) - top),
+            )
+        };
         Self {
             window,
             small,
@@ -134,6 +160,9 @@ impl Deck {
             veil_from: rows_top - px(if small { 66.0 } else { 100.0 }),
             steps: buttons - px(126.0),
             buttons,
+            panel,
+            panel_foot,
+            panel_last,
             lift: 0.0,
             text,
             zoom,
@@ -365,38 +394,6 @@ impl Deck {
             .then_some(ring)
     }
 
-    /// The margins of a card, right and bottom. In a wide window it stands
-    /// above the plates, which stay in reach: a text or a question waits on it
-    /// while the user picks a device.
-    pub fn card_margins(&self) -> (f32, f32) {
-        if self.small {
-            (14.0, 14.0)
-        } else {
-            let (top, _) = self.rows();
-            let zoom = (self.window.height / super::look::DRAWN_FOR.height).clamp(0.5, 1.5);
-            (26.0 * zoom, self.window.height - top + self.px(GAP))
-        }
-    }
-
-    /// The width of a card, `wide` for one with a list or a long text.
-    pub fn card_width(&self, wide: bool) -> f32 {
-        let (right, _) = self.card_margins();
-        let most = self.window.width - 2.0 * right;
-        if self.small {
-            return most.min(420.0 * self.text * self.letters);
-        }
-        most.min(if wide { 330.0 } else { 250.0 } * self.text * self.letters)
-    }
-
-    /// Where the name of the program ends, in a window whose cards take the whole
-    /// width. A window too low for both keeps the card.
-    pub fn name_height(&self) -> f32 {
-        if self.window.height < 420.0 {
-            return 14.0;
-        }
-        self.line.y - self.px(BODY) * ASCENT
-    }
-
     /// The baseline of a text of `size` that starts at `top`: for placing it.
     pub fn top_of(baseline: f32, size: f32) -> f32 {
         baseline - ASCENT * size
@@ -477,6 +474,12 @@ mod tests {
             near("picture", picture.x, 0.0);
             near("picture", picture.y, 0.0);
             near("picture", picture.w, 1100.0);
+            // The side panel of "Demande".
+            near("panel", deck.panel.x, 684.0);
+            near("panel end", deck.panel.x + deck.panel.width, 1060.0);
+            near("panel title", deck.panel.y + ASCENT * HEAD, 104.0);
+            near("panel buttons", deck.panel_foot, 592.0);
+            near("panel last line", deck.panel_last, 684.0);
         });
     }
 
@@ -511,6 +514,9 @@ mod tests {
             plate("second", deck.plates[1], (24.0, 464.0, 176.0, 100.0));
             plate("third", deck.plates[2], (216.0, 464.0, 176.0, 100.0));
             plate("add", deck.last.unwrap(), (408.0, 464.0, 48.0, 100.0));
+            // A card takes the whole window but its margins.
+            near("sheet", deck.panel.x, 24.0);
+            near("sheet end", deck.panel.x + deck.panel.width, 456.0);
             assert_eq!(deck.ring(Scene::Home), None);
             // Nobody answers: the steps, the buttons and the report of the design.
             let empty = deck.clone().empty();

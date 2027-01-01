@@ -24,6 +24,8 @@ pub enum Icon {
     Down,
     Drop,
     Again,
+    /// Back to where it was.
+    Back,
 }
 
 impl Icon {
@@ -60,6 +62,7 @@ impl Icon {
             }
             Icon::Plus => "M12 5v14M5 12h14",
             Icon::Down => "M7.5 10l4.5 4.5L16.5 10",
+            Icon::Back => "M14 7.5L9.5 12l4.5 4.5",
             Icon::Drop => "M12 4v11M7.5 10.8l4.5 4.5l4.5-4.5M5 19.5h14",
             Icon::Again => "M19.5 12a7.5 7.5 0 1 1-2.3-5.4M17.6 3.2v3.6h-3.6",
         }
@@ -71,6 +74,17 @@ impl Icon {
             Kind::Phone => Icon::Phone,
             Kind::Tablet => Icon::Tablet,
             _ => Icon::Laptop,
+        }
+    }
+
+    /// The drawing of a kind of file, by the end of its name.
+    pub fn of_file(name: &str) -> Icon {
+        let extension = name.rsplit_once('.').map(|(_, it)| it.to_ascii_lowercase());
+        match extension.as_deref() {
+            Some("jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "avif") => Icon::Photo,
+            Some("mp4" | "mov" | "mkv" | "webm" | "avi") => Icon::Film,
+            Some("zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst") => Icon::Zip,
+            _ => Icon::File,
         }
     }
 
@@ -412,6 +426,7 @@ mod tests {
             Icon::Down,
             Icon::Drop,
             Icon::Again,
+            Icon::Back,
         ] {
             let mut tokens = Tokens { rest: icon.path() };
             while tokens.command().is_some() {

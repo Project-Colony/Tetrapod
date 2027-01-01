@@ -45,21 +45,6 @@ pub struct Row {
     pub others: usize,
 }
 
-/// Where the card in the corner is, or will be once it is drawn.
-fn card(app: &App, deck: &Deck) -> Option<Rectangle> {
-    let first = *app.cards().first()?;
-    if let Some(card) = super::cards::place(app, deck) {
-        return Some(card);
-    }
-    let wide = super::cards::is_wide(app, first);
-    let (right, bottom) = deck.card_margins();
-    let left = app.size.width - right - deck.card_width(wide);
-    Some(Rectangle::new(
-        Point::new(left, 0.0),
-        Size::new(app.size.width - left, app.size.height - bottom),
-    ))
-}
-
 /// How wide the drawing of a device is on its plate.
 fn drawing(look: &Look, spot: &Spot, app: &App, first: bool) -> f32 {
     let size = look.px(if first { 48.0 } else { 26.0 });
@@ -90,6 +75,14 @@ fn seated(app: &App, slots: usize) -> (Vec<Spot>, usize) {
 
 pub fn layout(app: &App, look: &Look) -> Row {
     let deck = Deck::new(app.size, look);
+    // A card, the journey or the waiting parcels take the place of the plates.
+    if !matches!(super::front(app), super::Front::Home | super::Front::Page) {
+        return Row {
+            deck,
+            spots: Vec::new(),
+            others: 0,
+        };
+    }
     let deck = if super::header::footer_fits(app, look, &deck).1 {
         deck.footer_on_two_lines()
     } else {
@@ -127,21 +120,7 @@ pub fn layout(app: &App, look: &Look) -> Row {
             deck.need(first, wide(&name, size, font), caption, drawing)
         })
         .collect();
-    let mut deck = deck.seat(&needs, true);
-    // The plates stay where the hand knows them; those under a card wait for
-    // it to go.
-    let mut spots = spots;
-    if let Some(card) = card(app, &deck) {
-        let kept: Vec<(Rectangle, Spot)> = deck
-            .plates
-            .iter()
-            .copied()
-            .zip(spots)
-            .filter(|(plate, _)| !plate.intersects(&card))
-            .collect();
-        (deck.plates, spots) = kept.into_iter().unzip();
-        deck.last = deck.last.filter(|last| !last.intersects(&card));
-    }
+    let deck = deck.seat(&needs, true);
     Row {
         deck,
         spots,
@@ -154,7 +133,7 @@ pub fn layout(app: &App, look: &Look) -> Row {
 pub fn under(app: &App, at: Point) -> Under {
     let look = Look::current(app.size);
     let row = layout(app, &look);
-    if app.page.open || super::cards::place(app, &row.deck).is_some_and(|card| card.contains(at)) {
+    if app.page.open {
         return Under::Nothing;
     }
     let room = 8.0;

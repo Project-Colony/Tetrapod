@@ -131,6 +131,30 @@ impl Driver {
         self.act(&[Event::Keyboard(event)]);
     }
 
+    /// Types digits, each with the key of its place, as a keyboard does.
+    pub fn type_digits(&mut self, digits: &str) {
+        for digit in digits.chars() {
+            let code = match digit {
+                '1' => key::Code::Digit1,
+                '2' => key::Code::Digit2,
+                '3' => key::Code::Digit3,
+                '4' => key::Code::Digit4,
+                _ => key::Code::Digit0,
+            };
+            let key = Key::Character(digit.to_string().into());
+            let event = keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: key::Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: Some(digit.to_string().into()),
+                repeat: false,
+            };
+            self.act(&[Event::Keyboard(event)]);
+        }
+    }
+
     /// Goes to the next control, as Tab does.
     pub fn tab(&mut self) {
         self.operate(Box::new(focusable::focus_next()));

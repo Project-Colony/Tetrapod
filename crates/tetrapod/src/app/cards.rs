@@ -34,6 +34,8 @@ pub enum Panel {
     Identity,
     /// Quitting would stop a transfer.
     Quit,
+    /// The parcels that wait for their device.
+    Waiting,
 }
 
 /// A text that arrived. It lives in memory only.

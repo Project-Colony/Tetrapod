@@ -55,7 +55,13 @@ pub struct Look {
     pub veil: Color,
     /// Which pictures of the scene, and how they are tinted.
     pub mode: Mode,
+    /// The buttons are metal plates, as on the scene.
+    pub metal: bool,
 }
+
+/// The cards were laid out for texts of 12 points; the side panel of the design
+/// reads at 15.
+pub const PANEL_TEXT: f32 = 1.25;
 
 impl Look {
     pub fn current(window: Size) -> Self {
@@ -129,9 +135,15 @@ impl Look {
     /// on a veil a little less dark than its colour, since the picture shows
     /// through.
     pub fn on_scene(self) -> Self {
-        let through = mix(self.veil, self.heading, 0.08);
+        self.through(0.14, false)
+    }
+
+    /// Texts readable on a veil through which `part` of the picture shows.
+    /// `lit`: the colours of links and lamps are measured against that too.
+    fn through(self, part: f32, lit: bool) -> Self {
+        let through = mix(self.veil, self.heading, part);
         let mut look = self.over(through);
-        look.ground = self.veil;
+        look.ground = if lit { through } else { self.veil };
         // The names are as light (or as dark) as the ink of the design.
         let end = if self.veil.is_light() {
             Color::BLACK
@@ -139,6 +151,16 @@ impl Look {
             Color::WHITE
         };
         look.heading = mix(look.heading, end, 0.5);
+        look
+    }
+
+    /// The same for the side panel, whose words lie on the scene: larger, and
+    /// with metal buttons.
+    pub fn panel(self) -> Self {
+        // Its veil lets more of the picture through than the one of the head.
+        let mut look = self.through(0.22, true);
+        look.typo.scale *= PANEL_TEXT;
+        look.metal = true;
         look
     }
 
@@ -155,6 +177,7 @@ impl Look {
             lamp: self.lamp,
             veil: self.veil,
             mode: self.mode,
+            metal: self.metal,
             ..texts
         }
     }
@@ -201,6 +224,7 @@ impl Look {
             lamp: palette.accent_blue,
             veil: ground,
             mode: Mode::Dark,
+            metal: false,
         }
     }
 

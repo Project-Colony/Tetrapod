@@ -21,7 +21,7 @@ use crate::ui::scene::{self, Ground, Print, Shade, Veils};
 use iced::alignment::Vertical;
 use iced::widget::{canvas, container, row, stack};
 use iced::{Element, Length, Padding, border};
-use tetrapod_scene::Scene;
+use tetrapod_scene::{Scene, Story, Told};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let look = Look::current(app.size);
@@ -130,6 +130,89 @@ pub fn scene_of(app: &App) -> (Scene, Shade) {
     }
 }
 
+/// What the scene is told of the window: which state, and the numbers of the
+/// transfer it follows, the one begun last.
+pub fn story_of(app: &App) -> Story {
+    use crate::engine::state::Direction;
+    let (scene, _) = scene_of(app);
+    let prints = app.state.parcel.items.len().min(5) as u8;
+    let mut story = Story {
+        prints,
+        ..Story::of(match scene {
+            Scene::Home => Told::Home,
+            Scene::Ramp => Told::Ramp,
+            Scene::Waiting => Told::Waiting,
+            Scene::Landing => Told::Landing,
+            Scene::Flight => Told::Flight,
+            Scene::Arrival => Told::Arrival,
+        })
+    };
+    let Front::Journey(journey) = front(app) else {
+        return story;
+    };
+    let Some(first) = journey.shown.first() else {
+        return story;
+    };
+    let total = first.bytes.total.max(1) as f32;
+    story.done = (first.bytes.done as f32 / total).clamp(0.0, 1.0);
+    story.speed = first.speed.map_or(0.0, |speed| speed as f32 / 1e6);
+    story.silent = first.silent.is_some();
+    let small = plates::layout(app, &Look::current(app.size)).deck.small;
+    story.ships = if small {
+        1
+    } else {
+        journey.shown.len().clamp(1, 2) as u8
+    };
+    story.told = match (journey.way, scene) {
+        (journey::Way::Going, Scene::Ramp) => Told::Asking,
+        (journey::Way::Coming, _) => Told::Settling,
+        (journey::Way::Over, Scene::Landing) if first.direction == Direction::Receiving => {
+            story.done = 1.0;
+            Told::Settling
+        }
+        // Cut or refused on its way: the ship rests in the air.
+        (journey::Way::Over, Scene::Flight) => {
+            story.silent = true;
+            Told::Flight
+        }
+        _ => story.told,
+    };
+    // What was sent is in the hold, not on the ground.
+    if matches!(story.told, Told::Asking | Told::Flight | Told::Arrival) {
+        story.prints = first.files.total.min(5) as u8;
+    }
+    story
+}
+
+/// The picture under the window: drawn by the graphics card while the scene
+/// may move, else its still.
+fn base<'a>(
+    app: &'a App,
+    look: &Look,
+    deck: &crate::ui::deck::Deck,
+    scene: Scene,
+    shade: Shade,
+) -> Element<'a, Message> {
+    let still = scene::still(look, deck, scene, app.scale(), shade);
+    if !app.scene_alive(shade == Shade::Plain) {
+        return still;
+    }
+    let live = scene::card::Live {
+        play: app.play.clone(),
+        stage: app.stage(look, deck),
+        pictures: app.scene_pictures.clone(),
+        photos: app.scene_photos(),
+        at: app.scene_fixed(),
+        too_slow: Message::TooSlow,
+    };
+    scene::either(
+        iced::widget::Shader::new(live)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        still,
+    )
+}
+
 /// The user's files on the ground of the ramp.
 fn prints(app: &App, deck: &crate::ui::deck::Deck, scene: Scene) -> Vec<Print> {
     if scene != Scene::Ramp {
@@ -163,7 +246,8 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     let front = front(app);
     let (scene, shade) = scene_of(app);
     let empty = plates::is_empty(app) && matches!(front, Front::Home);
-    let mut layers = stack![scene::still(look, deck, scene, app.scale(), shade)];
+    let alive = app.scene_alive(shade == Shade::Plain);
+    let mut layers = stack![base(app, look, deck, scene, shade)];
     let head = header::kind(app);
     let veils = match &front {
         Front::Panel(_) => Veils {
@@ -220,6 +304,7 @@ fn home<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
             Vec::new()
         },
         patches,
+        card: alive,
     };
     layers = layers.push(canvas(ground).width(Length::Fill).height(Length::Fill));
     // In the order of the keyboard.

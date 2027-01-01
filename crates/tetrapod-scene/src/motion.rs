@@ -355,6 +355,13 @@ pub struct Play {
     touched: f32,
 }
 
+/// At home, at rest, from the origin of the clock.
+impl Default for Play {
+    fn default() -> Play {
+        Play::new(Duration::ZERO, Story::of(Told::Home))
+    }
+}
+
 fn index(scene: Scene) -> usize {
     Scene::ALL
         .iter()
@@ -429,6 +436,8 @@ impl Play {
                 play.speed = Curve::hold(play.speed.target());
                 play.jets = Curve::hold(play.jets.target());
                 play.beads = Curve::hold(play.beads.target());
+                let flight = index(Scene::Flight);
+                play.live[flight] = Curve::hold(play.live[flight].target());
             }
             Told::Settling => {
                 play.live[index(Scene::Landing)] = Curve::hold(1.0);
@@ -529,8 +538,8 @@ impl Play {
             }
             Told::Ramp if story.prints > old.prints => self.arrive_from(t, old.prints, 0.0),
             Told::Ramp if story.prints < old.prints => {
-                for i in usize::from(story.prints)..5 {
-                    self.arrive[i].glide(t, 0.0, 0.25, 0.0);
+                for arrive in self.arrive.iter_mut().skip(usize::from(story.prints)) {
+                    arrive.glide(t, 0.0, 0.25, 0.0);
                 }
             }
             _ => {}
@@ -561,6 +570,11 @@ impl Play {
         let beads = if story.silent { 0.0 } else { 1.0 };
         if (self.beads.target() - beads).abs() > EPSILON {
             self.beads.glide(t, beads, seconds, 0.0);
+        }
+        // At rest the flight is its still again.
+        let flight = &mut self.live[index(Scene::Flight)];
+        if (flight.target() - beads).abs() > EPSILON {
+            flight.glide(t, beads, seconds, 0.0);
         }
         let (light, size) = light_for(story.done);
         // It follows the bytes with 0.6 s of delay, and goes back when a file
@@ -813,9 +827,10 @@ impl Play {
     /// Photos up the ramp one after the other, then the ramp closes.
     fn close_ramp(&mut self, t: f32, after: f32) {
         self.live(Scene::Ramp).glide(t, 1.0, 0.1, after);
-        for i in 0..5 {
+        for (i, up) in self.up.iter_mut().enumerate() {
             let start = after + 0.05 * i as f32;
-            self.up[i].go(t, &[(start, self.up[i].at(t + start)), (start + 0.25, 1.0)]);
+            let now = up.at(t + start);
+            up.go(t, &[(start, now), (start + 0.25, 1.0)]);
         }
         self.ramp.glide(t, 1.0, 0.2, after + 0.3);
     }

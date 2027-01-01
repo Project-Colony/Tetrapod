@@ -38,6 +38,12 @@ const RING_AT: Point = Point::new(874.0, 465.0);
 fn save(driver: &mut Driver, name: &str) -> Vec<u8> {
     driver.app.scale = Some(1.5);
     driver.wait(0.4);
+    if on_the_card() {
+        // iced sends a picture larger than 2 MB to the card on another thread:
+        // it is there for the next frame.
+        let _ = driver.picture(1.5);
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let (size, pixels) = driver.picture(1.5);
     if let Some(folder) = std::env::var_os("TETRAPOD_SHOTS") {
         let file = File::create(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
@@ -1963,5 +1969,191 @@ fn shots_of_preferences_and_english() {
         shot(reported(state()), "english-report");
         shot(preferences(app(state()), 3, &[]), "english-preferences");
         shot(app(english(demo::calm())), "english-calm");
+    });
+}
+
+/// The window at `seconds` of the scene's clock, drawn and saved.
+fn at_time(driver: &mut Driver, seconds: f32, name: &str) -> Vec<u8> {
+    driver.app.scene_at = Some(Duration::from_secs_f32(seconds));
+    save(driver, name)
+}
+
+/// A window that rests at 100 s of the scene's clock, with every picture of
+/// the scene read.
+fn resting(mut app: App) -> App {
+    app.scene_at = Some(Duration::from_secs(100));
+    app.play = tetrapod_scene::Play::new(Duration::from_secs(90), crate::screens::story_of(&app));
+    app.read_scene_now();
+    app
+}
+
+/// Mean difference of two pictures of the same size, in levels of 255.
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let sum: u64 = a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .map(|(p, q)| (0..3).map(|c| u64::from(p[c].abs_diff(q[c]))).sum::<u64>())
+        .sum();
+    sum as f64 / (a.len() / 4 * 3) as f64
+}
+
+fn on_the_card() -> bool {
+    std::env::var("TETRAPOD_RENDERER").is_ok_and(|renderer| renderer == "wgpu")
+}
+
+/// At rest the graphics card draws each scene as its still: the window is the
+/// same as the one that shows the still itself, within 3 levels on average.
+/// With the processor both are the still.
+#[test]
+fn the_scene_at_rest_is_its_still() {
+    with_globals(|| {
+        type State = (&'static str, fn() -> App);
+        let states: [State; 6] = [
+            ("accueil", accueil),
+            ("rampe", || {
+                let mut state = demo::calm();
+                state.parcel = five_files();
+                app(state)
+            }),
+            ("attente", attente),
+            ("demande", demande),
+            // A flight rests when nothing has moved for a while.
+            ("route", || {
+                let mut app = en_route(true);
+                let mut state = app.state.clone();
+                for transfer in &mut state.transfers {
+                    transfer.silent = Some(Duration::from_secs(6));
+                }
+                show(&mut app, state);
+                app
+            }),
+            ("arrive", arrive),
+        ];
+        let mut worst = Vec::new();
+        for (family, variant) in [("stellar_blade", "kaya"), ("stellar_blade", "enya")] {
+            theme(family, variant);
+            for (name, state) in states {
+                let live = save(
+                    &mut Driver::new(resting(state())),
+                    &format!("rest-{name}-{variant}-card"),
+                );
+                let mut still = resting(state());
+                still.stills_only = true;
+                let still = save(
+                    &mut Driver::new(still),
+                    &format!("rest-{name}-{variant}-still"),
+                );
+                let levels = difference(&live, &still);
+                worst.push(format!("{name} {variant}: {levels:.2}"));
+                assert!(levels < 3.0, "{name} in {variant}: {levels:.2} levels");
+            }
+        }
+        println!("at rest, card against still: {}", worst.join(", "));
+        if !on_the_card() {
+            println!("(drawn by the processor: both are the still)");
+        }
+    });
+}
+
+/// The take-off, at the times of the approved film (decollage-planche.png):
+/// pressed at 1.0 s, the other device answers at 3.3 s, then the bytes go at
+/// 12 MB/s and everything has left at 8.4 s.
+#[test]
+fn shots_of_the_take_off_at_the_times_of_the_film() {
+    with_globals(|| {
+        let mut state = demo::calm();
+        state.parcel = five_files();
+        let mut driver = Driver::new(resting(with_photos(app(state))));
+        driver.app.sent_photos = driver.app.ramp_photos();
+        let at = |seconds: f32| Duration::from_secs_f32(seconds);
+        driver.app.play = tetrapod_scene::Play::new(at(0.0), crate::screens::story_of(&driver.app));
+        let sending = |phase: Phase, done: f32| Transfer {
+            phase,
+            files: Count {
+                done: (done * 5.0) as u64,
+                total: 5,
+            },
+            bytes: Count {
+                done: (done * 96_000_000.0) as u64,
+                total: 96_000_000,
+            },
+            speed: Some(12_000_000),
+            ..demo::sending()
+        };
+        let moment = |driver: &mut Driver, seconds: f32, transfer: Option<Transfer>| {
+            driver.app.scene_at = Some(at(seconds));
+            if let Some(transfer) = transfer {
+                let mut state = driver.app.state.clone();
+                state.parcel.items.clear();
+                state.transfers = vec![transfer];
+                show(&mut driver.app, state);
+            }
+        };
+        type Moment = (f32, &'static str, Option<(Phase, f32)>);
+        let film: [Moment; 12] = [
+            (0.3, "accueil", None),
+            (1.0, "vous-touchez", Some((Phase::Preparing, 0.0))),
+            (1.5, "les-photos-montent", None),
+            (2.4, "la-rampe-se-ferme", None),
+            (3.3, "les-moteurs-s-allument", Some((Phase::Moving, 0.0))),
+            (3.9, "decollage", None),
+            (4.7, "au-dessus-du-nuage", Some((Phase::Moving, 0.20))),
+            (5.5, "virage-vers-la-lumiere", Some((Phase::Moving, 0.39))),
+            (6.5, "la-lumiere-de-bureau", Some((Phase::Moving, 0.63))),
+            (7.4, "en-route", Some((Phase::Moving, 0.82))),
+            (8.4, "approche", Some((Phase::Moving, 1.0))),
+            (9.2, "arrive", None),
+        ];
+        let mut last: Option<Vec<u8>> = None;
+        for (index, (seconds, name, transfer)) in film.into_iter().enumerate() {
+            moment(
+                &mut driver,
+                seconds,
+                transfer.map(|(phase, done)| sending(phase, done)),
+            );
+            let picture = at_time(&mut driver, seconds, &format!("film-{index:02}-{name}"));
+            // The processor draws stills: only the texts change there.
+            if let Some(before) = last.as_ref().filter(|_| on_the_card()) {
+                assert!(difference(before, &picture) > 0.0, "{name} moved");
+            }
+            last = Some(picture);
+        }
+    });
+}
+
+/// The flight at 12 and 100 MB/s, half a second apart, and the arrival.
+#[test]
+fn shots_of_the_flight_and_the_arrival() {
+    with_globals(|| {
+        for (speed, tag) in [(12_000_000, "12"), (100_000_000, "100")] {
+            let mut app = en_route(false);
+            app.state.transfers[0].speed = Some(speed);
+            let mut driver = Driver::new(resting(app));
+            driver.app.play = tetrapod_scene::Play::new(
+                Duration::from_secs(90),
+                crate::screens::story_of(&driver.app),
+            );
+            let one = at_time(&mut driver, 100.0, &format!("vol-{tag}-a"));
+            let two = at_time(&mut driver, 100.5, &format!("vol-{tag}-b"));
+            if on_the_card() {
+                assert!(
+                    difference(&one, &two) > 0.5,
+                    "the ground goes by at {tag} MB/s"
+                );
+            }
+        }
+        let mut driver = Driver::new(resting(en_route(false)));
+        let story = crate::screens::story_of(&driver.app);
+        driver.app.play = tetrapod_scene::Play::new(Duration::from_secs(90), story);
+        let mut arrived = driver.app.state.clone();
+        arrived.transfers = arrive().state.transfers;
+        driver.app.scene_at = Some(Duration::from_secs(100));
+        show(&mut driver.app, arrived);
+        for (seconds, tag) in [(100.3, "a"), (100.9, "b"), (103.0, "c"), (106.0, "d")] {
+            at_time(&mut driver, seconds, &format!("arrivee-{tag}"));
+        }
     });
 }

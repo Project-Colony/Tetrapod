@@ -54,6 +54,15 @@ impl Journey<'_> {
     /// device once they are there, the visitor for what comes in.
     pub fn scene(&self) -> Scene {
         match (self.way, self.shown.first()) {
+            // The files are in the hold while the other device is asked, as
+            // the approved take-off shows; every byte sent, the ship waits
+            // over the terrace of the device for its answer.
+            (Way::Going, Some(first)) if first.phase != Phase::Moving => Scene::Ramp,
+            (Way::Going, Some(first))
+                if first.bytes.total > 0 && first.bytes.done >= first.bytes.total =>
+            {
+                Scene::Arrival
+            }
             (Way::Going, _) => Scene::Flight,
             (Way::Coming, _) => Scene::Landing,
             (Way::Over, Some(first)) if first.direction == Direction::Receiving => Scene::Landing,
@@ -261,13 +270,31 @@ pub fn view<'a>(
     let scene = look.on_scene();
     let places = Places::new(deck);
     let mut parts: Vec<Element<'a, Message>> = Vec::new();
+    let alive = app.scene_alive(true);
     parts.push(
-        canvas_widget(beacons(look, deck, journey))
+        canvas_widget(beacons(look, deck, journey, alive))
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
     );
-    parts.extend(names(&scene, deck, journey));
+    // On the graphics card the light of the device comes nearer with the
+    // bytes: its name goes with it.
+    let frame = alive.then(|| app.play.frame(app.scene_now()));
+    let reach = frame.as_ref().map(|frame| {
+        let live = frame
+            .shown
+            .iter()
+            .find(|shown| shown.scene == Scene::Flight)
+            .map_or(0.0, |shown| shown.live);
+        (frame.light.0, live)
+    });
+    // While the ship takes off the ramp still shows: no name in the sky yet.
+    let in_the_air = frame
+        .as_ref()
+        .is_none_or(|frame| frame.weight(Scene::Flight) + frame.weight(Scene::Arrival) >= 0.5);
+    if in_the_air {
+        parts.extend(names(&scene, deck, journey, reach));
+    }
     for (index, transfer) in journey.shown.iter().enumerate() {
         let main = index == 0;
         // One column under a small window.
@@ -824,11 +851,27 @@ fn lights(deck: &Deck, journey: &Journey<'_>) -> Vec<(Point, Point)> {
 }
 
 /// The names of the devices beside their lights.
-fn names<'a>(look: &Look, deck: &Deck, journey: &Journey<'a>) -> Vec<Element<'a, Message>> {
+fn names<'a>(
+    look: &Look,
+    deck: &Deck,
+    journey: &Journey<'a>,
+    reach: Option<(f32, f32)>,
+) -> Vec<Element<'a, Message>> {
+    let flies = journey.scene() == Scene::Flight;
     lights(deck, journey)
         .into_iter()
         .zip(&journey.shown)
-        .map(|((light, _), transfer)| {
+        .enumerate()
+        .map(|(index, ((light, nose), transfer))| {
+            let light = match reach {
+                Some((reach, live)) if flies && index == 0 => {
+                    let (dx, dy) = (light.x - nose.x, light.y - nose.y);
+                    let still = dx.hypot(dy).max(1.0);
+                    let reach = still + (reach - still) * live;
+                    Point::new(nose.x + dx / still * reach, nose.y + dy / still * reach)
+                }
+                _ => light,
+            };
             let name = text(transfer.peer.name.clone())
                 .size(look.px(MID).round())
                 .font(look.typo.medium)
@@ -843,8 +886,9 @@ fn names<'a>(look: &Look, deck: &Deck, journey: &Journey<'a>) -> Vec<Element<'a,
 }
 
 /// The lights of the devices, with beads from each ship toward its light.
-fn beacons(look: &Look, deck: &Deck, journey: &Journey<'_>) -> Beacons {
+fn beacons(look: &Look, deck: &Deck, journey: &Journey<'_>, card: bool) -> Beacons {
     Beacons {
+        card,
         look: *look,
         lights: lights(deck, journey),
         second: (journey.way == Way::Going && journey.shown.len() > 1 && !deck.small)
@@ -854,6 +898,9 @@ fn beacons(look: &Look, deck: &Deck, journey: &Journey<'_>) -> Beacons {
 }
 
 struct Beacons {
+    /// The graphics card may draw the scene: there the lights, the beads and
+    /// the second ship are its own.
+    card: bool,
     look: Look,
     lights: Vec<(Point, Point)>,
     /// The second ship of a flight: where its picture goes, turned.
@@ -873,6 +920,9 @@ impl<Message> canvas::Program<Message> for Beacons {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let look = &self.look;
+        if self.card && matches!(renderer, Renderer::Primary(_)) {
+            return vec![frame.into_geometry()];
+        }
         if let Some(second) = &self.second {
             second.draw(&mut frame);
         }

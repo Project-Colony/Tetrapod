@@ -1,7 +1,15 @@
-//! The scene under the interface, as a still: the picture of the ship and its
-//! world, painted once for each size of the window and each theme, the veils
-//! that keep the words readable, and what lies on the ground (the shadows of
-//! the plates, the ring of light, the user's own files).
+//! The scene under the interface: the picture of the ship and its world. The
+//! graphics card draws it from its layers and moves it ([`card`]); without one,
+//! with reduced motion and in high contrast it is a still, painted once for
+//! each size of the window and each theme. Here also the veils that keep the
+//! words readable, and what lies on the ground (the shadows of the plates, the
+//! ring of light, the user's own files).
+
+pub mod card;
+mod either;
+pub mod pictures;
+
+pub use either::either;
 
 use super::deck::{Deck, Head};
 use super::icons::{self, Icon};
@@ -141,7 +149,7 @@ fn terrace(light: Light) -> Result<Picture, tetrapod_scene::Error> {
 
 /// The tint of the stills in this theme, or the red of a device that took the
 /// name of a known one.
-fn tint(look: &Look, shade: Shade) -> Tint {
+pub fn tint(look: &Look, shade: Shade) -> Tint {
     if shade == Shade::Alarm && !look.strong {
         Tint::toward(bytes(look.error), 0.55)
     } else {
@@ -291,12 +299,8 @@ pub fn crates(look: &Look, deck: &Deck, parcels: usize) -> Vec<(Rectangle, Handl
 /// shares of the flight picture. The still has one ship; the renders of the
 /// approved "En route" put the second one here (`light2`, `nose2` of
 /// `tetrapod-ship/pc/out/route.json`).
-pub const SECOND_LIGHT: ([f32; 2], [f32; 2]) = ([0.831, 0.1444], [0.7830, 0.3785]);
-/// The middle and the rear legs of both ships, in the same shares.
-const FIRST_SHIP: ([f32; 2], [f32; 2], [f32; 2]) =
-    ([0.3484, 0.4030], [0.2249, 0.4866], [0.4337, 0.5673]);
-const SECOND_SHIP: ([f32; 2], [f32; 2], [f32; 2]) =
-    ([0.7550, 0.4750], [0.6573, 0.5316], [0.7803, 0.6443]);
+pub use tetrapod_scene::draw::SECOND_LIGHT;
+use tetrapod_scene::draw::{FIRST_SHIP, SECOND_SHIP};
 
 /// A picture drawn turned around its middle.
 #[derive(Debug, Clone)]
@@ -534,6 +538,9 @@ pub struct Ground {
     pub prints: Vec<Print>,
     /// Pictures cut from the renders, over the still: the crates.
     pub patches: Vec<(Rectangle, Handle)>,
+    /// The graphics card may draw the scene: on it, the photos and the crates
+    /// are its own, in their places on the ground.
+    pub card: bool,
 }
 
 impl<Message> canvas::Program<Message> for Ground {
@@ -549,8 +556,11 @@ impl<Message> canvas::Program<Message> for Ground {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let look = &self.look;
-        for (rect, handle) in &self.patches {
-            frame.draw_image(*rect, canvas::Image::new(handle.clone()));
+        let on_card = self.card && matches!(renderer, Renderer::Primary(_));
+        if !on_card {
+            for (rect, handle) in &self.patches {
+                frame.draw_image(*rect, canvas::Image::new(handle.clone()));
+            }
         }
         let light = look.ground.r + look.ground.g + look.ground.b > 1.5;
         for (plate, hot) in &self.plates {
@@ -569,6 +579,9 @@ impl<Message> canvas::Program<Message> for Ground {
             );
         }
         for print in &self.prints {
+            if on_card && print.picture.is_some() {
+                continue;
+            }
             lay(&mut frame, look, print);
         }
         vec![frame.into_geometry()]

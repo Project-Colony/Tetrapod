@@ -14,10 +14,13 @@ mod outside;
 mod past;
 #[cfg(test)]
 mod redraw_tests;
+pub mod scene;
 mod seats;
 mod several;
 #[cfg(test)]
 mod shots;
+#[cfg(test)]
+mod speed;
 #[cfg(test)]
 mod tests;
 mod thumbs;
@@ -130,6 +133,20 @@ pub struct App {
     shift: bool,
     /// The last frame that was asked for.
     last_frame: Option<Instant>,
+    /// The ship scene in time.
+    pub play: tetrapod_scene::Play,
+    /// Its pictures, read for the graphics card, and the light of those being
+    /// read.
+    pub scene_pictures: Arc<crate::ui::scene::pictures::Pictures>,
+    reading: Option<tetrapod_scene::Light>,
+    /// The photos that went up into the hold when the files left.
+    sent_photos: [Option<iced::widget::image::Handle>; 5],
+    /// The frames of the scene were too slow, or its pictures could not be
+    /// read: stills for the rest of the session.
+    pub stills_only: bool,
+    /// A time of the scene that does not pass, for the pictures of the tests.
+    #[cfg(test)]
+    pub scene_at: Option<std::time::Duration>,
     /// Pixels for a point on the screen of the window. `None` until the
     /// desktop says.
     scale: Option<f32>,
@@ -232,6 +249,12 @@ pub enum Message {
 
     /// A frame, while the radar makes room for a card.
     Frame(Instant),
+    /// The pointer moved over the window: the vapour drifts again.
+    Touched,
+    /// Pictures of the scene were read.
+    Pictures(tetrapod_scene::Light, scene::Read),
+    /// The scene draws too slowly here.
+    TooSlow,
     /// The pixels for a point of the window's screen.
     Scale(f32),
     /// A small picture of a photo of the parcel, read, or not.
@@ -486,6 +509,9 @@ impl App {
         if !cfg!(test) {
             self.now = Some(SystemTime::now());
         }
+        if matches!(message, Message::Touched | Message::Key(_)) {
+            self.touch();
+        }
         let before = self.request_in_front();
         let mut task = self.act(message);
         // The question about them is no longer there.
@@ -497,7 +523,7 @@ impl App {
             task = Task::batch([task, self.arm()]);
         }
         self.wear_face();
-        task
+        Task::batch([task, self.follow_scene()])
     }
 
     fn act(&mut self, message: Message) -> Task<Message> {
@@ -533,6 +559,15 @@ impl App {
             Message::Frame(now) => {
                 self.about_to_forget = about_to_forget;
                 self.last_frame = Some(now);
+            }
+            Message::Touched => self.about_to_forget = about_to_forget,
+            Message::Pictures(light, read) => {
+                self.about_to_forget = about_to_forget;
+                return self.pictures_read(light, read);
+            }
+            Message::TooSlow => {
+                self.about_to_forget = about_to_forget;
+                self.too_slow();
             }
             Message::Scale(scale) => {
                 self.about_to_forget = about_to_forget;

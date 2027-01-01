@@ -124,6 +124,7 @@ fn a_flight_moves_as_long_as_bytes_do() {
     assert!(stopped.speed < 0.5 && stopped.beads < 0.01, "{stopped:?}");
     assert!(near(stopped.jets, 0.55));
     assert_eq!(stopped.next, None);
+    assert!(stopped.is_still(), "at rest the flight is its still");
 }
 
 #[test]

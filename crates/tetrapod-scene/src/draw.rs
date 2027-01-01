@@ -462,8 +462,14 @@ fn landed(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, view
     };
     // Jets first: the pods hide where they start.
     if jets > 0.0 {
-        let width = 0.05 * p.w;
-        let length = 0.075 * p.w * (0.7 + 0.3 * jets);
+        // The take-off throws longer jets than the hovering visitor.
+        let (width, reach, strength) = match scene {
+            Scene::Ramp => (0.055, 0.10, 1.3),
+            _ => (0.05, 0.075, 1.0),
+        };
+        let width = width * p.w;
+        let length = reach * p.w * (0.6 + 0.4 * jets);
+        let jets = jets * strength;
         for nozzle in NOZZLES {
             if let Some([x, y]) = anchor(view, nozzle) {
                 let at = [p.x + x * p.w, p.y + y * p.h + rise];
@@ -484,11 +490,15 @@ fn landed(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, view
         Scene::Ramp => {
             let ramp = frame.ramp;
             let fire = frame.fire;
-            let open = place(view, "ramp-ship");
-            out.push(Layer::scene("ramp-ship", moved(open), p));
+            // The closed ship under the open one, which fades: the ramp goes,
+            // the hull stays whole.
             if ramp > 0.0 {
                 let closed = place(view, "ramp-closed");
-                out.push(Layer::scene("ramp-closed", moved(closed), p).opacity(ramp));
+                out.push(Layer::scene("ramp-closed", moved(closed), p));
+            }
+            if ramp < 1.0 {
+                let open = place(view, "ramp-ship");
+                out.push(Layer::scene("ramp-ship", moved(open), p).opacity(1.0 - ramp));
             }
             if fire > 0.0 {
                 let lit = place(view, "ramp-fire");
@@ -523,6 +533,7 @@ fn landed(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, view
 }
 
 /// One jet from `at` along `direction`, drawn as light.
+#[allow(clippy::too_many_arguments)]
 fn jet(
     name: &'static str,
     at: [f32; 2],
@@ -582,12 +593,14 @@ fn from_above(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage, scene: Scene, 
     ground.more = [bottom[0], bottom[1], bottom[2], 0.0];
     out.push(ground);
     // The creek goes by with the ground, once every two and a half pictures.
+    // The terrace of the arrival lies away from it.
     let [_, c0, _, c1] = place(flight, "flight-creek");
     let period = 2.5;
     let shift = (frame.way * stage.scale / p.h) % period;
     let band_top = c0 + shift - if c0 + shift > 1.2 { period } else { 0.0 };
     let band = Rect::new(p.x, p.y + band_top * p.h, p.w, (c1 - c0) * p.h);
-    if band.y < p.y + p.h && band.y + band.h > p.y {
+    let creek_shows = scene == Scene::Flight && band.y < p.y + p.h && band.y + band.h > p.y;
+    if creek_shows {
         let mut creek = Layer::scene("flight-creek", band, p);
         let creek_metres = flight.numbers.get("creek_metres").copied().unwrap_or(60.0);
         creek.to_uv = to_uv(corners(band), [0.0, 0.0, metres / creek_metres, 1.0]);
@@ -796,7 +809,7 @@ fn draw_ship(
                 continue;
             };
             let rear = i >= 2;
-            let base = if rear { 0.085 } else { 0.055 };
+            let base = if rear { 0.11 } else { 0.07 };
             let length = base * p.w * scale * (0.55 + 0.55 * share);
             let width = 0.040 * p.w * scale;
             out.push(jet(
@@ -918,7 +931,7 @@ fn lights(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
             };
             let dir = [way[0] / still, way[1] / still];
             let spot = [nose[0] + dir[0] * reach, nose[1] + dir[1] * reach];
-            for (r, strength) in [(62.0 * k, 0.40), (17.0 * k, 0.55), (radius, 1.2)] {
+            for (r, strength) in [(62.0 * k, 0.45), (17.0 * k, 0.7), (radius, 2.0)] {
                 out.push(glow(spot, r, lamp, strength * weight));
             }
             // Beads every 18 points along what is left of the way, none under 40.
@@ -954,7 +967,8 @@ fn glow(at: [f32; 2], radius: f32, colour: [f32; 3], strength: f32) -> Layer {
         .colour_of([colour[0], colour[1], colour[2], strength.clamp(0.0, 4.0)])
 }
 
-/// The dust of a take-off, rising from the bottom until it closes the window.
+/// The dust of a take-off: rolls of it rise from the bottom, row over row,
+/// until they close the window.
 fn dust(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
     let dust = frame.dust;
     if dust <= 0.0 {
@@ -963,16 +977,27 @@ fn dust(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
     let [w, h] = stage.size;
     let light = [0.88, 0.76, 0.74];
     let dark = [0.36, 0.22, 0.24];
-    for (name, speed, reach, thick) in [
-        ("dust-far", 0.02, 1.15, 0.45),
-        ("dust-near", -0.035, 1.35, 0.6),
-    ] {
-        // The band rises from under the window; at full dust it is over the top.
-        let height = h * thick * (0.6 + 0.9 * dust);
-        let top = h - dust * reach * h;
-        let r = Rect::new(0.0, top, w, height);
-        let across = w / (height * 1024.0 / 233.0);
-        let shift = frame.time * speed;
+    let base = [0.62, 0.48, 0.47];
+    // Rows of rolls, the lowest first, each a little higher than the one
+    // before; at full dust the last one is over the top of the window.
+    let rows = 6;
+    let band = h * 0.42;
+    let rise = dust * (h + band * 1.2);
+    let mut lowest_middle = h;
+    let start = out.len();
+    for row in 0..rows {
+        let top = h - rise + row as f32 * band * 0.55;
+        if top >= h {
+            continue;
+        }
+        let (name, speed) = if row % 2 == 0 {
+            ("dust-near", -0.035)
+        } else {
+            ("dust-far", 0.02)
+        };
+        let r = Rect::new(0.0, top, w, band);
+        let across = w / (band * 1024.0 / 233.0);
+        let shift = frame.time * speed + row as f32 * 0.37;
         let mut layer = Layer::new(
             Texture::Named(name),
             corners(r),
@@ -984,32 +1009,61 @@ fn dust(out: &mut Vec<Layer>, frame: &Frame, stage: &Stage) {
         layer.more = [dark[0], dark[1], dark[2], 0.0];
         layer.tinted = true;
         out.push(layer);
-        // Below the band the dust is whole.
-        let below = Rect::new(
-            0.0,
-            top + height * 0.6,
-            w,
-            (h - top - height * 0.6).max(0.0),
-        );
-        if below.h > 0.0 {
-            out.push(
-                Layer::new(Texture::None, corners(below), [0.0, 0.0, 1.0, 1.0])
-                    .effect(Effect::Solid, [0.0; 4])
-                    .colour_of([0.62, 0.48, 0.47, 1.0])
-                    .tint(),
-            );
-        }
+        lowest_middle = lowest_middle.min(top + band * 0.55);
     }
-    let closed = ((dust - 0.75) / 0.25).clamp(0.0, 1.0);
-    if closed > 0.0 {
-        let window = Rect::new(0.0, 0.0, w, h);
-        out.push(
-            Layer::new(Texture::None, corners(window), [0.0, 0.0, 1.0, 1.0])
+    // Under the rolls the dust is whole.
+    if lowest_middle < h {
+        let below = Rect::new(0.0, lowest_middle, w, h - lowest_middle);
+        out.insert(
+            start,
+            Layer::new(Texture::None, corners(below), [0.0, 0.0, 1.0, 1.0])
                 .effect(Effect::Solid, [0.0; 4])
-                .colour_of([0.62, 0.48, 0.47, closed])
+                .colour_of([base[0], base[1], base[2], 1.0])
                 .tint(),
         );
     }
+}
+
+/// Four smooth noises that repeat, 256 by 256, one in each channel: what the
+/// shader pulls the vapour and shakes the jets with. Made the same way each
+/// time, with no picture to carry.
+pub fn noise() -> (u32, u32, Vec<u8>) {
+    let n = 256usize;
+    let mut out = vec![0u8; n * n * 4];
+    for channel in 0..4 {
+        let mut field = vec![0f32; n * n];
+        let mut seed = 77 + channel as u32 * 1013;
+        for (cells, gain) in [(8usize, 1.0f32), (16, 0.5), (32, 0.25), (64, 0.12)] {
+            let grid: Vec<f32> = (0..cells * cells)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed % 10_000) as f32 / 1e4
+                })
+                .collect();
+            let at = |i: usize, j: usize| grid[(j % cells) * cells + i % cells];
+            let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+            for y in 0..n {
+                for x in 0..n {
+                    let u = x as f32 * cells as f32 / n as f32;
+                    let v = y as f32 * cells as f32 / n as f32;
+                    let (i, j) = (u as usize, v as usize);
+                    let (a, b) = (smooth(u.fract()), smooth(v.fract()));
+                    let top = at(i, j) * (1.0 - a) + at(i + 1, j) * a;
+                    let bottom = at(i, j + 1) * (1.0 - a) + at(i + 1, j + 1) * a;
+                    field[y * n + x] += gain * (top * (1.0 - b) + bottom * b);
+                }
+            }
+        }
+        let (low, high) = field
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        for (i, v) in field.iter().enumerate() {
+            out[i * 4 + channel] = ((v - low) / (high - low).max(1e-6) * 255.0) as u8;
+        }
+    }
+    (n as u32, n as u32, out)
 }
 
 /// The pictures a frame reads, to have them on the card in time.

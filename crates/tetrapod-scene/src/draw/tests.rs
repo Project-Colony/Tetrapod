@@ -100,7 +100,7 @@ fn the_take_off_reads_the_ramp_the_jets_the_dust_then_the_flight() {
         },
     );
     let stage = stage(Light::Soir);
-    let lift = textures(&layers(&play.frame(at(1.9)), &stage));
+    let lift = textures(&layers(&play.frame(at(2.2)), &stage));
     for name in [
         "ramp-ground",
         "ramp-closed",

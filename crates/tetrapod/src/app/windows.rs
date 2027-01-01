@@ -6,7 +6,7 @@ use crate::desktop::{About, Choice, Notice, icon};
 use crate::i18n::{t, t_with};
 use crate::preferences::OnClose;
 use crate::ui::look::DRAWN_FOR;
-use iced::{Event, Size, Task, event, keyboard, window};
+use iced::{Event, Size, Task, event, keyboard, mouse, window};
 
 pub(super) fn is_wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -31,6 +31,11 @@ impl App {
             }
             Event::Window(window::Event::Moved(_)) => None,
             Event::Window(event) => Some(Message::Window(id, event.clone())),
+            Event::Mouse(mouse::Event::CursorMoved { .. }) | Event::Touch(_)
+                if self.wants_touch() =>
+            {
+                Some(Message::Touched)
+            }
             _ => None,
         }
     }

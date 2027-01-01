@@ -2219,12 +2219,23 @@ fn the_scene_follows_the_state_of_the_window() {
                 (Scene::Flight, Plain),
             ),
             (
-                "décollage: le transfert se prépare",
+                "décollage: les fichiers sont dans la soute",
                 demo::app(with_transfers(vec![Transfer {
                     phase: Phase::Preparing,
                     ..demo::sending()
                 }])),
-                (Scene::Flight, Plain),
+                (Scene::Ramp, Plain),
+            ),
+            (
+                "tout est parti, la réponse se fait attendre",
+                demo::app(with_transfers(vec![Transfer {
+                    bytes: Count {
+                        done: 64_000_000,
+                        total: 64_000_000,
+                    },
+                    ..demo::sending()
+                }])),
+                (Scene::Arrival, Plain),
             ),
             ("demande", demo::app(demo::busy()), (Scene::Landing, Plain)),
             (
@@ -2411,4 +2422,97 @@ fn a_device_with_the_name_of_a_known_one_is_answered_on_its_panel() {
 
 fn t_with_name(key: &str, name: &str) -> String {
     crate::i18n::t_with(key, &[("name", name)])
+}
+
+/// What the ship scene is told, one row per state of the window that moves it.
+#[test]
+fn the_scene_is_told_what_the_window_shows() {
+    use crate::screens::story_of;
+    use tetrapod_scene::Told;
+    with_globals(|| {
+        let with_transfers = |transfers: Vec<Transfer>| {
+            demo::app(State {
+                transfers,
+                ..demo::calm()
+            })
+        };
+        let preparing = Transfer {
+            phase: Phase::Preparing,
+            ..demo::sending()
+        };
+        let all_sent = Transfer {
+            bytes: Count {
+                done: 64_000_000,
+                total: 64_000_000,
+            },
+            ..demo::sending()
+        };
+        let silent = Transfer {
+            silent: Some(Duration::from_secs(6)),
+            ..demo::sending()
+        };
+        let cut = Transfer {
+            phase: Phase::Stopped(Failure::Cut),
+            ..demo::sending()
+        };
+        let coming = Transfer {
+            phase: Phase::Moving,
+            bytes: Count {
+                done: 30,
+                total: 100,
+            },
+            ..demo::received()
+        };
+        let rows: Vec<(&str, App, Told)> = vec![
+            ("accueil", demo::app(demo::calm()), Told::Home),
+            ("un colis prêt", demo::app(loaded()), Told::Ramp),
+            (
+                "dans la soute",
+                with_transfers(vec![preparing]),
+                Told::Asking,
+            ),
+            (
+                "en route",
+                with_transfers(vec![demo::sending()]),
+                Told::Flight,
+            ),
+            (
+                "tout est parti",
+                with_transfers(vec![all_sent]),
+                Told::Arrival,
+            ),
+            ("demande", demo::app(demo::busy()), Told::Landing),
+            (
+                "réception",
+                with_transfers(vec![coming.clone()]),
+                Told::Settling,
+            ),
+            (
+                "reçu",
+                with_transfers(vec![demo::received()]),
+                Told::Settling,
+            ),
+            ("coupé", with_transfers(vec![cut.clone()]), Told::Flight),
+        ];
+        for (name, app, told) in rows {
+            assert_eq!(story_of(&app).told, told, "{name}");
+        }
+        let flight = story_of(&with_transfers(vec![demo::sending()]));
+        assert!((flight.done - 39.7 / 64.0).abs() < 1e-3);
+        assert!((flight.speed - 9.0).abs() < 1e-3 && !flight.silent);
+        assert!(story_of(&with_transfers(vec![silent])).silent);
+        assert!(
+            story_of(&with_transfers(vec![cut])).silent,
+            "a cut flight rests"
+        );
+        assert_eq!(story_of(&with_transfers(vec![coming.clone()])).done, 0.3);
+        assert_eq!(story_of(&with_transfers(vec![demo::received()])).done, 1.0);
+        let items = demo::parcel().items.len().min(5) as u8;
+        assert_eq!(story_of(&demo::app(loaded())).prints, items);
+        // The scene of the window follows: told once, at rest afterwards.
+        let mut app = demo::app(demo::calm());
+        assert_eq!(app.play.story().told, Told::Home);
+        show(&mut app, loaded());
+        assert_eq!(app.play.story().told, Told::Ramp);
+    });
 }

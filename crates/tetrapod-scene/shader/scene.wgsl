@@ -26,8 +26,8 @@ struct Layer {
 @group(0) @binding(1) var pic: sampler;
 @group(0) @binding(2) var tile: sampler;
 @group(0) @binding(3) var noise_map: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> l: Layer;
 @group(1) @binding(0) var map: texture_2d<f32>;
-@group(2) @binding(0) var<uniform> l: Layer;
 
 struct Out {
   @builtin(position) position: vec4<f32>,
@@ -98,6 +98,15 @@ fn over(rgb: vec3<f32>, a: f32, y: f32) -> vec4<f32> {
 
 @fragment
 fn fs(v: Out) -> @location(0) vec4<f32> {
+  let c = shade(v);
+  // A target that takes linear colours.
+  if (g.size.w > 0.5) {
+    return vec4<f32>(pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), c.a);
+  }
+  return c;
+}
+
+fn shade(v: Out) -> vec4<f32> {
   let h = vec3<f32>(v.px, 1.0);
   let q = vec3<f32>(dot(l.u0.xyz, h), dot(l.u1.xyz, h), dot(l.u2.xyz, h));
   let uv = q.xy / q.z;

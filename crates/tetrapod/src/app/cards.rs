@@ -26,7 +26,7 @@ pub enum Panel {
     Write(Option<Fingerprint>),
     Address,
     Firewall,
-    /// Why nothing is found, in a window without room beside the radar.
+    /// Why nothing is found, in a window without room for the help.
     Guide,
     /// What to send to someone who helps.
     Report,

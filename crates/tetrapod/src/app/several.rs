@@ -20,7 +20,7 @@ impl App {
         }
     }
 
-    /// Those that left the radar, or whose certificate is now in doubt, are no
+    /// Those that left the row of devices, or whose certificate is now in doubt, are no
     /// longer picked.
     pub(super) fn forget_picked(&mut self) {
         let mut picked = std::mem::take(&mut self.picked);

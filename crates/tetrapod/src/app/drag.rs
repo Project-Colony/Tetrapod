@@ -177,7 +177,7 @@ impl App {
         let Under::Spot(spot) = under else {
             let count = paths.len() as u64;
             self.add(paths);
-            // The radar is out of sight.
+            // The plates are out of sight.
             return if self.page.open {
                 self.say(wording::added(count))
             } else {

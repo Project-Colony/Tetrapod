@@ -1,5 +1,5 @@
 //! One device: who it is, what it may do, and what can be sent to it. And the
-//! list of all of them, for windows without room for the radar.
+//! list of all of them, for windows without room for every plate.
 
 use super::{Desk, Sheet, exchanges, request::impostor_warning, trust, waiting};
 use crate::app::{CARD, Message, Panel, Spot, Trust};

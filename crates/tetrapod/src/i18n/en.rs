@@ -31,7 +31,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "no_display",
         "There is no desktop to open a window on: WAYLAND_DISPLAY and DISPLAY are not set.",
     ),
-    // The radar
+    // The devices
     ("this_computer", "This PC"),
     ("nothing_ready", "nothing to send"),
     ("a_text", "a text"),
@@ -94,11 +94,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("not_encrypted", "cannot send to it"),
     // The lines under the name
     ("starting", "Starting"),
-    ("hint_add", "Add files, then choose a device"),
-    (
-        "hint_drop",
-        "Drop files in the window, then choose a device",
-    ),
     ("hint_send", "Click a device to send"),
     ("hint_follow", "Click {name} to cancel"),
     ("hint_let_go", "Let go to add them"),
@@ -424,10 +419,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("address_mine", "This computer: {address}"),
     ("address_waiting", "Trying this address"),
     ("address_add", "Add"),
-    ("address_added", "{name} is on the radar and stays there."),
+    ("address_added", "{name} has a plate and keeps it."),
     (
         "address_impostor",
-        "{name} answered with another certificate than the device you know by this name. It is in red on the radar. Click it to decide.",
+        "{name} answered with another certificate than the device you know by this name. Its plate is red. Click it to decide.",
     ),
     ("devices_title", "Devices"),
     ("device_gone", "Device gone"),
@@ -554,7 +549,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("parcels_waiting_many", "{count} transfers waiting"),
     ("picked_one", "{count} device picked"),
     ("picked_many", "{count} devices picked"),
-    ("picked_nothing", "Add files in the centre"),
+    ("picked_nothing", "Add files first"),
     ("send_text_all", "Send the text"),
     ("press_all", "send to all {count}"),
     ("press_park", "leave it for later"),
@@ -922,7 +917,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_digits", "1 to 9"),
     (
         "shortcut_digits",
-        "Go to a device, in the order of the radar",
+        "Go to a device, in the order of the plates",
     ),
     ("keys_files", "Ctrl+O"),
     ("shortcut_files", "Add files"),

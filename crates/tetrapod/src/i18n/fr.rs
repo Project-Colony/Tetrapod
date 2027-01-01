@@ -39,7 +39,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "no_display",
         "Pas de bureau où ouvrir une fenêtre\u{a0}: WAYLAND_DISPLAY et DISPLAY sont vides.",
     ),
-    // The radar
+    // The devices
     ("this_computer", "Ce PC"),
     ("nothing_ready", "rien à envoyer"),
     ("a_text", "un texte"),
@@ -102,14 +102,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("not_encrypted", "envoi impossible"),
     // The lines under the name
     ("starting", "Démarrage"),
-    (
-        "hint_add",
-        "Ajoutez des fichiers au centre, puis choisissez un appareil",
-    ),
-    (
-        "hint_drop",
-        "Déposez des fichiers dans la fenêtre, puis choisissez un appareil",
-    ),
     ("hint_send", "Cliquez sur un appareil pour envoyer"),
     ("hint_follow", "Cliquez sur {name} pour annuler"),
     ("hint_let_go", "Lâchez pour les ajouter"),
@@ -459,10 +451,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("address_mine", "Cet ordinateur\u{a0}: {address}"),
     ("address_waiting", "Essai de cette adresse"),
     ("address_add", "Ajouter"),
-    ("address_added", "{name} est sur le radar et y restera."),
+    ("address_added", "{name} a sa plaque et la gardera."),
     (
         "address_impostor",
-        "{name} a répondu, mais avec un autre certificat que l’appareil connu qui porte ce nom. Il est en rouge sur le radar. Cliquez dessus pour décider.",
+        "{name} a répondu, mais avec un autre certificat que l’appareil connu qui porte ce nom. Sa plaque est rouge. Cliquez dessus pour décider.",
     ),
     ("devices_title", "Appareils"),
     ("device_gone", "Appareil parti"),
@@ -589,7 +581,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("parcels_waiting_many", "{count} envois en attente"),
     ("picked_one", "{count} appareil choisi"),
     ("picked_many", "{count} appareils choisis"),
-    ("picked_nothing", "Ajoutez des fichiers au centre"),
+    ("picked_nothing", "Ajoutez d’abord des fichiers"),
     ("send_text_all", "Envoyer le texte"),
     ("press_all", "envoyer aux {count}"),
     ("press_park", "envoyer à son retour"),
@@ -969,7 +961,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_digits", "1 à 9"),
     (
         "shortcut_digits",
-        "Aller à un appareil, dans l’ordre du radar",
+        "Aller à un appareil, dans l’ordre des plaques",
     ),
     ("keys_files", "Ctrl+O"),
     ("shortcut_files", "Ajouter des fichiers"),

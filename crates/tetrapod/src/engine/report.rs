@@ -311,7 +311,7 @@ mod tests {
         let text = write(&facts);
 
         let lower = text.to_lowercase();
-        for secret in [
+        for word in [
             "ada",
             "phone.",
             "fairphone",
@@ -330,7 +330,7 @@ mod tests {
             "received",
             "7.23",
         ] {
-            assert!(!lower.contains(secret), "{secret} is in\n{text}");
+            assert!(!lower.contains(word), "{word} is in\n{text}");
         }
         for said in [
             "firewalld: running, zone (named by the user), public",

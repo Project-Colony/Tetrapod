@@ -25,6 +25,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5, merged into zbus 6: iced's system theme detection is still on zbus 5" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4, merged into zbus 6: same path" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5, merged into zbus 6: same path" },
+    # The fixed zbus 5.19.3 and 6.12.0 came out on 2026-12-31. Dependencies wait
+    # seven days: update both and remove this line from 2027-01-07.
+    { id = "RUSTSEC-2026-0752", reason = "zbus deadlock while a service waits: the fixed releases are one day old" },
 ]
 
 [bans]

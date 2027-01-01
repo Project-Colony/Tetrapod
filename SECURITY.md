@@ -13,9 +13,8 @@ also in LocalSend 1.19.1 is better reported
 
 ## Supported versions
 
-There is no release yet: report against the `main` branch. Once releases
-exist, only the **latest release** receives security fixes. The fix for a
-vulnerability is the next release, not a patch to an older one.
+Only the **latest release** receives security fixes. The fix for a vulnerability is
+the next release, not a patch to an older one.
 
 ## Reporting a vulnerability
 

@@ -90,7 +90,6 @@ impl App {
     }
 
     fn open_window(&mut self) -> Task<Message> {
-        let accent = colony_ui::effective_accent();
         let size = if self.size == Size::ZERO {
             DRAWN_FOR
         } else {
@@ -99,11 +98,11 @@ impl App {
         let (id, open) = window::open(window::Settings {
             size,
             min_size: Some(Size::new(360.0, 320.0)),
-            icon: window::icon::from_rgba(icon::rgba(64, accent), 64, 64).ok(),
+            icon: icon::of_the_window(),
             exit_on_close_request: false,
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
-                application_id: env!("CARGO_PKG_NAME").to_string(),
+                application_id: icon::DESKTOP_ENTRY.to_string(),
                 ..window::settings::PlatformSpecific::default()
             },
             ..window::Settings::default()

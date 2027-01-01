@@ -1,9 +1,10 @@
 # Receiving
 
 You are asked before anything is written, in the window or with the two buttons of the
-notification. The card can show each file with a box to tick, the folder and what stays free on
-the disk. Without an answer for 3 minutes the request is refused, so that other devices can ask.
-It stays on screen as missed. The card counts down the last minute.
+notification. In the window the ship of the other device lands on yours and a panel on the right
+lists each file with a box to tick, the folder and what stays free on the disk. Without an answer
+for 3 minutes the request is refused, so that other devices can ask. It stays on screen as missed.
+The panel shows the time left.
 
 A text from a known device shows at once. One from a stranger stays hidden until you ask for it.
 A link in it is shown whole, with the name of its site. Only `http` and `https` can be opened.
@@ -22,16 +23,16 @@ their paths.
 
 A device that you refuse twice within 10 minutes is not heard for the next 10. For a stranger,
 leaving before the answer or getting none counts as a refusal too. It is told by its certificate and
-its address, so a new certificate does not help it. The card of the device says so and has a link that
+its address, so a new certificate does not help it. The panel of the device says so and has a link that
 ends the silence.
 
 A device becomes known when you accept its files, when it accepts yours, or when you say so on its
-card. Reading a text from a stranger does not make it known. A device that has the name of a known one
+panel. Reading a text from a stranger does not make it known. A device that has the name of a known one
 is asked about every time.
 
 ## The same folder again
 
-![A phone offers its Camera folder a second time: 312 files are here already, 14 are new. They can join the folder of the first time](../../assets/screenshots/request.png)
+![The phone offers its Camera folder a second time. Its ship hovers over yours. 312 of the 326 files are here already. The 14 new ones can join the Camera folder of the first time](../../assets/screenshots/request.jpg)
 
 A file is known when the same device sent it before with the same path and size, then the same date
 or the same SHA-256. The file saved then has to be there still, unchanged. A copy in another folder does
@@ -43,7 +44,7 @@ out. "Take all again" on the result then takes the next offer of that device who
 comes within 10 minutes.
 
 A received folder is a new one: `Camera`, then `Camera (1)`. You can choose to complete the first one
-instead, on the card of the request. For the next times, the choice is on the card of the device and in
+instead, on the panel of the request. For the next times, the choice is on the panel of the device and in
 Preferences. When you accept a device without a question from now on, completing is preselected beside that
 choice, since each day of photos would otherwise get a folder of its own.
 

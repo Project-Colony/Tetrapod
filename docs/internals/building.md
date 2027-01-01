@@ -25,7 +25,10 @@ Three more tests start the program itself and call the devices of the network:
 `cargo test --test engine program:: -- --ignored --test-threads 1`.
 
 The tests draw every screen without a display. To look at the pictures, name a folder that exists:
-`TETRAPOD_SHOTS=/some/folder cargo test shots`.
+`TETRAPOD_SHOTS=/some/folder cargo test shots`. They draw with the processor, which shows each scene as a
+still. `TETRAPOD_RENDERER=wgpu` draws them on the graphics card instead (with `WGPU_BACKEND=vulkan` on Linux):
+the scene then moves. A few tests run only there, such as the one that measures the texts over the moving
+scene.
 
 ## Where things are
 

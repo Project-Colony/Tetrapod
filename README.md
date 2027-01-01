@@ -14,7 +14,7 @@ network, without an account or a server in between. It speaks the LocalSend
 protocol (v2), so a phone that has the LocalSend app, 1.18 or newer, needs
 nothing else. Tetrapod is a separate project from LocalSend.
 
-![The radar: this computer in the middle, files on their way to a phone, a laptop that asks to send photos.zip](assets/screenshots/radar.png)
+![The ship landed on its terrace in the evening, one metal plate for each device under it: the phone, a laptop, a tablet, then Add](assets/screenshots/home.jpg)
 
 > **Status:** the tests send, refuse, cut and forge transfers between two copies
 > of the engine on one machine. They also draw every screen without a display. They
@@ -33,8 +33,9 @@ A phone and a computer that both have the
 [LocalSend](https://localsend.org) app can already exchange files. Tetrapod
 replaces the computer's side only. It differs on these points:
 
-- Devices, files and progress are on one screen. You drop files on a device or
-  click it. Its ring fills as they leave.
+- Devices, files and progress are on one screen. Each device is a metal plate
+  under a landed ship. You drop files on a plate or click it. Once the other device
+  takes them, the ship flies to it. The window shows the speed and what is left.
 - When a device is not found or cannot send, one sentence says why and what to
   do: no network, the port taken by another program, firewalld, a VPN, or a phone
   with its encryption off. LocalSend 1.19 does not mention the firewall
@@ -48,7 +49,7 @@ replaces the computer's side only. It differs on these points:
 
 ## What it does
 
-![Files held over the phone, which has grown, while the other devices are faded](assets/screenshots/drop.png)
+![Five files held over the plate of the phone, which turns amber. The ramp of the ship is down and the photos lie on the ground](assets/screenshots/drop.jpg)
 
 - Sends files, folders, texts and pasted pictures, with speed, time left and
   cancel. Drop them on a device, choose them, press `Ctrl+V` after a copy, or type
@@ -67,15 +68,24 @@ replaces the computer's side only. It differs on these points:
 - On Linux, keeps receiving when the window is closed, with an icon beside the
   clock. It can start with the session.
 
+![Files on their way to two devices: the two ships seen from above, with the light of each device and its progress](assets/screenshots/flight.jpg)
+
 A click on the program's name opens Preferences: who can send, folders, limits,
 known devices, the port, the Colony themes, text size, high contrast, a
 dyslexia-friendly font, reduced motion, English or French. Everything can be done with
 the keyboard; Preferences lists the keys. On macOS, Cmd takes the place of Ctrl.
 
+The ship and its world were rendered with Blender from the files in [art](art). Dark
+themes show them in the evening, light themes in the morning. With a graphics card the
+scene moves: vapour drifts after a move of the pointer, the ship takes off when a device
+accepts, flies while the files travel and lands on the terrace of the device. A device
+that sends lands its own ship on yours. Drawn by the processor, with reduced motion or in
+high contrast, each scene is a still picture.
+
 ### Limits
 
-- Dropping on a device needs Wayland. On X11, Windows and macOS the files go to the
-  middle of the radar, then you click a device. On X11 a file was dragged from
+- Dropping on a device needs Wayland. On X11, Windows and macOS the files join the
+  list at the top left of the window, then you click a device. On X11 a file was dragged from
   Nautilus, through Xwayland. On Windows and macOS it was tested only with simulated
   events.
 - The icon beside the clock, the notifications and the start with the session exist
@@ -83,8 +93,9 @@ the keyboard; Preferences lists the keys. On macOS, Cmd takes the place of Ctrl.
 - Hyprland, Sway and niri do not read the autostart folder by themselves.
   Preferences then shows the line to add to their configuration.
 - The window needs Vulkan, Metal or DirectX 12. Without them it is drawn by the
-  processor, because iced leaves shapes out with OpenGL. `WGPU_BACKEND` overrides
-  this.
+  processor, because iced leaves shapes out with OpenGL. The scene then stays still.
+  `WGPU_BACKEND` overrides this. When the frames of a moving scene are too slow for the
+  graphics card, the scene also stays still until Tetrapod starts again.
 
 ## Installation
 
@@ -170,6 +181,11 @@ it.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The pictures in [crates/tetrapod-scene](crates/tetrapod-scene) come from the Blender
+files and scripts in [art](art), under the same licence. The thin letters of the titles are
+JetBrains Mono Light and ExtraLight, under the SIL Open Font License
+([OFL.txt](crates/tetrapod/assets/fonts/OFL.txt)).
 
 [crates/tetrapod-localsend](crates/tetrapod-localsend) is a copy of the Rust
 core of [LocalSend](https://github.com/localsend/localsend), under the Apache

@@ -4413,6 +4413,7 @@ name = "tetrapod-scene"
 version = "0.1.0"
 dependencies = [
  "image-webp",
+ "naga",
  "png",
  "serde",
  "serde_json",

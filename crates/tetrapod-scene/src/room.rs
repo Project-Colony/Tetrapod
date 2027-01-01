@@ -15,7 +15,7 @@
 //!   the ship, enlarged until it fills the room. A room lower than
 //!   [`GROUND_BELOW`] shows only the ground colour.
 
-use crate::Frame;
+use crate::View;
 
 /// A rectangle: left, top, width, height.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,13 +86,13 @@ pub const GROUND_BELOW: f32 = 96.0;
 
 /// Where the picture of `frame` goes in a window of `window` (width, height) in
 /// points, when the interface leaves `room` free for the ship.
-pub fn place(frame: &Frame, window: (f32, f32), room: Rect) -> Placed {
+pub fn place(frame: &View, window: (f32, f32), room: Rect) -> Placed {
     let places = crate::Places::get();
     place_for(frame, window, room, places.design, places.design_room())
 }
 
 fn place_for(
-    frame: &Frame,
+    frame: &View,
     window: (f32, f32),
     room: Rect,
     design: [f32; 2],
@@ -150,7 +150,7 @@ mod tests {
         Places::get().design_room()
     }
 
-    fn ship_in(frame: &Frame, r: Rect) -> Rect {
+    fn ship_in(frame: &View, r: Rect) -> Rect {
         r.part(frame.ship())
     }
 

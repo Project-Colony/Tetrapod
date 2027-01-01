@@ -86,6 +86,16 @@ impl Tint {
         }
     }
 
+    /// The colour it moves toward, in display values from 0 to 1.
+    pub fn colour(&self) -> [f32; 3] {
+        self.colour
+    }
+
+    /// How far it moves, 0 to 1.
+    pub fn amount(&self) -> f32 {
+        self.amount
+    }
+
     pub fn is_none(&self) -> bool {
         self.amount <= 0.0
     }

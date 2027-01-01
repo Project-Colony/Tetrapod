@@ -13,12 +13,15 @@
 //! repository.
 
 pub mod assets;
+pub mod draw;
+pub mod motion;
 mod places;
 mod room;
 mod still;
 mod theme;
 
-pub use places::{Frame, Places};
+pub use motion::{Frame, Play, Shown, Story, Told};
+pub use places::{Places, View};
 pub use room::{GROUND_BELOW, Placed, Rect, SHIP_SHARE, SKY_BELOW, place};
 pub use still::{Error, Picture, paint};
 pub use theme::{AMBER, FADE_FROM, Light, Mode, Tint, fade};

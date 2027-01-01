@@ -17,12 +17,12 @@ pub struct Places {
     /// The room the interface left the ship in that window: left, top, width,
     /// height, in points.
     pub room: [f32; 4],
-    scenes: BTreeMap<String, Frame>,
+    scenes: BTreeMap<String, View>,
 }
 
 /// The picture of one scene.
 #[derive(Debug, Deserialize)]
-pub struct Frame {
+pub struct View {
     /// Pixels of the whole render; the still and every layer are cut from it.
     pub size: [u32; 2],
     /// Points of the ship and of the scene: nose, canopy, centre, stern, door,
@@ -54,7 +54,7 @@ impl Places {
         })
     }
 
-    pub fn frame(&self, scene: Scene) -> &Frame {
+    pub fn frame(&self, scene: Scene) -> &View {
         &self.scenes[scene.key()]
     }
 
@@ -65,7 +65,7 @@ impl Places {
     }
 }
 
-impl Frame {
+impl View {
     /// Height over width.
     pub fn aspect(&self) -> f32 {
         self.size[1] as f32 / self.size[0] as f32

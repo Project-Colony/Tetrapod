@@ -23,9 +23,9 @@ network, on Linux, Windows and macOS.
 </div>
 
 Each device of your network is a metal plate under the ship. Drop files on its
-plate: they go straight to the device over TLS, without an account or a server.
-On a phone, open the LocalSend app, 1.18 or newer. Tetrapod is a separate
-project that speaks its protocol.
+plate, or drop them in the window and click the plate. They go straight to the
+device over TLS, without an account or a server. On a phone, open the LocalSend
+app, 1.18 or newer. Tetrapod is a separate project that speaks its protocol.
 
 <br>
 

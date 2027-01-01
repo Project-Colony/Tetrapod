@@ -1440,8 +1440,8 @@ fn shots_of_what_waits() {
         ] {
             shot(opened(waiting(wait, 0, false), phone()), name);
         }
-        shot(app(waiting(Wait::Busy, 0, false)), "waiting-busy-radar");
-        shot(app(waiting(Wait::Turn, 0, false)), "waiting-turn-radar");
+        shot(app(waiting(Wait::Busy, 0, false)), "waiting-busy-home");
+        shot(app(waiting(Wait::Turn, 0, false)), "waiting-turn-home");
         for (wait, done, name) in [
             (Wait::Cut, 5, "waiting-cut-hover"),
             (Wait::Busy, 0, "waiting-busy-hover"),
@@ -2105,7 +2105,7 @@ fn shots_of_the_take_off_at_the_times_of_the_film() {
             (6.5, "la-lumiere-de-bureau", Some((Phase::Moving, 0.63))),
             (7.4, "en-route", Some((Phase::Moving, 0.82))),
             (8.4, "approche", Some((Phase::Moving, 1.0))),
-            (9.2, "arrive", None),
+            (9.2, "arrive", Some((Phase::Done, 1.0))),
         ];
         let mut last: Option<Vec<u8>> = None;
         for (index, (seconds, name, transfer)) in film.into_iter().enumerate() {
@@ -2194,4 +2194,302 @@ fn shots_of_the_vapour_and_of_a_visitor() {
         assert!(frame.visitor_jets > 0.99, "{story:?} {frame:?}");
         at_time(&mut driver, 115.0, "visiteur-e");
     });
+}
+
+/// Each state of the approved pictures drawn by the graphics card, two seconds
+/// after a touch of the window: the vapour drifts, a flight goes by, the rest
+/// lies still. `prepare` sets the variant. The processor draws the stills of
+/// `shots_of_the_approved_pictures` instead.
+fn on_the_card_in(tag: &str, prepare: impl Fn(&mut Driver)) {
+    if !on_the_card() {
+        println!("drawn by the processor: see shots_of_the_approved_pictures");
+        return;
+    }
+    for name in DESIGN {
+        let mut driver = design(name);
+        prepare(&mut driver);
+        driver.app.notice = None;
+        driver.app.scene_at = Some(Duration::from_secs(100));
+        driver.app.play = tetrapod_scene::Play::new(
+            Duration::from_secs(90),
+            crate::screens::story_of(&driver.app),
+        );
+        driver.app.read_scene_now();
+        driver.app.play.touch(Duration::from_secs(100));
+        at_time(&mut driver, 102.0, &format!("card-{name}{tag}"));
+    }
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card() {
+    with_globals(|| on_the_card_in("", |_| {}));
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card_in_a_light_theme() {
+    with_globals(|| {
+        theme("stellar_blade", "enya");
+        on_the_card_in("-light", |_| {});
+    });
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card_with_large_texts() {
+    with_globals(|| {
+        on_the_card_in("-text-168", |driver| {
+            for change in LARGE {
+                let _ = driver.app.update(Message::Edit(Edit::Standard(change)));
+            }
+        });
+    });
+}
+
+#[test]
+fn shots_of_the_approved_pictures_on_the_card_in_english() {
+    with_globals(|| {
+        set_locale(Locale::En);
+        on_the_card_in("-english", |driver| {
+            let state = english(driver.app.state.clone());
+            show(&mut driver.app, state);
+        });
+    });
+}
+
+/// The take-off of the film up to `until` seconds: pressed at 1.0 s, the
+/// other device answers at 3.3 s.
+fn take_off(until: f32) -> Driver {
+    let at = Duration::from_secs_f32;
+    let mut state = demo::calm();
+    state.parcel = five_files();
+    let mut driver = Driver::new(resting(with_photos(app(state))));
+    driver.app.sent_photos = driver.app.ramp_photos();
+    driver.app.play = tetrapod_scene::Play::new(at(0.0), crate::screens::story_of(&driver.app));
+    for (seconds, phase) in [(1.0, Phase::Preparing), (3.3, Phase::Moving)] {
+        if seconds > until {
+            break;
+        }
+        driver.app.scene_at = Some(at(seconds));
+        let mut state = driver.app.state.clone();
+        state.parcel.items.clear();
+        state.transfers = vec![Transfer {
+            phase,
+            files: Count { done: 0, total: 5 },
+            bytes: Count {
+                done: 0,
+                total: 96_000_000,
+            },
+            speed: Some(12_000_000),
+            ..demo::sending()
+        }];
+        show(&mut driver.app, state);
+    }
+    driver.app.scene_at = Some(at(until));
+    driver
+}
+
+/// A visitor that came down at 100 s over the home, its request answered and
+/// its files coming in from 114 s.
+fn visitor(coming: bool) -> Driver {
+    let mut driver = Driver::new(resting(accueil()));
+    show(&mut driver.app, demande().state);
+    if coming {
+        let mut state = driver.app.state.clone();
+        state.request = None;
+        state.transfers = vec![Transfer {
+            phase: Phase::Moving,
+            bytes: Count {
+                done: 60,
+                total: 100,
+            },
+            ..demo::received()
+        }];
+        driver.app.scene_at = Some(Duration::from_secs(114));
+        show(&mut driver.app, state);
+    }
+    driver
+}
+
+/// What texts lie over a moment of the scene.
+#[derive(Clone, Copy)]
+enum Over {
+    Home(tetrapod_scene::Scene, crate::ui::deck::Head),
+    Panel,
+    Journey(usize),
+}
+
+type Moment = (&'static str, f32, fn() -> Driver, Over);
+
+/// The moments of the scene that move, with the texts over them.
+fn moving_moments() -> [Moment; 13] {
+    use crate::ui::deck::Head;
+    use tetrapod_scene::Scene;
+    [
+        (
+            "vapour",
+            103.0,
+            || vapour(accueil()),
+            Over::Home(Scene::Home, Head::Name),
+        ),
+        (
+            "vapour on the ramp",
+            103.0,
+            || {
+                let mut state = demo::calm();
+                state.parcel = five_files();
+                vapour(with_photos(app(state)))
+            },
+            Over::Home(Scene::Ramp, Head::News),
+        ),
+        ("engines", 3.3, || take_off(3.3), Over::Journey(1)),
+        ("lift", 3.9, || take_off(3.9), Over::Journey(1)),
+        ("dust rises", 4.3, || take_off(4.3), Over::Journey(1)),
+        ("dust closed", 4.7, || take_off(4.7), Over::Journey(1)),
+        ("dust opens", 5.5, || take_off(5.5), Over::Journey(1)),
+        (
+            "flight at 100 MB/s",
+            100.0,
+            || {
+                let mut app = en_route(false);
+                app.state.transfers[0].speed = Some(100_000_000);
+                flying(app)
+            },
+            Over::Journey(1),
+        ),
+        (
+            "two flights",
+            100.0,
+            || flying(en_route(true)),
+            Over::Journey(2),
+        ),
+        (
+            "arrival",
+            100.3,
+            || {
+                let mut driver = flying(en_route(false));
+                let mut arrived = driver.app.state.clone();
+                arrived.transfers = arrive().state.transfers;
+                show(&mut driver.app, arrived);
+                driver
+            },
+            Over::Journey(1),
+        ),
+        ("visitor comes down", 100.8, || visitor(false), Over::Panel),
+        ("visitor hovers", 103.0, || visitor(false), Over::Panel),
+        ("visitor settles", 115.0, || visitor(true), Over::Journey(1)),
+    ]
+}
+
+/// A window at rest, touched at 100 s.
+fn vapour(app: App) -> Driver {
+    let mut driver = Driver::new(resting(app));
+    driver.app.play.touch(Duration::from_secs(100));
+    driver
+}
+
+/// A window whose flight began at 90 s.
+fn flying(app: App) -> Driver {
+    let mut driver = Driver::new(resting(app));
+    driver.app.play = tetrapod_scene::Play::new(
+        Duration::from_secs(90),
+        crate::screens::story_of(&driver.app),
+    );
+    driver.app.scene_at = Some(Duration::from_secs(100));
+    driver
+}
+
+/// The texts over the scene while it moves, drawn by the graphics card: over
+/// the vapour, the take-off and its dust, the flights, the arrival and a
+/// visitor. Measured the way `ui::scene` measures them over the stills, in
+/// every theme of `light`, at 4.5:1. The processor draws only stills, which
+/// that test measures already.
+fn texts_over_the_moving_scene(light: bool) {
+    use crate::ui::deck::Deck;
+    use crate::ui::scene::measure::{self, Under};
+    if !on_the_card() {
+        println!("drawn by the processor: the stills are measured in ui::scene");
+        return;
+    }
+    // The renderer of the card is let go before a failure is told.
+    let worst = with_globals(|| {
+        let themes: Vec<(&str, &str)> = colony_ui::theme::THEME_FAMILIES
+            .iter()
+            .flat_map(|family| family.variants.iter().map(move |v| (family.key, v.key)))
+            .filter(|(family, variant)| {
+                colony_ui::set_active_theme(family, variant);
+                crate::ui::Look::current(DRAWN).mode.light()
+                    == if light {
+                        tetrapod_scene::Light::Matin
+                    } else {
+                        tetrapod_scene::Light::Soir
+                    }
+            })
+            .collect();
+        let half = 0.5;
+        let mut worst: Vec<(f32, String)> = Vec::new();
+        for (moment, seconds, make, over) in moving_moments() {
+            let mut driver = make();
+            driver.app.scene_at = Some(Duration::from_secs_f32(seconds));
+            driver.app.backdrop = true;
+            for (family, variant) in &themes {
+                theme(family, variant);
+                driver.app.read_scene_now();
+                assert!(
+                    driver.app.scene_alive(true),
+                    "{moment} in {variant}: the card draws the scene"
+                );
+                let look = crate::ui::Look::current(driver.app.size);
+                let deck = Deck::new(driver.app.size, &look);
+                let texts = match over {
+                    Over::Home(scene, head) => measure::home(&look, &deck, scene, head, false),
+                    Over::Panel => measure::panel(&look, &deck),
+                    Over::Journey(columns) => measure::journey(&look, &deck, columns),
+                };
+                let (size, pixels) = driver.picture(half);
+                let ground = Under::drawn(&pixels, size.width as usize, size.height as usize, half);
+                for (ratio, text) in measure::below(&ground, &texts, 4.5) {
+                    worst.push((
+                        ratio,
+                        format!("{family} {variant}, {moment}: {text} {ratio:.2}"),
+                    ));
+                }
+            }
+            // One picture of each moment, in the first theme, to look at.
+            if std::env::var_os("TETRAPOD_SHOTS").is_some() {
+                theme(themes[0].0, themes[0].1);
+                driver.app.read_scene_now();
+                driver.app.backdrop = false;
+                let moment: String = moment
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                    .collect();
+                let name = format!("moving-{}-{moment}", themes[0].1);
+                save(&mut driver, &name);
+            }
+        }
+        worst.sort_by(|a, b| a.0.total_cmp(&b.0));
+        worst
+    });
+    let shown: Vec<_> = worst
+        .iter()
+        .take(16)
+        .map(|(_, what)| what.as_str())
+        .collect();
+    assert!(
+        worst.is_empty(),
+        "{} texts under 4.5:1 over the moving scene, the worst:\n{}",
+        worst.len(),
+        shown.join("\n")
+    );
+}
+
+const DRAWN: Size = crate::ui::look::DRAWN_FOR;
+
+#[test]
+fn the_texts_are_read_over_the_moving_scene_in_dark_themes() {
+    texts_over_the_moving_scene(false);
+}
+
+#[test]
+fn the_texts_are_read_over_the_moving_scene_in_light_themes() {
+    texts_over_the_moving_scene(true);
 }

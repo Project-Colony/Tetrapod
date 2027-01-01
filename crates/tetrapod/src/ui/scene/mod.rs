@@ -624,7 +624,7 @@ fn each(total: f32) -> f32 {
 
 /// The darkening behind the words of the ring, and behind the name and the
 /// headline, strongest in the middle.
-pub const RING_CALM: f32 = 0.78;
+pub const RING_CALM: f32 = 0.84;
 pub const HEAD_CALM: f32 = 0.6;
 
 /// Where the darkening behind the head is, and its half size.
@@ -697,12 +697,13 @@ fn lay(frame: &mut Frame, look: &Look, print: &Print) {
 }
 
 #[cfg(test)]
+pub mod measure;
+
+#[cfg(test)]
 mod tests {
+    use super::measure::{self, Under};
     use super::*;
     use crate::app::demo::with_globals;
-    use crate::i18n::t;
-    use crate::ui::deck::{ASCENT, BIG, BODY, HEAD, MID, TITLE};
-    use crate::ui::fit::measure;
     use colony_ui::theme::{THEME_FAMILIES, set_active_theme, set_high_contrast};
 
     #[test]
@@ -712,149 +713,6 @@ mod tests {
         assert!((alpha(&stops, 150.0) - 0.25).abs() < 1e-6);
         assert!((alpha(&stops, 250.0) - 0.75).abs() < 1e-6);
         assert_eq!(alpha(&stops, 400.0), 1.0);
-    }
-
-    /// What lies under the texts of a window: the still, then the veils in the
-    /// order they are drawn, `scale` pixels a point.
-    struct Under {
-        pixels: Vec<[f32; 3]>,
-        width: usize,
-        height: usize,
-        scale: f32,
-        veil: [f32; 3],
-        strong: bool,
-        veils: Veils,
-        calms: Vec<((Point, Size), f32)>,
-    }
-
-    impl Under {
-        fn new(look: &Look, deck: &Deck, scene: Scene, head: Head, quiet: bool) -> Self {
-            let mut calms = vec![(head_calm(deck), HEAD_CALM)];
-            if let Some(ring) = deck.ring(scene).filter(|_| !quiet) {
-                calms.push(((ring, Size::new(126.0, 38.0)), RING_CALM));
-            }
-            let veils = Veils {
-                top: super::top(deck, head),
-                bottom: super::bottom(deck),
-                side: Vec::new(),
-                quiet,
-            };
-            Self::with(look, deck, scene, Shade::Plain, veils, calms, 1.0)
-        }
-
-        fn with(
-            look: &Look,
-            deck: &Deck,
-            scene: Scene,
-            shade: Shade,
-            veils: Veils,
-            calms: Vec<((Point, Size), f32)>,
-            scale: f32,
-        ) -> Self {
-            let width = (deck.window.width * scale).round() as usize;
-            let height = (deck.window.height * scale).round() as usize;
-            let pixels = match painted(look, deck, scene, scale, shade) {
-                Some(Handle::Rgba { pixels, .. }) => pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| [0, 1, 2].map(|c| f32::from(p[c]) / 255.0))
-                    .collect(),
-                _ => vec![[look.ground.r, look.ground.g, look.ground.b]; width * height],
-            };
-            Self {
-                pixels,
-                width,
-                height,
-                scale,
-                veil: [look.veil.r, look.veil.g, look.veil.b],
-                strong: look.strong,
-                veils,
-                calms,
-            }
-        }
-
-        /// What lies at the point `x`, `y` of the window.
-        fn at(&self, x: usize, y: usize) -> Option<[f32; 3]> {
-            let (px, py) = (
-                ((x as f32 + 0.5) * self.scale) as usize,
-                ((y as f32 + 0.5) * self.scale) as usize,
-            );
-            if px >= self.width || py >= self.height {
-                return None;
-            }
-            let mut pixel = *self.pixels.get(py * self.width + px)?;
-            let over = |pixel: &mut [f32; 3], part: f32| {
-                for c in 0..3 {
-                    pixel[c] += (self.veil[c] - pixel[c]) * part;
-                }
-            };
-            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            if self.strong {
-                over(&mut pixel, 0.88);
-                return Some(pixel);
-            }
-            let veils = &self.veils;
-            if veils.quiet {
-                over(&mut pixel, 0.3);
-            }
-            if let (Some(first), Some(last)) = (veils.top.first(), veils.top.last())
-                && (first.0..=last.0).contains(&y)
-            {
-                over(&mut pixel, alpha(&veils.top, y));
-            }
-            if veils.bottom.first().is_some_and(|first| y >= first.0) {
-                over(&mut pixel, alpha(&veils.bottom, y));
-            }
-            if veils.side.first().is_some_and(|first| x >= first.0) {
-                over(&mut pixel, alpha(&veils.side, x));
-            }
-            for ((middle, half), total) in &self.calms {
-                let far = ((x - middle.x) / half.width).hypot((y - middle.y) / half.height);
-                for step in 0..RINGS {
-                    if far <= 1.0 - f32::from(step) / f32::from(RINGS) {
-                        over(&mut pixel, each(*total));
-                    }
-                }
-            }
-            Some(pixel)
-        }
-    }
-
-    fn luminance(c: [f32; 3]) -> f32 {
-        let lin = |v: f32| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
-    }
-
-    /// The contrast of `color` with the most hostile twentieth of what lies
-    /// behind a text whose baseline starts at `at`, as the design measured it.
-    fn contrast(ground: &Under, at: Point, size: f32, long: f32, color: Color) -> f32 {
-        let (x0, x1) = (
-            at.x.max(0.0) as usize,
-            (at.x + long).min(ground.width as f32 / ground.scale - 1.0) as usize,
-        );
-        let (y0, y1) = (
-            (at.y - 0.74 * size).max(0.0) as usize,
-            (at.y + 0.2 * size) as usize,
-        );
-        let mut under: Vec<f32> = (y0..=y1)
-            .flat_map(|y| (x0..=x1).map(move |x| (x, y)))
-            .filter_map(|(x, y)| ground.at(x, y).map(luminance))
-            .collect();
-        under.sort_by(f32::total_cmp);
-        if under.is_empty() {
-            return f32::MAX;
-        }
-        let text = luminance([color.r, color.g, color.b]);
-        let ratio = |v: f32| (text.max(v) + 0.05) / (text.min(v) + 0.05);
-        let at = |part: f32| under[((under.len() - 1) as f32 * part) as usize];
-        ratio(at(0.05)).min(ratio(at(0.95)))
     }
 
     #[test]
@@ -869,6 +727,15 @@ mod tests {
                 {
                     set_active_theme(family, variant);
                     let floor = if strong { 7.0 } else { 4.5 };
+                    let high = if strong { " high contrast" } else { "" };
+                    let mut check = |ground: &Under, texts: &[measure::Text], what: &str| {
+                        for (ratio, text) in measure::below(ground, texts, floor) {
+                            worst.push((
+                                ratio,
+                                format!("{family} {variant}{high}, {what}: {text} {ratio:.2}"),
+                            ));
+                        }
+                    };
                     for (width, height, scene, head, empty) in [
                         (1100.0, 720.0, Scene::Home, Head::Name, false),
                         (1100.0, 720.0, Scene::Ramp, Head::News, false),
@@ -877,126 +744,19 @@ mod tests {
                     ] {
                         let window = Size::new(width, height);
                         let look = Look::current(window);
-                        let words = look.on_scene();
                         let deck = Deck::new(window, &look);
                         let deck = if empty { deck.empty() } else { deck };
                         let ground = Under::new(&look, &deck, scene, head, empty);
-                        let wide =
-                            |text: &str, size: f32, font| measure(text, font, size, f32::MAX).width;
-                        let mut texts: Vec<(Point, f32, f32, Color, &str)> = Vec::new();
-                        let name = if empty { MID } else { TITLE };
-                        texts.push((
-                            deck.name,
-                            name,
-                            wide("Tetrapod", name, look.light(false)),
-                            words.heading,
-                            "name",
-                        ));
-                        match head {
-                            Head::Name => texts.push((
-                                deck.line,
-                                BODY,
-                                wide(t("ready_line"), BODY, look.typo.regular),
-                                words.heading,
-                                "state",
-                            )),
-                            Head::News => {
-                                let title = if empty {
-                                    t("nobody_title")
-                                } else {
-                                    "5 fichiers"
-                                };
-                                let long = wide(title, HEAD, look.light(false))
-                                    .min(width - deck.headline.x - 20.0);
-                                texts.push((deck.headline, HEAD, long, words.heading, "headline"));
-                                if !empty {
-                                    texts.push((
-                                        deck.under_headline,
-                                        BODY,
-                                        wide("96 Mo", BODY, look.typo.regular),
-                                        words.heading,
-                                        "size",
-                                    ));
-                                }
-                            }
-                        }
-                        if let Some(ring) = deck.ring(scene) {
-                            let line = t(if scene == Scene::Ramp {
-                                "ring_later"
-                            } else {
-                                "ring_drop"
-                            });
-                            let long = wide(line, BODY, look.typo.medium);
-                            let at = Point::new(ring.x - 6.0 - long / 2.0, ring.y + 0.4);
-                            texts.push((at, BODY, long, words.heading, "ring"));
-                        }
-                        if empty {
-                            let at = Point::new(deck.left + 28.0, deck.steps);
-                            texts.push((
-                                at,
-                                BODY,
-                                width - deck.left - 60.0,
-                                words.heading,
-                                "steps",
-                            ));
-                            let report = Point::new(deck.left, deck.footer);
-                            texts.push((
-                                report,
-                                BODY,
-                                wide(t("report_write"), BODY, look.typo.medium),
-                                words.lamp_text(),
-                                "report",
-                            ));
-                        } else {
-                            let band = Point::new(deck.left, deck.footer);
-                            texts.push((
-                                band,
-                                BODY,
-                                deck.right - deck.left,
-                                words.heading,
-                                "footer",
-                            ));
-                            texts.push((band, BODY, deck.right - deck.left, words.muted, "keys"));
-                        }
-                        for (at, size, long, color, what) in texts {
-                            let ratio = contrast(&ground, at, size, long, color);
-                            if ratio < floor {
-                                worst.push((ratio, format!("{family} {variant}{}, {width}x{height} {scene:?}: {what} {ratio:.2}", if strong { " high contrast" } else { "" })));
-                            }
-                        }
-                        let _ = ASCENT;
+                        let texts = measure::home(&look, &deck, scene, head, empty);
+                        check(&ground, &texts, &format!("{width}x{height} {scene:?}"));
                     }
                     // The side panel, the journey and the waiting parcels, at half
                     // a pixel a point: the still is painted for each theme.
                     let half = 0.5;
-                    let window = Size::new(1100.0, 720.0);
-                    let look = Look::current(window);
-                    let deck = Deck::new(window, &look);
-                    let wide =
-                        |text: &str, size: f32, font| measure(text, font, size, f32::MAX).width;
-                    let mut check =
-                        |ground: &Under, texts: Vec<(Point, f32, f32, Color, &str)>, what: &str| {
-                            for (at, size, long, color, text) in texts {
-                                let ratio = contrast(ground, at, size, long, color);
-                                if ratio < floor {
-                                    worst.push((
-                                        ratio,
-                                        format!(
-                                            "{family} {variant}{}, {what}: {text} {ratio:.2}",
-                                            if strong { " high contrast" } else { "" }
-                                        ),
-                                    ));
-                                }
-                            }
-                        };
-                    let panel = look.panel();
-                    let area = deck.panel;
                     for (width, height) in [(1100.0, 720.0), (480.0, 640.0)] {
                         let window = Size::new(width, height);
                         let look = Look::current(window);
                         let deck = Deck::new(window, &look);
-                        let panel = look.panel();
-                        let area = deck.panel;
                         let veils = Veils {
                             side: crate::screens::panel::side(&deck),
                             ..Veils::default()
@@ -1018,85 +778,19 @@ mod tests {
                                 Vec::new(),
                                 half,
                             );
-                            let title = area.y + ASCENT * HEAD;
-                            let mut texts = vec![
-                                (
-                                    Point::new(area.x, title),
-                                    HEAD,
-                                    wide("PC portable", HEAD, look.light(false)),
-                                    panel.heading,
-                                    "title",
-                                ),
-                                (
-                                    Point::new(area.x, title + 30.0),
-                                    MID,
-                                    wide("veut vous envoyer 18 fichiers", MID, look.typo.regular)
-                                        .min(area.width),
-                                    panel.heading,
-                                    "under the title",
-                                ),
-                                (
-                                    Point::new(area.x, deck.panel_last),
-                                    BODY,
-                                    area.width,
-                                    panel.muted,
-                                    "last line",
-                                ),
-                            ];
-                            let mut line = title + 78.0;
-                            while line < deck.panel_foot - 20.0 {
-                                texts.push((
-                                    Point::new(area.x, line),
-                                    BODY,
-                                    area.width,
-                                    panel.text,
-                                    "a line",
-                                ));
-                                texts.push((
-                                    Point::new(area.x, line),
-                                    BODY,
-                                    area.width,
-                                    panel.muted,
-                                    "a quiet line",
-                                ));
-                                texts.push((
-                                    Point::new(area.x + area.width - 70.0, line),
-                                    BODY,
-                                    70.0,
-                                    panel.lamp_text(),
-                                    "a link",
-                                ));
-                                line += 34.0;
-                            }
                             check(
                                 &ground,
-                                texts,
+                                &measure::panel(&look, &deck),
                                 &format!("{width}x{height} panel over {scene:?} {shade:?}"),
                             );
                         }
                     }
-                    let _ = (panel, area);
                     // The journey and the waiting view: the headline, the figures,
                     // the lines and the bottom line.
-                    let places = crate::screens::journey::Places::new(&deck);
+                    let window = Size::new(1100.0, 720.0);
+                    let look = Look::current(window);
+                    let deck = Deck::new(window, &look);
                     let head = vec![(head_calm(&deck), HEAD_CALM)];
-                    let words = look.on_scene();
-                    let headline = |texts: &mut Vec<(Point, f32, f32, Color, &'static str)>| {
-                        texts.push((
-                            deck.headline,
-                            HEAD,
-                            wide("C’est arrivé", HEAD, look.light(false)),
-                            words.heading,
-                            "headline",
-                        ));
-                        texts.push((
-                            deck.under_headline,
-                            BODY,
-                            wide("2 appareils, 1,3 Go", BODY, look.typo.regular),
-                            words.heading,
-                            "under the headline",
-                        ));
-                    };
                     for scene in [Scene::Flight, Scene::Arrival, Scene::Landing] {
                         let veils = Veils {
                             top: super::top(&deck, Head::News),
@@ -1112,57 +806,11 @@ mod tests {
                             head.clone(),
                             half,
                         );
-                        let mut texts = Vec::new();
-                        headline(&mut texts);
-                        for (index, (left, right)) in places.columns.into_iter().enumerate() {
-                            let figure = if index == 0 { BIG } else { HEAD };
-                            texts.push((
-                                Point::new(left, places.figure),
-                                figure,
-                                wide("62", figure, look.light(true)),
-                                words.heading,
-                                "figure",
-                            ));
-                            let speed = wide("12 Mo/s", MID, look.typo.regular);
-                            texts.push((
-                                Point::new(right - speed, places.speed),
-                                MID,
-                                speed,
-                                words.heading,
-                                "speed",
-                            ));
-                            let soon = wide("encore 1 min", BODY, look.typo.regular);
-                            texts.push((
-                                Point::new(right - soon, places.figure),
-                                BODY,
-                                soon,
-                                words.muted,
-                                "time left",
-                            ));
-                            texts.push((
-                                Point::new(left, places.line),
-                                BODY,
-                                (right - left) * 0.7,
-                                words.heading,
-                                "files",
-                            ));
-                        }
-                        texts.push((
-                            Point::new(deck.left, places.last),
-                            BODY,
-                            (deck.right - deck.left) * 0.5,
-                            words.muted,
-                            "then",
-                        ));
-                        let leave = wide("Envoyer autre chose", BODY, look.typo.medium);
-                        texts.push((
-                            Point::new(deck.right - leave, places.last),
-                            BODY,
-                            leave,
-                            words.heading,
-                            "send something else",
-                        ));
-                        check(&ground, texts, &format!("journey over {scene:?}"));
+                        check(
+                            &ground,
+                            &measure::journey(&look, &deck, 2),
+                            &format!("journey over {scene:?}"),
+                        );
                     }
                     let veils = Veils {
                         top: super::top(&deck, Head::News),
@@ -1175,19 +823,10 @@ mod tests {
                         Scene::Waiting,
                         Shade::Plain,
                         veils,
-                        head.clone(),
+                        head,
                         half,
                     );
-                    let mut texts = Vec::new();
-                    headline(&mut texts);
-                    texts.push((
-                        Point::new(deck.left, deck.footer),
-                        BODY,
-                        deck.right - deck.left,
-                        words.heading,
-                        "bottom line",
-                    ));
-                    check(&ground, texts, "waiting parcels");
+                    check(&ground, &measure::waiting(&look, &deck), "waiting parcels");
                 }
             }
             set_high_contrast(false);
